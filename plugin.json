@@ -2,6 +2,7 @@
   "name": "focus",
   "displayName": "Focus Canvas",
   "version": "0.1.0",
+  "logo": "assets/logo.svg",
   "description": "Multi-project git worktree and conversation canvas with lock-free red-dot notifications and quick-research launchers for Antigravity.",
   "suggestedPrompts": [
     "Open Focus Canvas to review active worktrees and waiting sessions",
