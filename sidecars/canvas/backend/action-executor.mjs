@@ -1,10 +1,45 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, statSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { buildCreationPrompt, deriveAutoName } from '../shared/prompt-builder.mjs';
-import { resolveDataDir, sanitizeIdForFilename, writeJsonAtomic } from './session-store.mjs';
-import { createProjectFolder, createWorktree } from './workspace-maintainer.mjs';
+import {
+  addRegisteredProject,
+  readConfig,
+  resolveDataDir,
+  sanitizeIdForFilename,
+  writeJsonAtomic,
+} from './session-store.mjs';
+import {
+  createProjectFolder,
+  createWorktree,
+  expandHomePath,
+  getDefaultProjectRoot,
+} from './workspace-maintainer.mjs';
+
+const PATH_PREFIX_RE = /^(?:\/|~(?:\/|$)|\.\.?\/)/;
+
+function detectProjectPathIntent(rawIntent) {
+  const trimmed = String(rawIntent || '').trim();
+  if (!trimmed || trimmed.includes('\n')) {
+    return null;
+  }
+  if (PATH_PREFIX_RE.test(trimmed)) {
+    return expandHomePath(trimmed);
+  }
+  const absCandidate = resolve(trimmed);
+  try {
+    if (
+      statSync(absCandidate).isDirectory() &&
+      (trimmed.includes('/') || existsSync(join(absCandidate, '.git')))
+    ) {
+      return absCandidate;
+    }
+  } catch {
+    // Treat non-directory strings as natural-language intent.
+  }
+  return null;
+}
 
 function writeLocalRunningSnapshot({ dataDir, conversationId, title, message, worktreePath, source }) {
   const now = new Date().toISOString();
@@ -180,13 +215,19 @@ export async function launchConversation({
 }
 
 const ACTION_RUNNERS = {
-  project({ target, generatedName, intent }) {
+  project({ target, generatedName, intent, dataDir }) {
+    const rootDir =
+      (typeof target.rootDir === 'string' && target.rootDir.trim()) ||
+      readConfig(dataDir).defaultProjectRoot ||
+      getDefaultProjectRoot();
     const created = createProjectFolder({
-      rootDir: target.rootDir,
+      rootDir,
       folderName: generatedName,
     });
+    addRegisteredProject(dataDir, created.path);
     return {
       created,
+      projectPath: created.path,
       worktreePath: created.path,
       sessionTitle: deriveAutoName('session', intent || generatedName),
     };
@@ -200,6 +241,7 @@ const ACTION_RUNNERS = {
     });
     return {
       created,
+      projectPath: created.projectPath,
       worktreePath: created.path,
       sessionTitle: deriveAutoName('session', intent || generatedName),
     };
@@ -207,6 +249,7 @@ const ACTION_RUNNERS = {
   session({ target, generatedName }) {
     return {
       created: null,
+      projectPath: target.projectPath || null,
       worktreePath: target.worktreePath || target.path || '',
       sessionTitle: generatedName,
     };
@@ -228,16 +271,44 @@ export async function executeCanvasAction({
     throw new Error(`Unsupported canvas action kind: ${String(actionKind)}`);
   }
 
+  if (actionKind === 'project') {
+    const existingPath = detectProjectPathIntent(intent);
+    if (existingPath) {
+      const { projectPath } = addRegisteredProject(dataDir, existingPath);
+      return {
+        ok: true,
+        kind: 'project',
+        mode: 'registered',
+        projectPath,
+        generatedName: basename(projectPath),
+        conversationId: null,
+      };
+    }
+  }
+
+  const effectiveTarget =
+    actionKind === 'project'
+      ? {
+          ...target,
+          kind: actionKind,
+          rootDir:
+            (typeof target.rootDir === 'string' && target.rootDir.trim()) ||
+            readConfig(dataDir).defaultProjectRoot ||
+            getDefaultProjectRoot(),
+        }
+      : { ...target, kind: actionKind };
+
   const prompt = buildCreationPrompt({
-    target: { ...target, kind: actionKind },
+    target: effectiveTarget,
     intent,
     quickResearch,
   });
 
-  const { created, worktreePath, sessionTitle } = runner({
-    target,
+  const { created, projectPath, worktreePath, sessionTitle } = runner({
+    target: effectiveTarget,
     generatedName: prompt.generatedName,
     intent,
+    dataDir,
   });
 
   const launch = await launchConversation({
@@ -253,6 +324,9 @@ export async function executeCanvasAction({
   return {
     ok: true,
     kind: actionKind,
+    mode: actionKind === 'project' ? 'created' : launch.mode,
+    projectPath: projectPath || null,
+    conversationId: launch.conversationId || null,
     generatedName: prompt.generatedName,
     created,
     prompt,

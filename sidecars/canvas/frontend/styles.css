@@ -365,11 +365,12 @@ body {
   top: -4px;
   right: -6px;
   bottom: -2px;
-  width: 44%;
-  min-width: 120px;
+  width: 48%;
+  min-width: 140px;
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  gap: 6px;
   padding-right: 6px;
 }
 
@@ -383,6 +384,20 @@ body {
 .project-add-zone:focus-within .ghost-pill {
   opacity: 1;
   transform: translateX(0);
+}
+
+.ghost-pill-remove {
+  width: 23px;
+  padding: 0;
+  justify-content: center;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--text-muted);
+}
+
+.ghost-pill-remove:hover {
+  color: var(--text-primary);
+  border-color: var(--card-border-hover);
 }
 
 /* Inner Worktree & Session layers = Zen Tree */
@@ -669,35 +684,65 @@ body {
   font-size: 11px;
 }
 
-/* Quiet Page-1 focus filter toggle */
-.filter-toggle-wrap {
-  display: flex;
-  justify-content: center;
-  margin-top: -2px;
-}
-
-.filter-toggle-btn {
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  font-family: inherit;
-  font-size: 12px;
-  padding: 5px 12px;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: color 140ms ease, background 140ms ease;
-}
-
-.filter-toggle-btn:hover {
-  color: var(--text-secondary);
-  background: var(--row-hover);
-}
-
 .empty-state {
   text-align: center;
   padding: 40px 16px;
   color: var(--text-muted);
   font-size: 13px;
+}
+
+.empty-state-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 44px 24px;
+  border-radius: 14px;
+  border: 1px dashed var(--card-border-hover);
+  background: var(--bg-subtle);
+  text-align: center;
+}
+
+.empty-state-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.empty-state-desc {
+  max-width: 360px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.empty-add-btn {
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.empty-add-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.empty-add-btn:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* Bottom floating Spotlight composer */

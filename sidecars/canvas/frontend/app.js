@@ -10,13 +10,14 @@ import {
 } from '/shared/prompt-builder.mjs';
 
 const THEME_STORAGE_KEY = 'focus_canvas_theme';
-const REFRESH_INTERVAL_MS = 4000;
-const FALLBACK_VISIBLE_PROJECTS = 4;
+const REFRESH_INTERVAL_MS = 3000;
+const PATH_LIKE_INPUT_RE = /^(\/|~\/|\.\.?\/)/;
+const PROJECT_INPUT_PLACEHOLDER =
+  '输入已有 Git 目录路径（如 ~/project/foo）直接添加，或输入想法新建项目...';
 
 const state = {
   tree: null,
   focusedSessionId: window.sidecar?.conversationId || null,
-  showAllProjects: false,
   composerTarget: null,
   quickResearch: true,
   promptPreviewOpen: false,
@@ -135,12 +136,8 @@ function escapeHtml(raw) {
     .replace(/'/g, '&#39;');
 }
 
-function projectHasActivity(project) {
-  const worktrees = project.worktrees || [];
-  if (worktrees.length > 1) {
-    return true;
-  }
-  return worktrees.some((wt) => (wt.sessions?.length || 0) > 0 || Boolean(wt.dirty));
+function isPathLikeProjectInput(rawIntent) {
+  return PATH_LIKE_INPUT_RE.test(String(rawIntent || '').trim());
 }
 
 function projectSortPriority(project) {
@@ -165,37 +162,17 @@ function projectSortPriority(project) {
   return 4;
 }
 
-function selectVisibleProjects(projects) {
+function orderProjects(projects) {
   if (!Array.isArray(projects) || projects.length === 0) {
-    return { visible: [], total: 0, hiddenCount: 0, canCollapse: false };
+    return [];
   }
-  const ordered = [...projects].sort((a, b) => {
+  return [...projects].sort((a, b) => {
     const diff = projectSortPriority(a) - projectSortPriority(b);
     if (diff !== 0) {
       return diff;
     }
     return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
   });
-
-  const activeProjects = ordered.filter(projectHasActivity);
-  const focusedVisible =
-    activeProjects.length > 0 ? activeProjects : ordered.slice(0, FALLBACK_VISIBLE_PROJECTS);
-
-  if (state.showAllProjects) {
-    return {
-      visible: ordered,
-      total: ordered.length,
-      hiddenCount: 0,
-      canCollapse: focusedVisible.length < ordered.length,
-    };
-  }
-
-  return {
-    visible: focusedVisible,
-    total: ordered.length,
-    hiddenCount: Math.max(0, ordered.length - focusedVisible.length),
-    canCollapse: false,
-  };
 }
 
 function findSessionById(tree, sessionId) {
@@ -219,29 +196,8 @@ function findSessionById(tree, sessionId) {
   return null;
 }
 
-function pickDefaultSessionTarget() {
-  const tree = state.tree;
-  if (!tree) {
-    return null;
-  }
-  if (state.focusedSessionId) {
-    const focused = findSessionById(tree, state.focusedSessionId);
-    if (focused?.project && focused?.worktree) {
-      return makeSessionTarget(focused.project, focused.worktree);
-    }
-  }
-  const { visible } = selectVisibleProjects(tree.projects || []);
-  const firstProject = visible[0] || tree.projects?.[0];
-  const firstWt = firstProject?.worktrees?.[0];
-  if (firstProject && firstWt) {
-    return makeSessionTarget(firstProject, firstWt);
-  }
-  const rootDir = tree.rootScanDirs?.[0] || '/Volumes/NVMe2T/project';
-  return { kind: 'project', rootDir };
-}
-
 function makeProjectTarget() {
-  const rootDir = state.tree?.rootScanDirs?.[0] || '/Volumes/NVMe2T/project';
+  const rootDir = state.tree?.defaultProjectRoot || '';
   return { kind: 'project', rootDir };
 }
 
@@ -268,12 +224,32 @@ function makeSessionTarget(project, worktree) {
   };
 }
 
+function pickDefaultSessionTarget() {
+  const tree = state.tree;
+  if (!tree) {
+    return null;
+  }
+  if (state.focusedSessionId) {
+    const focused = findSessionById(tree, state.focusedSessionId);
+    if (focused?.project && focused?.worktree) {
+      return makeSessionTarget(focused.project, focused.worktree);
+    }
+  }
+  const ordered = orderProjects(tree.projects || []);
+  const firstProject = ordered[0];
+  const firstWt = firstProject?.worktrees?.[0];
+  if (firstProject && firstWt) {
+    return makeSessionTarget(firstProject, firstWt);
+  }
+  return makeProjectTarget();
+}
+
 function formatTargetParentLabel(target) {
   if (!target) {
     return '';
   }
   if (target.kind === 'project') {
-    return target.rootDir || '';
+    return target.rootDir ? `新建 · ${target.rootDir}` : '新建';
   }
   if (target.kind === 'worktree') {
     return `${target.projectName} · ${target.baseBranch || 'main'}`;
@@ -375,6 +351,13 @@ function renderProjectCard(project) {
             data-add-kind="worktree"
             data-project-id="${escapeHtml(project.id)}"
           >+ worktree</button>
+          <button
+            type="button"
+            class="ghost-pill ghost-pill-remove"
+            data-remove-project-id="${escapeHtml(project.id)}"
+            title="从 Canvas 移出（不删除本地文件）"
+            aria-label="从 Canvas 移出 ${escapeHtml(project.name)}"
+          >×</button>
         </div>
       </div>
       <div class="worktree-list">
@@ -410,18 +393,23 @@ function renderStage() {
     return;
   }
   if (!state.tree) {
-    dom.canvasStage.innerHTML = '<div class="empty-state">正在扫描工作树与会话…</div>';
+    dom.canvasStage.innerHTML = '<div class="empty-state">正在加载工作区…</div>';
     return;
   }
 
-  const projects = state.tree.projects || [];
-  const { visible, total, hiddenCount, canCollapse } = selectVisibleProjects(projects);
+  const projects = orderProjects(state.tree.projects || []);
   const parts = [];
 
-  if (visible.length === 0) {
-    parts.push('<div class="empty-state">当前目录下暂无 Git 项目，悬停下方 + project 新建</div>');
+  if (projects.length === 0) {
+    parts.push(`
+      <div class="empty-state-card">
+        <div class="empty-state-title">还没有添加项目</div>
+        <div class="empty-state-desc">输入已有 Git 目录路径直接登记，或输入想法新建项目</div>
+        <button type="button" class="empty-add-btn" data-add-kind="project">+ 添加 Project</button>
+      </div>
+    `);
   } else {
-    for (const project of visible) {
+    for (const project of projects) {
       parts.push(renderProjectCard(project));
     }
   }
@@ -431,22 +419,10 @@ function renderStage() {
     parts.push(ungroupedHtml);
   }
 
-  parts.push(`
-    <div class="project-add-slot">
-      <button type="button" class="ghost-pill" data-add-kind="project">+ project</button>
-    </div>
-  `);
-
-  if (hiddenCount > 0) {
+  if (projects.length > 0) {
     parts.push(`
-      <div class="filter-toggle-wrap">
-        <button type="button" class="filter-toggle-btn" data-toggle-all="true">显示全部 ${total} 个项目</button>
-      </div>
-    `);
-  } else if (canCollapse) {
-    parts.push(`
-      <div class="filter-toggle-wrap">
-        <button type="button" class="filter-toggle-btn" data-toggle-all="true">仅显示活跃项目</button>
+      <div class="project-add-slot">
+        <button type="button" class="ghost-pill" data-add-kind="project">+ project</button>
       </div>
     `);
   }
@@ -467,16 +443,32 @@ function autoResizeTextarea() {
 function renderComposer() {
   const intent = dom.intentInput?.value || '';
   const target = state.composerTarget;
+  const isRegisteringExistingProject =
+    target?.kind === 'project' && isPathLikeProjectInput(intent);
 
   if (target) {
     const spec = CREATE_ACTION_SPECS[target.kind];
     dom.contextBar.classList.remove('hidden');
     dom.contextKind.textContent = target.kind.toUpperCase();
-    dom.contextParent.textContent = formatTargetParentLabel(target);
-    dom.contextGenerated.textContent = deriveAutoName(target.kind, intent);
-    dom.intentInput.placeholder = spec?.placeholder || '输入任务意图…';
 
-    if (state.promptPreviewOpen) {
+    if (target.kind === 'project') {
+      dom.intentInput.placeholder = PROJECT_INPUT_PLACEHOLDER;
+      if (isRegisteringExistingProject) {
+        dom.contextParent.textContent = '登记已有目录';
+        dom.contextGenerated.textContent = intent.trim();
+      } else {
+        dom.contextParent.textContent = '新建';
+        dom.contextGenerated.textContent = deriveAutoName('project', intent);
+      }
+    } else {
+      dom.contextParent.textContent = formatTargetParentLabel(target);
+      dom.contextGenerated.textContent = deriveAutoName(target.kind, intent);
+      dom.intentInput.placeholder = spec?.placeholder || '输入任务意图…';
+    }
+
+    dom.promptPreviewBtn.classList.toggle('hidden', isRegisteringExistingProject);
+
+    if (state.promptPreviewOpen && !isRegisteringExistingProject) {
       const built = buildCreationPrompt({
         target,
         intent,
@@ -494,17 +486,22 @@ function renderComposer() {
   } else {
     dom.contextBar.classList.add('hidden');
     dom.promptPreviewPanel.classList.add('hidden');
-    dom.promptPreviewBtn.classList.remove('is-active');
+    dom.promptPreviewBtn.classList.remove('hidden', 'is-active');
     dom.promptPreviewBtn.setAttribute('aria-expanded', 'false');
     dom.intentInput.placeholder = '悬停卡片 + 绑定目标，或输入任务意图直接启动…';
   }
 
+  dom.quickResearchToggle.classList.toggle('hidden', isRegisteringExistingProject);
   dom.quickResearchToggle.classList.toggle('is-on', state.quickResearch);
   dom.quickResearchToggle.setAttribute('aria-pressed', String(state.quickResearch));
 
   const canSubmit = !state.isSubmitting && intent.trim().length > 0;
   dom.submitBtn.disabled = !canSubmit;
-  dom.submitBtn.textContent = state.isSubmitting ? '启动中…' : '启动';
+  if (isRegisteringExistingProject) {
+    dom.submitBtn.textContent = state.isSubmitting ? '添加中…' : '添加';
+  } else {
+    dom.submitBtn.textContent = state.isSubmitting ? '启动中…' : '启动';
+  }
 }
 
 function bindComposerTarget(target) {
@@ -564,7 +561,11 @@ function maybeInitializeDefaultFocus(tree) {
   }
 }
 
-async function fetchTree({ endpoint = '/api/tree', showSpinner = false } = {}) {
+async function fetchTree({
+  endpoint = '/api/tree',
+  showSpinner = false,
+  showSyncToast = false,
+} = {}) {
   if (state.inFlightTree) {
     return;
   }
@@ -582,6 +583,11 @@ async function fetchTree({ endpoint = '/api/tree', showSpinner = false } = {}) {
     recomputeLocalTreeStates();
     renderStage();
     renderComposer();
+    if (showSyncToast) {
+      const count = nextTree?.projects?.length ?? 0;
+      const ms = Number.isFinite(nextTree?.scanDurationMs) ? nextTree.scanDurationMs : 0;
+      showToast(`已同步 ${count} 个项目 · ${ms}ms`);
+    }
   } catch (err) {
     if (showSpinner || !state.tree) {
       showToast(err.message || '加载失败', { error: true });
@@ -592,6 +598,34 @@ async function fetchTree({ endpoint = '/api/tree', showSpinner = false } = {}) {
       state.isSyncing = false;
       dom.syncBtn?.classList.remove('is-syncing');
     }
+  }
+}
+
+async function handleRemoveProject(projectId) {
+  const project = (state.tree?.projects || []).find((p) => p.id === projectId);
+  if (!project) {
+    return;
+  }
+  try {
+    const res = await apiJson('/api/projects/remove', {
+      projectPath: project.path,
+      focusedSessionId: state.focusedSessionId,
+    });
+    if (res?.tree) {
+      state.tree = res.tree;
+      if (state.composerTarget?.projectId === project.id) {
+        state.composerTarget = null;
+        state.promptPreviewOpen = false;
+      }
+      recomputeLocalTreeStates();
+      renderStage();
+      renderComposer();
+    } else {
+      await fetchTree({ endpoint: '/api/tree' });
+    }
+    showToast(`已移出 ${project.name}（本地文件未删除）`);
+  } catch (err) {
+    showToast(err.message || '移出项目失败', { error: true });
   }
 }
 
@@ -693,9 +727,13 @@ async function handleSubmit() {
       }
     }
 
-    showToast(`已启动 ${res?.generatedName || target.kind}`);
+    if (res?.mode === 'registered') {
+      showToast(`已添加项目 ${res?.generatedName || ''}`.trim());
+    } else {
+      showToast(`已启动 ${res?.generatedName || target.kind}`);
+    }
   } catch (err) {
-    showToast(err.message || '启动失败', { error: true });
+    showToast(err.message || '操作失败', { error: true });
   } finally {
     state.isSubmitting = false;
     renderComposer();
@@ -716,17 +754,17 @@ function wireEvents() {
       return;
     }
 
+    const removeBtn = targetEl.closest('[data-remove-project-id]');
+    if (removeBtn) {
+      event.stopPropagation();
+      handleRemoveProject(removeBtn.dataset.removeProjectId);
+      return;
+    }
+
     const addBtn = targetEl.closest('[data-add-kind]');
     if (addBtn) {
       event.stopPropagation();
       handleAddTriggerClick(addBtn);
-      return;
-    }
-
-    const toggleAllBtn = targetEl.closest('[data-toggle-all]');
-    if (toggleAllBtn) {
-      state.showAllProjects = !state.showAllProjects;
-      renderStage();
       return;
     }
 
@@ -737,7 +775,7 @@ function wireEvents() {
   });
 
   dom.syncBtn.addEventListener('click', () => {
-    fetchTree({ endpoint: '/api/sync', showSpinner: true });
+    fetchTree({ endpoint: '/api/sync', showSpinner: true, showSyncToast: true });
   });
 
   dom.themeToggle.addEventListener('click', () => {

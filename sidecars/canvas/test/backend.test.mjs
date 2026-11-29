@@ -10,7 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -29,20 +29,29 @@ import {
 import {
   createProjectFolder,
   createWorktree,
+  getDefaultProjectRoot,
+  inspectProjectAsync,
   parseWorktreePorcelain,
-  scanProjectsAndWorktrees,
+  scanRegisteredProjects,
+  validateExistingProjectDir,
 } from '../backend/workspace-maintainer.mjs';
 import {
+  addRegisteredProject,
   buildWorkspaceTree,
   markSessionRead,
-  writeConfig,
+  readConfig,
+  removeRegisteredProject,
+  writeJsonAtomic,
 } from '../backend/session-store.mjs';
 import { executeCanvasAction } from '../backend/action-executor.mjs';
 import {
+  addProject,
   getTree,
   markRead,
+  removeProject,
+  stopMaintenanceLoop,
   submitAction,
-  updateRoots,
+  syncTree,
 } from '../backend/api-handlers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -108,12 +117,31 @@ test('parseWorktreePorcelain parses main, branch, detached, and locked worktrees
   assert.equal(parsed[2].detached, true);
 });
 
-test('scanProjectsAndWorktrees discovers real git repos and worktrees while skipping *.worktrees and hidden dirs', (t) => {
+test('getDefaultProjectRoot respects FOCUS_PROJECT_ROOT and falls back to homedir', () => {
+  const prev = process.env.FOCUS_PROJECT_ROOT;
+  try {
+    delete process.env.FOCUS_PROJECT_ROOT;
+    assert.equal(getDefaultProjectRoot(), homedir());
+
+    process.env.FOCUS_PROJECT_ROOT = '/tmp/custom-focus-root';
+    assert.equal(getDefaultProjectRoot(), '/tmp/custom-focus-root');
+  } finally {
+    if (prev === undefined) {
+      delete process.env.FOCUS_PROJECT_ROOT;
+    } else {
+      process.env.FOCUS_PROJECT_ROOT = prev;
+    }
+  }
+});
+
+test('scanRegisteredProjects inspects only registered repos in parallel and detects worktrees and dirty state', async (t) => {
   const rootDir = makeTempDir('focus-scan-');
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
 
   const repoPath = join(rootDir, 'demo-app');
+  const unregisteredPath = join(rootDir, 'unregistered-app');
   initGitRepoWithCommit(repoPath, 'main');
+  initGitRepoWithCommit(unregisteredPath, 'main');
 
   const worktreesDir = join(rootDir, 'demo-app.worktrees');
   mkdirSync(worktreesDir, { recursive: true });
@@ -121,24 +149,27 @@ test('scanProjectsAndWorktrees discovers real git repos and worktrees while skip
   execFileSync('git', ['-C', repoPath, 'worktree', 'add', '-b', 'feat/canvas', wtPath, 'main'], {
     stdio: 'ignore',
   });
-
-  // Dirty tracked file in the linked worktree.
   writeFileSync(join(wtPath, 'README.md'), '# Modified\n', 'utf-8');
 
-  // Noise directories that must be ignored as top-level projects.
-  initGitRepoWithCommit(join(rootDir, '.hidden-repo'), 'main');
-  mkdirSync(join(rootDir, 'not-a-git-folder'), { recursive: true });
+  const single = await inspectProjectAsync(repoPath);
+  assert.ok(single);
+  assert.equal(single.worktrees.length, 2);
 
-  const projects = scanProjectsAndWorktrees({ rootScanDirs: [rootDir] });
-  assert.equal(projects.length, 1);
-  assert.equal(projects[0].name, 'demo-app');
-  assert.equal(projects[0].path, repoPath);
-  assert.equal(projects[0].defaultBranch, 'main');
-  assert.equal(projects[0].worktreesDir, worktreesDir);
-  assert.equal(projects[0].worktrees.length, 2);
+  const result = await scanRegisteredProjects([repoPath]);
+  assert.equal(result.projects.length, 1);
+  assert.equal(typeof result.lastWorktreeScanAt, 'string');
+  assert.equal(typeof result.scanDurationMs, 'number');
+  assert.ok(result.scanDurationMs >= 0);
 
-  const mainWt = projects[0].worktrees.find((w) => w.path === repoPath);
-  const featWt = projects[0].worktrees.find((w) => w.path === wtPath);
+  const proj = result.projects[0];
+  assert.equal(proj.name, 'demo-app');
+  assert.equal(proj.path, repoPath);
+  assert.equal(proj.defaultBranch, 'main');
+  assert.equal(proj.worktreesDir, worktreesDir);
+  assert.equal(proj.worktrees.length, 2);
+
+  const mainWt = proj.worktrees.find((w) => w.path === repoPath);
+  const featWt = proj.worktrees.find((w) => w.path === wtPath);
   assert.ok(mainWt);
   assert.ok(featWt);
   assert.equal(mainWt.isMain, true);
@@ -149,18 +180,110 @@ test('scanProjectsAndWorktrees discovers real git repos and worktrees while skip
   assert.equal(featWt.dirty, true);
 });
 
-test('track-session.mjs writes atomic per-session snapshots and drives red-dot notifications lock-free', (t) => {
+test('addRegisteredProject and removeRegisteredProject update config.json without deleting disk files and migrate legacy extraProjectPaths', (t) => {
+  const rootDir = makeTempDir('focus-reg-');
+  const dataDir = join(rootDir, 'plugin-data');
+  const repoA = join(rootDir, 'repo-a');
+  const repoB = join(rootDir, 'repo-b');
+  const plainDir = join(rootDir, 'not-a-repo');
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+
+  initGitRepoWithCommit(repoA, 'main');
+  initGitRepoWithCommit(repoB, 'main');
+  mkdirSync(plainDir, { recursive: true });
+
+  assert.throws(() => validateExistingProjectDir(plainDir), /missing \.git/);
+  assert.throws(() => validateExistingProjectDir(join(rootDir, 'missing-dir')), /does not exist/);
+
+  // Legacy extraProjectPaths migrates into projects on readConfig.
+  writeJsonAtomic(join(dataDir, 'config.json'), {
+    rootScanDirs: [rootDir],
+    extraProjectPaths: [repoA],
+  });
+  const migrated = readConfig(dataDir);
+  assert.deepEqual(migrated.projects, [repoA]);
+  assert.equal(migrated.scanIntervalMs, 20_000);
+
+  // Adding repoB appends it; re-adding is idempotent.
+  const added1 = addRegisteredProject(dataDir, repoB);
+  assert.equal(added1.projectPath, repoB);
+  assert.equal(added1.added, true);
+  assert.deepEqual(readConfig(dataDir).projects, [repoA, repoB]);
+
+  const added2 = addRegisteredProject(dataDir, repoB);
+  assert.equal(added2.added, false);
+  assert.deepEqual(readConfig(dataDir).projects, [repoA, repoB]);
+
+  // Removing repoA updates config.json ONLY and leaves files on disk intact.
+  const removed = removeRegisteredProject(dataDir, repoA);
+  assert.equal(removed.removed, true);
+  assert.deepEqual(readConfig(dataDir).projects, [repoB]);
+  assert.equal(existsSync(repoA), true);
+  assert.equal(existsSync(join(repoA, 'README.md')), true);
+  assert.equal(existsSync(join(repoA, '.git')), true);
+});
+
+test('two-speed cache: getTree reuses cached lastWorktreeScanAt while syncTree rescans and reports scanDurationMs', async (t) => {
+  const rootDir = makeTempDir('focus-cache-');
+  const dataDir = join(rootDir, 'plugin-data');
+  const repoPath = join(rootDir, 'cached-repo');
+  t.after(() => {
+    stopMaintenanceLoop(dataDir);
+    rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  initGitRepoWithCommit(repoPath, 'main');
+  const opts = { dataDir, fetchLiveConversations: async () => [] };
+
+  const addRes = await addProject({ projectPath: repoPath }, opts);
+  assert.equal(addRes.ok, true);
+  assert.equal(addRes.projectPath, repoPath);
+  assert.equal(addRes.tree.projects.length, 1);
+
+  const tree1 = await getTree({}, opts);
+  assert.equal(tree1.projects.length, 1);
+  assert.equal(tree1.projects[0].worktrees.length, 1);
+  const firstScanAt = tree1.lastWorktreeScanAt;
+  assert.ok(firstScanAt);
+
+  // Add a worktree out-of-band on disk; fast getTree must hit cache (0 git calls).
+  const wtDir = join(rootDir, 'cached-repo.worktrees', 'feat-out-of-band');
+  mkdirSync(dirname(wtDir), { recursive: true });
+  execFileSync('git', ['-C', repoPath, 'worktree', 'add', '-b', 'feat/out-of-band', wtDir, 'main'], {
+    stdio: 'ignore',
+  });
+
+  await new Promise((r) => setTimeout(r, 15));
+
+  const tree2 = await getTree({}, opts);
+  assert.equal(tree2.lastWorktreeScanAt, firstScanAt);
+  assert.equal(tree2.projects[0].worktrees.length, 1);
+
+  // syncTree forces an async rescan, updates lastWorktreeScanAt, and finds the new worktree.
+  const synced = await syncTree({}, opts);
+  assert.notEqual(synced.lastWorktreeScanAt, firstScanAt);
+  assert.equal(typeof synced.scanDurationMs, 'number');
+  assert.ok(synced.scanDurationMs >= 0);
+  assert.equal(synced.projects[0].worktrees.length, 2);
+
+  // removeProject unregisters from Canvas without touching disk.
+  const remRes = await removeProject({ projectPath: repoPath }, opts);
+  assert.equal(remRes.ok, true);
+  assert.equal(remRes.tree.projects.length, 0);
+  assert.equal(existsSync(repoPath), true);
+});
+
+test('track-session.mjs writes atomic per-session snapshots and drives red-dot notifications lock-free', async (t) => {
   const rootDir = makeTempDir('focus-hook-');
   const dataDir = join(rootDir, 'plugin-data');
   const repoPath = join(rootDir, 'proj-a');
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
 
   initGitRepoWithCommit(repoPath, 'main');
-  writeConfig(dataDir, { rootScanDirs: [rootDir] });
+  addRegisteredProject(dataDir, repoPath);
 
   const convId = 'conv-101';
 
-  // 1. SessionStart -> running, no red dot.
   const out1 = runHook(
     {
       hookEventName: 'SessionStart',
@@ -174,16 +297,13 @@ test('track-session.mjs writes atomic per-session snapshots and drives red-dot n
   );
   assert.equal(out1.trim(), '{}');
 
-  // Malformed stdin never throws or breaks hook contract.
   const badOut = runHook('{invalid-json', dataDir);
   assert.equal(badOut.trim(), '{}');
 
-  // Verify no shared state.json and no leftover .tmp files.
   assert.equal(existsSync(join(dataDir, 'state.json')), false);
   const sessionFiles = readdirSync(join(dataDir, 'sessions'));
   assert.deepEqual(sessionFiles, [`${convId}.json`]);
 
-  // 2. PreInvocation & PostInvocation keep running state.
   assert.equal(
     runHook(
       { hookEventName: 'PreInvocation', conversationId: convId, cwd: repoPath },
@@ -199,7 +319,7 @@ test('track-session.mjs writes atomic per-session snapshots and drives red-dot n
     '{}'
   );
 
-  let tree = buildWorkspaceTree({ dataDir, focusedSessionId: 'other-conv' });
+  let tree = await buildWorkspaceTree({ dataDir, focusedSessionId: 'other-conv' });
   let session = tree.projects[0].worktrees[0].sessions[0];
   assert.equal(session.id, convId);
   assert.equal(session.visualState, 'running');
@@ -207,7 +327,6 @@ test('track-session.mjs writes atomic per-session snapshots and drives red-dot n
   assert.equal(tree.counts.running, 1);
   assert.equal(tree.counts.unread, 0);
 
-  // 3. Stop -> wait + red dot ON when unfocused.
   assert.equal(
     runHook(
       {
@@ -228,28 +347,26 @@ test('track-session.mjs writes atomic per-session snapshots and drives red-dot n
   assert.equal(parsedSnap.terminationReason, 'NO_TOOL_CALL');
   assert.ok(parsedSnap.lastNotifyAt);
 
-  tree = buildWorkspaceTree({ dataDir, focusedSessionId: 'other-conv' });
+  tree = await buildWorkspaceTree({ dataDir, focusedSessionId: 'other-conv' });
   session = tree.projects[0].worktrees[0].sessions[0];
   assert.equal(session.visualState, 'wait');
   assert.equal(session.hasRedDot, true);
   assert.equal(tree.counts.wait, 1);
   assert.equal(tree.counts.unread, 1);
 
-  // 4. Focusing the session suppresses red dot and shows active.
-  tree = buildWorkspaceTree({ dataDir, focusedSessionId: convId });
+  tree = await buildWorkspaceTree({ dataDir, focusedSessionId: convId });
   session = tree.projects[0].worktrees[0].sessions[0];
   assert.equal(session.visualState, 'active');
   assert.equal(session.hasRedDot, false);
   assert.equal(tree.counts.active, 1);
   assert.equal(tree.counts.unread, 0);
 
-  // 5. markSessionRead writes ONLY read-cursors/<id>.json and turns red dot OFF when unfocused.
   const readTime = new Date(Date.parse(parsedSnap.lastNotifyAt) + 1000).toISOString();
   markSessionRead(dataDir, convId, readTime);
   assert.equal(readFileSync(sessionFilePath, 'utf-8'), sessionRawBeforeRead);
   assert.equal(existsSync(join(dataDir, 'read-cursors', `${convId}.json`)), true);
 
-  tree = buildWorkspaceTree({ dataDir, focusedSessionId: 'other-conv' });
+  tree = await buildWorkspaceTree({ dataDir, focusedSessionId: 'other-conv' });
   session = tree.projects[0].worktrees[0].sessions[0];
   assert.equal(session.hasRedDot, false);
   assert.equal(session.visualState, 'idle');
@@ -272,25 +389,21 @@ test('matchSessionToWorktree uses longest path prefix across sibling/nested work
     },
   ];
 
-  // Longest prefix chooses nested worktree over parent main worktree.
   assert.deepEqual(
     matchSessionToWorktree({ cwd: '/ws/app/.worktrees/feat-ui/src/components' }, projects),
     { projectId: '/ws/app', worktreeId: 'wt-nested' }
   );
 
-  // Sibling worktree matches cleanly.
   assert.deepEqual(
     matchSessionToWorktree({ cwd: '/ws/app.worktrees/fix-race/test' }, projects),
     { projectId: '/ws/app', worktreeId: 'wt-sibling' }
   );
 
-  // Path boundary: /ws/app-v2 must not match /ws/app.
   assert.deepEqual(
     matchSessionToWorktree({ cwd: '/ws/app-v2/packages/core' }, projects),
     { projectId: '/ws/app-v2', worktreeId: 'wt-v2' }
   );
 
-  // Fallback from unmatched cwd to workspacePaths (longest prefix).
   assert.deepEqual(
     matchSessionToWorktree(
       {
@@ -334,19 +447,17 @@ test('deriveSessionVisualState, deriveHasRedDot, and summarizeTreeCounts follow 
 test('buildCreationPrompt & deriveAutoName handle project, worktree (feat/fix), and session specs with Quick research prefix', () => {
   assert.deepEqual(Object.keys(CREATE_ACTION_SPECS).sort(), ['project', 'session', 'worktree']);
 
-  // Project
   assert.equal(deriveAutoName('project', 'Build Focus Canvas Sidecar!'), 'build-focus-canvas-sidecar');
   const projPrompt = buildCreationPrompt({
-    target: { kind: 'project', rootDir: '/Volumes/NVMe2T/project' },
+    target: { kind: 'project', rootDir: '/workspace/projects' },
     intent: 'Build Focus Canvas Sidecar',
     quickResearch: true,
   });
   assert.equal(projPrompt.generatedName, 'build-focus-canvas-sidecar');
-  assert.ok(projPrompt.contextLines.some((l) => l === 'Root: /Volumes/NVMe2T/project'));
+  assert.ok(projPrompt.contextLines.some((l) => l === 'Root: /workspace/projects'));
   assert.ok(projPrompt.finalPrompt.startsWith(PSTACK_QUICK_RESEARCH_PREFIX));
-  assert.ok(projPrompt.finalPrompt.includes('Root: /Volumes/NVMe2T/project'));
+  assert.ok(projPrompt.finalPrompt.includes('Root: /workspace/projects'));
 
-  // Worktree (feat vs fix)
   assert.equal(deriveAutoName('worktree', 'Add keyboard navigation'), 'feat/add-keyboard-navigation');
   assert.equal(deriveAutoName('worktree', 'Fix red dot race condition'), 'fix/red-dot-race-condition');
   assert.match(deriveAutoName('worktree', '修复红点同步延迟'), /^fix\/task-[0-9a-f]{6}$/);
@@ -355,21 +466,20 @@ test('buildCreationPrompt & deriveAutoName handle project, worktree (feat/fix), 
     target: {
       kind: 'worktree',
       projectName: 'agy-focus',
-      projectPath: '/Volumes/NVMe2T/project/agy-focus',
+      projectPath: '/workspace/projects/agy-focus',
       baseBranch: 'main',
-      worktreesDir: '/Volumes/NVMe2T/project/agy-focus.worktrees',
+      worktreesDir: '/workspace/projects/agy-focus.worktrees',
     },
     intent: 'Add sidebar filter chips',
     quickResearch: false,
   });
   assert.equal(wtPrompt.generatedName, 'feat/add-sidebar-filter-chips');
   assert.ok(wtPrompt.contextLines.includes('Project: agy-focus'));
-  assert.ok(wtPrompt.contextLines.includes('Path: /Volumes/NVMe2T/project/agy-focus'));
+  assert.ok(wtPrompt.contextLines.includes('Path: /workspace/projects/agy-focus'));
   assert.ok(wtPrompt.contextLines.includes('BaseBranch: main'));
-  assert.ok(wtPrompt.contextLines.includes('WorktreesDir: /Volumes/NVMe2T/project/agy-focus.worktrees'));
+  assert.ok(wtPrompt.contextLines.includes('WorktreesDir: /workspace/projects/agy-focus.worktrees'));
   assert.equal(wtPrompt.finalPrompt.includes(PSTACK_QUICK_RESEARCH_PREFIX), false);
 
-  // Session (<= 28 chars)
   const longIntent = 'Investigate why worktree scanning slows down on large monorepos';
   const sessionTitle = deriveAutoName('session', longIntent);
   assert.ok(sessionTitle.length <= 28, `Expected <=28 chars, got ${sessionTitle.length}`);
@@ -391,29 +501,96 @@ test('buildCreationPrompt & deriveAutoName handle project, worktree (feat/fix), 
   assert.ok(sessPrompt.finalPrompt.startsWith(PSTACK_QUICK_RESEARCH_PREFIX));
 });
 
-test('executeCanvasAction in dryRun mode creates a real worktree, builds prompt, and writes a running session bound to it', async (t) => {
+test('smart + project action registers existing git repo without spawning a conversation and creates + registers new repo from intent', async (t) => {
+  const rootDir = makeTempDir('focus-smart-project-');
+  const dataDir = join(rootDir, 'plugin-data');
+  const existingRepo = join(rootDir, 'existing-service');
+  t.after(() => {
+    stopMaintenanceLoop(dataDir);
+    rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  initGitRepoWithCommit(existingRepo, 'main');
+  const opts = { dataDir, dryRun: true, fetchLiveConversations: async () => [] };
+
+  // 1. Existing git repo path registers directly without creating a folder or launching a conversation.
+  const entriesBefore = readdirSync(rootDir).sort();
+  const regRes = await submitAction(
+    {
+      kind: 'project',
+      target: { rootDir },
+      intent: existingRepo,
+      quickResearch: true,
+    },
+    opts
+  );
+  assert.equal(regRes.ok, true);
+  assert.equal(regRes.kind, 'project');
+  assert.equal(regRes.mode, 'registered');
+  assert.equal(regRes.projectPath, existingRepo);
+  assert.equal(regRes.conversationId, null);
+  assert.deepEqual(readdirSync(rootDir).sort(), [...entriesBefore, 'plugin-data'].sort());
+  assert.deepEqual(readConfig(dataDir).projects, [existingRepo]);
+
+  const treeAfterReg = await getTree({}, opts);
+  assert.equal(treeAfterReg.projects.length, 1);
+  assert.equal(treeAfterReg.projects[0].path, existingRepo);
+
+  // 2. Natural-language intent creates a git repo, registers it in config.json, and launches Quick research session.
+  const createRes = await submitAction(
+    {
+      kind: 'project',
+      target: { rootDir },
+      intent: 'Build CLI timer',
+      quickResearch: true,
+    },
+    opts
+  );
+  assert.equal(createRes.ok, true);
+  assert.equal(createRes.kind, 'project');
+  assert.equal(createRes.mode, 'created');
+  assert.equal(createRes.generatedName, 'build-cli-timer');
+  assert.ok(existsSync(join(createRes.created.path, '.git')));
+  assert.ok(createRes.prompt.finalPrompt.startsWith(PSTACK_QUICK_RESEARCH_PREFIX));
+  assert.ok(createRes.launch.conversationId);
+  assert.ok(readConfig(dataDir).projects.includes(createRes.created.path));
+
+  const treeAfterCreate = await getTree({}, opts);
+  assert.equal(treeAfterCreate.projects.length, 2);
+  const createdProj = treeAfterCreate.projects.find((p) => p.path === createRes.created.path);
+  assert.ok(createdProj);
+  assert.equal(createdProj.worktrees[0].sessions.length, 1);
+  assert.equal(createdProj.worktrees[0].sessions[0].id, createRes.launch.conversationId);
+});
+
+test('executeCanvasAction in dryRun mode creates a real worktree, refreshes cache, and binds running session', async (t) => {
   const rootDir = makeTempDir('focus-action-');
   const dataDir = join(rootDir, 'plugin-data');
   const repoPath = join(rootDir, 'my-service');
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  t.after(() => {
+    stopMaintenanceLoop(dataDir);
+    rmSync(rootDir, { recursive: true, force: true });
+  });
 
   initGitRepoWithCommit(repoPath, 'main');
-  await updateRoots({ rootScanDirs: [rootDir] }, { dataDir, fetchLiveConversations: async () => [] });
+  const opts = { dataDir, dryRun: true, fetchLiveConversations: async () => [] };
+  await addProject({ projectPath: repoPath }, opts);
 
   const worktreesDir = join(rootDir, 'my-service.worktrees');
-  const res = await executeCanvasAction({
-    kind: 'worktree',
-    target: {
-      projectName: 'my-service',
-      projectPath: repoPath,
-      baseBranch: 'main',
-      worktreesDir,
+  const res = await submitAction(
+    {
+      kind: 'worktree',
+      target: {
+        projectName: 'my-service',
+        projectPath: repoPath,
+        baseBranch: 'main',
+        worktreesDir,
+      },
+      intent: 'Fix token refresh bug',
+      quickResearch: true,
     },
-    intent: 'Fix token refresh bug',
-    quickResearch: true,
-    dataDir,
-    dryRun: true,
-  });
+    opts
+  );
 
   assert.equal(res.ok, true);
   assert.equal(res.generatedName, 'fix/token-refresh-bug');
@@ -421,7 +598,7 @@ test('executeCanvasAction in dryRun mode creates a real worktree, builds prompt,
   assert.ok(res.prompt.finalPrompt.startsWith(PSTACK_QUICK_RESEARCH_PREFIX));
   assert.ok(existsSync(join(res.created.path, '.git')));
 
-  const tree = await getTree({}, { dataDir, fetchLiveConversations: async () => [] });
+  const tree = await getTree({}, opts);
   assert.equal(tree.projects.length, 1);
   const newWt = tree.projects[0].worktrees.find((w) => w.path === res.created.path);
   assert.ok(newWt, 'Newly created worktree should be discovered');
@@ -430,22 +607,25 @@ test('executeCanvasAction in dryRun mode creates a real worktree, builds prompt,
   assert.equal(newWt.sessions[0].id, res.launch.conversationId);
   assert.equal(newWt.sessions[0].visualState, 'running');
 
-  // Verify api-handlers markRead + submitAction(project) work end-to-end.
   const readRes = await markRead({ conversationId: res.launch.conversationId }, { dataDir });
   assert.equal(readRes.ok, true);
 
-  const projRes = await submitAction(
-    {
-      kind: 'project',
-      target: { rootDir },
-      intent: 'New CLI helper',
-      quickResearch: true,
-      dryRun: true,
+  // Direct executeCanvasAction also works for session creation.
+  const sessRes = await executeCanvasAction({
+    kind: 'session',
+    target: {
+      projectName: 'my-service',
+      worktreeName: newWt.name,
+      worktreePath: newWt.path,
+      branch: newWt.branch,
     },
-    { dataDir }
-  );
-  assert.equal(projRes.ok, true);
-  assert.ok(existsSync(join(projRes.created.path, '.git')));
+    intent: 'Inspect refresh retry timing',
+    quickResearch: false,
+    dataDir,
+    dryRun: true,
+  });
+  assert.equal(sessRes.ok, true);
+  assert.equal(sessRes.launch.mode, 'dry-run');
 });
 
 test('workspace-maintainer blocks path traversal and unsafe branch names', (t) => {

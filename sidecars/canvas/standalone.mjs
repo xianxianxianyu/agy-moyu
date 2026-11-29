@@ -5,11 +5,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  addProject,
   getTree,
   markRead,
+  removeProject,
+  startMaintenanceLoop,
+  stopMaintenanceLoop,
   submitAction,
   syncTree,
-  updateRoots,
 } from './backend/api-handlers.mjs';
 import { writeConfig, writeJsonAtomic } from './backend/session-store.mjs';
 
@@ -76,7 +79,10 @@ function createDemoWorkspace(explicitDataDir) {
   );
   writeFileSync(join(focusFeatWt, 'README.md'), '# agy-focus\n\nCanvas UI work in progress.\n', 'utf-8');
 
-  writeConfig(dataDir, { rootScanDirs: [projectsRoot], extraProjectPaths: [] });
+  writeConfig(dataDir, {
+    projects: [focusRepo, gatewayRepo, tokensRepo],
+    defaultProjectRoot: projectsRoot,
+  });
 
   const now = Date.now();
   const isoAgo = (ms) => new Date(now - ms).toISOString();
@@ -220,6 +226,7 @@ function isValidationError(err) {
     msg.includes('Refusing ') ||
     msg.includes('already exists') ||
     msg.includes('does not exist') ||
+    msg.includes('not a directory') ||
     msg.includes('cannot be empty')
   );
 }
@@ -244,6 +251,8 @@ export async function startStandaloneServer({
     dryRun: Boolean(dryRun),
     ...(demo ? { fetchLiveConversations: async () => [] } : {}),
   };
+
+  startMaintenanceLoop(handlerOpts);
 
   const server = createServer(async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();
@@ -279,6 +288,16 @@ export async function startStandaloneServer({
         sendJson(res, 200, await syncTree(body, handlerOpts));
         return;
       }
+      if (pathname === '/api/projects/add' && method === 'POST') {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, await addProject(body, handlerOpts));
+        return;
+      }
+      if (pathname === '/api/projects/remove' && method === 'POST') {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, await removeProject(body, handlerOpts));
+        return;
+      }
       if (pathname === '/api/sessions/read' && method === 'POST') {
         const body = await readJsonBody(req);
         sendJson(res, 200, await markRead(body, handlerOpts));
@@ -287,11 +306,6 @@ export async function startStandaloneServer({
       if (pathname === '/api/actions' && method === 'POST') {
         const body = await readJsonBody(req);
         sendJson(res, 200, await submitAction(body, handlerOpts));
-        return;
-      }
-      if (pathname === '/api/config/roots' && method === 'POST') {
-        const body = await readJsonBody(req);
-        sendJson(res, 200, await updateRoots(body, handlerOpts));
         return;
       }
 
@@ -327,6 +341,7 @@ export async function startStandaloneServer({
       return;
     }
     closed = true;
+    stopMaintenanceLoop(resolvedDataDir);
     await new Promise((resolveClose) => {
       server.close(() => resolveClose());
     });

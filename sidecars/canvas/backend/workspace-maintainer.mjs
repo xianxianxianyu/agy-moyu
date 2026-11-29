@@ -1,15 +1,46 @@
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { promisify } from 'node:util';
 import { normalizePath } from '../shared/domain.mjs';
 
-export const DEFAULT_ROOT_SCAN_DIRS = Object.freeze(['/Volumes/NVMe2T/project']);
+const execFileAsync = promisify(execFile);
+
+export const DEFAULT_SCAN_INTERVAL_MS = 20_000;
 
 const SAFE_FOLDER_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const SAFE_BRANCH_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/;
 
+export function expandHomePath(rawPath) {
+  if (typeof rawPath !== 'string') {
+    return '';
+  }
+  const trimmed = rawPath.trim();
+  if (!trimmed) {
+    return '';
+  }
+  if (trimmed === '~') {
+    return homedir();
+  }
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return join(homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+export function getDefaultProjectRoot() {
+  const envRoot =
+    typeof process.env.FOCUS_PROJECT_ROOT === 'string'
+      ? process.env.FOCUS_PROJECT_ROOT.trim()
+      : '';
+  return normalizePath(envRoot ? resolve(expandHomePath(envRoot)) : homedir());
+}
+
 function canonicalPath(rawPath) {
-  const resolved = resolve(String(rawPath || ''));
+  const expanded = expandHomePath(rawPath);
+  const resolved = resolve(expanded);
   try {
     return normalizePath(realpathSync(resolved));
   } catch {
@@ -25,11 +56,42 @@ function isDirectory(absPath) {
   }
 }
 
-function runGit(cwd, args) {
+function isGitRepoRoot(dirPath) {
+  return existsSync(join(dirPath, '.git'));
+}
+
+export function validateExistingProjectDir(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) {
+    throw new Error('projectPath is required');
+  }
+  const expanded = expandHomePath(rawPath);
+  const absPath = resolve(expanded);
+  if (!existsSync(absPath)) {
+    throw new Error(`Project directory does not exist: ${absPath}`);
+  }
+  if (!isDirectory(absPath)) {
+    throw new Error(`Invalid project path (not a directory): ${absPath}`);
+  }
+  const canon = canonicalPath(absPath);
+  if (!isGitRepoRoot(canon)) {
+    throw new Error(`Invalid git repository (missing .git): ${canon}`);
+  }
+  return canon;
+}
+
+function runGitSync(cwd, args) {
   return execFileSync('git', ['-C', cwd, ...args], {
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+}
+
+async function runGitAsync(cwd, args) {
+  const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], {
+    encoding: 'utf-8',
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  return stdout;
 }
 
 export function parseWorktreePorcelain(stdout) {
@@ -86,56 +148,74 @@ export function parseWorktreePorcelain(stdout) {
   return worktrees;
 }
 
-function detectSymbolicBranch(worktreePath) {
+function detectSymbolicBranchSync(worktreePath) {
   try {
-    const branch = runGit(worktreePath, ['symbolic-ref', '--short', 'HEAD']).trim();
+    const branch = runGitSync(worktreePath, ['symbolic-ref', '--short', 'HEAD']).trim();
     return branch || null;
   } catch {
     return null;
   }
 }
 
-function detectDirtyState(worktreePath) {
+async function detectSymbolicBranchAsync(worktreePath) {
   try {
-    const status = runGit(worktreePath, ['status', '--porcelain', '--untracked-files=no']);
+    const branch = (await runGitAsync(worktreePath, ['symbolic-ref', '--short', 'HEAD'])).trim();
+    return branch || null;
+  } catch {
+    return null;
+  }
+}
+
+async function detectDirtyStateAsync(worktreePath) {
+  try {
+    const status = await runGitAsync(worktreePath, [
+      'status',
+      '--porcelain',
+      '--untracked-files=no',
+    ]);
     return status.trim().length > 0;
   } catch {
     return false;
   }
 }
 
-function detectDefaultBranch(projectPath, parsedWorktrees) {
+async function detectDefaultBranchAsync(projectPath, parsedWorktrees) {
   const mainWt = parsedWorktrees.find((wt) => wt.isMain) || parsedWorktrees[0];
   if (mainWt?.branch) {
     return mainWt.branch;
   }
   try {
-    const remoteHead = runGit(projectPath, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).trim();
+    const remoteHead = (
+      await runGitAsync(projectPath, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])
+    ).trim();
     if (remoteHead.includes('/')) {
       return remoteHead.slice(remoteHead.indexOf('/') + 1);
     }
   } catch {
     // No origin/HEAD configured; fall back to local symbolic HEAD or main.
   }
-  return detectSymbolicBranch(projectPath) || 'main';
+  return (await detectSymbolicBranchAsync(projectPath)) || 'main';
 }
 
-function isGitRepoRoot(dirPath) {
-  return existsSync(join(dirPath, '.git'));
-}
-
-function inspectProject(projectPath) {
+export async function inspectProjectAsync(projectPath) {
+  if (typeof projectPath !== 'string' || !projectPath.trim()) {
+    return null;
+  }
   const canonProjectPath = canonicalPath(projectPath);
+  if (!isDirectory(canonProjectPath) || !isGitRepoRoot(canonProjectPath)) {
+    return null;
+  }
+
   let parsed = [];
   try {
-    const stdout = runGit(canonProjectPath, ['worktree', 'list', '--porcelain']);
+    const stdout = await runGitAsync(canonProjectPath, ['worktree', 'list', '--porcelain']);
     parsed = parseWorktreePorcelain(stdout);
   } catch {
     return null;
   }
 
   if (parsed.length === 0) {
-    const fallbackBranch = detectSymbolicBranch(canonProjectPath) || 'main';
+    const fallbackBranch = (await detectSymbolicBranchAsync(canonProjectPath)) || 'main';
     parsed = [
       {
         path: canonProjectPath,
@@ -150,29 +230,37 @@ function inspectProject(projectPath) {
     ];
   }
 
-  const worktrees = parsed.map((wt, index) => {
-    const wtPath = canonicalPath(wt.path);
-    const branch = wt.branch || (wt.detached ? 'HEAD' : detectSymbolicBranch(wtPath) || 'HEAD');
-    const dirty = wt.bare ? false : detectDirtyState(wtPath);
-    return {
-      id: wtPath,
-      name: basename(wtPath),
-      path: wtPath,
-      branch,
-      head: wt.head,
-      detached: wt.detached,
-      bare: wt.bare,
-      locked: wt.locked,
-      prunable: wt.prunable,
-      isMain: index === 0,
-      dirty,
-      sessions: [],
-    };
-  });
+  const worktrees = await Promise.all(
+    parsed.map(async (wt, index) => {
+      const wtPath = canonicalPath(wt.path);
+      const [branch, dirty] = await Promise.all([
+        wt.branch
+          ? Promise.resolve(wt.branch)
+          : wt.detached
+            ? Promise.resolve('HEAD')
+            : detectSymbolicBranchAsync(wtPath).then((b) => b || 'HEAD'),
+        wt.bare ? Promise.resolve(false) : detectDirtyStateAsync(wtPath),
+      ]);
+      return {
+        id: wtPath,
+        name: basename(wtPath),
+        path: wtPath,
+        branch,
+        head: wt.head,
+        detached: wt.detached,
+        bare: wt.bare,
+        locked: wt.locked,
+        prunable: wt.prunable,
+        isMain: index === 0,
+        dirty,
+        sessions: [],
+      };
+    })
+  );
 
   const projectName = basename(canonProjectPath);
   const rootDir = dirname(canonProjectPath);
-  const defaultBranch = detectDefaultBranch(canonProjectPath, worktrees);
+  const defaultBranch = await detectDefaultBranchAsync(canonProjectPath, worktrees);
 
   return {
     id: canonProjectPath,
@@ -185,67 +273,35 @@ function inspectProject(projectPath) {
   };
 }
 
-export function scanProjectsAndWorktrees({
-  rootScanDirs = DEFAULT_ROOT_SCAN_DIRS,
-  extraProjectPaths = [],
-} = {}) {
+export async function scanRegisteredProjects(projectPaths = []) {
+  const startedAt = performance.now();
   const candidatePaths = [];
   const seen = new Set();
 
-  const enqueueIfGitRepo = (dirPath) => {
-    if (!dirPath || !isDirectory(dirPath) || !isGitRepoRoot(dirPath)) {
-      return;
+  for (const rawPath of Array.isArray(projectPaths) ? projectPaths : []) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+      continue;
     }
-    const canon = canonicalPath(dirPath);
-    if (seen.has(canon)) {
-      return;
+    const canon = canonicalPath(rawPath);
+    if (!canon || seen.has(canon)) {
+      continue;
     }
     seen.add(canon);
     candidatePaths.push(canon);
-  };
-
-  for (const rawRoot of Array.isArray(rootScanDirs) ? rootScanDirs : []) {
-    if (typeof rawRoot !== 'string' || !rawRoot.trim()) {
-      continue;
-    }
-    const rootDir = resolve(rawRoot.trim());
-    if (!isDirectory(rootDir)) {
-      continue;
-    }
-    let entries = [];
-    try {
-      entries = readdirSync(rootDir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name.endsWith('.worktrees')) {
-        continue;
-      }
-      const entryPath = join(rootDir, entry.name);
-      if (!entry.isDirectory() && !isDirectory(entryPath)) {
-        continue;
-      }
-      enqueueIfGitRepo(entryPath);
-    }
   }
 
-  for (const rawExtra of Array.isArray(extraProjectPaths) ? extraProjectPaths : []) {
-    if (typeof rawExtra === 'string' && rawExtra.trim()) {
-      enqueueIfGitRepo(resolve(rawExtra.trim()));
-    }
-  }
-
-  const projects = [];
-  for (const projectPath of candidatePaths) {
-    const project = inspectProject(projectPath);
-    if (project) {
-      projects.push(project);
-    }
-  }
-
+  const inspected = await Promise.all(
+    candidatePaths.map((projectPath) => inspectProjectAsync(projectPath))
+  );
+  const projects = inspected.filter(Boolean);
   projects.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
-  return projects;
+
+  const scanDurationMs = Math.max(0, Math.round(performance.now() - startedAt));
+  return {
+    projects,
+    lastWorktreeScanAt: new Date().toISOString(),
+    scanDurationMs,
+  };
 }
 
 export function createProjectFolder({ rootDir, folderName } = {}) {
@@ -257,7 +313,7 @@ export function createProjectFolder({ rootDir, folderName } = {}) {
     throw new Error(`Invalid project folder name: ${String(folderName)}`);
   }
 
-  const absRoot = resolve(rootDir.trim());
+  const absRoot = resolve(expandHomePath(rootDir));
   if (!isDirectory(absRoot)) {
     throw new Error(`rootDir does not exist: ${absRoot}`);
   }
@@ -310,7 +366,7 @@ export function createWorktree({ projectPath, worktreesRoot, defaultBranch, bran
   if (typeof projectPath !== 'string' || !projectPath.trim()) {
     throw new Error('projectPath is required');
   }
-  const absProject = resolve(projectPath.trim());
+  const absProject = resolve(expandHomePath(projectPath));
   if (!isDirectory(absProject)) {
     throw new Error(`projectPath does not exist: ${absProject}`);
   }
@@ -324,7 +380,9 @@ export function createWorktree({ projectPath, worktreesRoot, defaultBranch, bran
   const canonProject = canonicalPath(absProject);
   const defaultWorktreesRoot = join(dirname(canonProject), `${basename(canonProject)}.worktrees`);
   const absWorktreesRoot = resolve(
-    typeof worktreesRoot === 'string' && worktreesRoot.trim() ? worktreesRoot.trim() : defaultWorktreesRoot
+    typeof worktreesRoot === 'string' && worktreesRoot.trim()
+      ? expandHomePath(worktreesRoot)
+      : defaultWorktreesRoot
   );
 
   const targetPath = resolve(absWorktreesRoot, dirSlug);
@@ -339,10 +397,10 @@ export function createWorktree({ projectPath, worktreesRoot, defaultBranch, bran
   mkdirSync(absWorktreesRoot, { recursive: true });
   const baseBranch =
     (typeof defaultBranch === 'string' && defaultBranch.trim()) ||
-    detectSymbolicBranch(canonProject) ||
+    detectSymbolicBranchSync(canonProject) ||
     'HEAD';
 
-  runGit(canonProject, ['worktree', 'add', '-b', cleanBranch, targetPath, baseBranch]);
+  runGitSync(canonProject, ['worktree', 'add', '-b', cleanBranch, targetPath, baseBranch]);
 
   const canonTarget = canonicalPath(targetPath);
   const canonRoot = canonicalPath(absWorktreesRoot);

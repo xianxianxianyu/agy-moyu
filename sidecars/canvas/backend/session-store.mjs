@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   deriveHasRedDot,
   deriveSessionVisualState,
@@ -9,7 +9,13 @@ import {
   normalizePath,
   summarizeTreeCounts,
 } from '../shared/domain.mjs';
-import { DEFAULT_ROOT_SCAN_DIRS, scanProjectsAndWorktrees } from './workspace-maintainer.mjs';
+import {
+  DEFAULT_SCAN_INTERVAL_MS,
+  expandHomePath,
+  getDefaultProjectRoot,
+  scanRegisteredProjects,
+  validateExistingProjectDir,
+} from './workspace-maintainer.mjs';
 
 export function resolveDataDir(overrideDir) {
   if (typeof overrideDir === 'string' && overrideDir.trim()) {
@@ -61,59 +67,225 @@ function readJsonDirectory(dirPath) {
     if (!parsed) {
       continue;
     }
-    const id = typeof parsed.conversationId === 'string' && parsed.conversationId.trim()
-      ? parsed.conversationId.trim()
-      : entry.name.slice(0, -'.json'.length);
+    const id =
+      typeof parsed.conversationId === 'string' && parsed.conversationId.trim()
+        ? parsed.conversationId.trim()
+        : entry.name.slice(0, -'.json'.length);
     map.set(id, parsed);
   }
   return map;
 }
 
 function canonicalizeIfExists(rawPath) {
-  const norm = normalizePath(rawPath);
+  const expanded = expandHomePath(rawPath);
+  const norm = normalizePath(expanded);
   if (!norm) {
     return '';
   }
-  if (!existsSync(norm)) {
+  const abs = norm.startsWith('/') ? norm : resolve(norm);
+  if (!existsSync(abs)) {
     return norm;
   }
   try {
-    return normalizePath(realpathSync(norm));
+    return normalizePath(realpathSync(abs));
   } catch {
-    return norm;
+    return normalizePath(abs);
   }
+}
+
+function normalizeProjectList(items) {
+  const seen = new Set();
+  const result = [];
+  for (const raw of Array.isArray(items) ? items : []) {
+    if (typeof raw !== 'string' || !raw.trim()) {
+      continue;
+    }
+    const canon = canonicalizeIfExists(raw);
+    if (!canon || seen.has(canon)) {
+      continue;
+    }
+    seen.add(canon);
+    result.push(canon);
+  }
+  return result;
 }
 
 export function readConfig(dataDir) {
   const resolved = resolveDataDir(dataDir);
   const configPath = join(resolved, 'config.json');
   const raw = existsSync(configPath) ? readJsonSafe(configPath) : null;
-  const rootScanDirs = Array.isArray(raw?.rootScanDirs)
-    ? raw.rootScanDirs.map((d) => String(d || '').trim()).filter(Boolean)
-    : [...DEFAULT_ROOT_SCAN_DIRS];
-  const extraProjectPaths = Array.isArray(raw?.extraProjectPaths)
-    ? raw.extraProjectPaths.map((d) => String(d || '').trim()).filter(Boolean)
-    : [];
-  return { rootScanDirs, extraProjectPaths };
+
+  const combinedProjects = [
+    ...(Array.isArray(raw?.projects) ? raw.projects : []),
+    ...(Array.isArray(raw?.extraProjectPaths) ? raw.extraProjectPaths : []),
+  ];
+  const projects = normalizeProjectList(combinedProjects);
+
+  const defaultProjectRoot =
+    typeof raw?.defaultProjectRoot === 'string' && raw.defaultProjectRoot.trim()
+      ? canonicalizeIfExists(raw.defaultProjectRoot)
+      : getDefaultProjectRoot();
+
+  const scanIntervalMs =
+    Number.isFinite(raw?.scanIntervalMs) && raw.scanIntervalMs >= 1000
+      ? Math.round(raw.scanIntervalMs)
+      : DEFAULT_SCAN_INTERVAL_MS;
+
+  return {
+    projects,
+    defaultProjectRoot,
+    scanIntervalMs,
+    updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : null,
+  };
 }
 
-export function writeConfig(dataDir, { rootScanDirs, extraProjectPaths } = {}) {
+export function writeConfig(dataDir, { projects, defaultProjectRoot, scanIntervalMs } = {}) {
   const resolved = resolveDataDir(dataDir);
   const prev = readConfig(resolved);
-  const nextRoots = Array.isArray(rootScanDirs)
-    ? rootScanDirs.map((d) => String(d || '').trim()).filter(Boolean)
-    : prev.rootScanDirs;
-  const nextExtra = Array.isArray(extraProjectPaths)
-    ? extraProjectPaths.map((d) => String(d || '').trim()).filter(Boolean)
-    : prev.extraProjectPaths;
+
+  const nextProjects = Array.isArray(projects) ? normalizeProjectList(projects) : prev.projects;
+  const nextRoot =
+    typeof defaultProjectRoot === 'string' && defaultProjectRoot.trim()
+      ? canonicalizeIfExists(defaultProjectRoot)
+      : prev.defaultProjectRoot;
+  const nextInterval =
+    Number.isFinite(scanIntervalMs) && scanIntervalMs >= 1000
+      ? Math.round(scanIntervalMs)
+      : prev.scanIntervalMs;
 
   const next = {
-    rootScanDirs: nextRoots,
-    extraProjectPaths: nextExtra,
+    projects: nextProjects,
+    defaultProjectRoot: nextRoot,
+    scanIntervalMs: nextInterval,
     updatedAt: new Date().toISOString(),
   };
   writeJsonAtomic(join(resolved, 'config.json'), next);
   return next;
+}
+
+export function addRegisteredProject(dataDir, rawPath) {
+  const projectPath = validateExistingProjectDir(rawPath);
+  const resolved = resolveDataDir(dataDir);
+  const prev = readConfig(resolved);
+  const alreadyExists = prev.projects.includes(projectPath);
+  const nextProjects = alreadyExists ? prev.projects : [...prev.projects, projectPath];
+  const config = writeConfig(resolved, { projects: nextProjects });
+  return {
+    projectPath,
+    added: !alreadyExists,
+    config,
+  };
+}
+
+export function removeRegisteredProject(dataDir, rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) {
+    throw new Error('projectPath is required');
+  }
+  const resolved = resolveDataDir(dataDir);
+  const prev = readConfig(resolved);
+  const normalizedRaw = normalizePath(expandHomePath(rawPath));
+  const canonicalTarget = canonicalizeIfExists(rawPath);
+
+  const nextProjects = prev.projects.filter(
+    (entry) => entry !== canonicalTarget && entry !== normalizedRaw
+  );
+  const removed = nextProjects.length !== prev.projects.length;
+  const config = writeConfig(resolved, { projects: nextProjects });
+  return {
+    projectPath: canonicalTarget || normalizedRaw,
+    removed,
+    config,
+  };
+}
+
+export function createWorkspaceCache({ dataDir, scanIntervalMs = DEFAULT_SCAN_INTERVAL_MS } = {}) {
+  const resolved = resolveDataDir(dataDir);
+  let cachedProjects = null;
+  let cachedProjectsKey = null;
+  let lastWorktreeScanAt = null;
+  let scanDurationMs = 0;
+  let inFlight = null;
+  let generation = 0;
+  let timer = null;
+
+  async function getProjects({ forceRefresh = false } = {}) {
+    const config = readConfig(resolved);
+    const projectsKey = JSON.stringify(config.projects);
+
+    if (!forceRefresh && cachedProjects !== null && cachedProjectsKey === projectsKey) {
+      return {
+        projects: cachedProjects,
+        lastWorktreeScanAt,
+        scanDurationMs,
+      };
+    }
+
+    if (inFlight && inFlight.key === projectsKey && (!forceRefresh || inFlight.isForce)) {
+      return inFlight.promise;
+    }
+
+    const runGeneration = generation;
+    const promise = scanRegisteredProjects(config.projects).then((result) => {
+      if (runGeneration === generation) {
+        cachedProjects = result.projects;
+        cachedProjectsKey = projectsKey;
+        lastWorktreeScanAt = result.lastWorktreeScanAt;
+        scanDurationMs = result.scanDurationMs;
+      }
+      return result;
+    });
+
+    const entry = { key: projectsKey, isForce: Boolean(forceRefresh), promise };
+    inFlight = entry;
+
+    try {
+      return await promise;
+    } finally {
+      if (inFlight === entry) {
+        inFlight = null;
+      }
+    }
+  }
+
+  function invalidate() {
+    generation += 1;
+    cachedProjects = null;
+    cachedProjectsKey = null;
+    inFlight = null;
+  }
+
+  function startTimer() {
+    if (timer) {
+      return;
+    }
+    const configuredInterval = readConfig(resolved).scanIntervalMs;
+    const interval =
+      Number.isFinite(scanIntervalMs) && scanIntervalMs >= 1000
+        ? Math.round(scanIntervalMs)
+        : configuredInterval || DEFAULT_SCAN_INTERVAL_MS;
+
+    timer = setInterval(() => {
+      getProjects({ forceRefresh: true }).catch(() => {
+        // Background refresh errors must not crash the sidecar process.
+      });
+    }, interval);
+    timer.unref?.();
+  }
+
+  function stopTimer() {
+    if (!timer) {
+      return;
+    }
+    clearInterval(timer);
+    timer = null;
+  }
+
+  return {
+    getProjects,
+    invalidate,
+    startTimer,
+    stopTimer,
+  };
 }
 
 export function readSessionSnapshots(dataDir) {
@@ -232,22 +404,29 @@ function sortSessions(sessions) {
   });
 }
 
-export function buildWorkspaceTree({
+export async function buildWorkspaceTree({
   dataDir,
   focusedSessionId = null,
   liveConversations = [],
   projects: injectedProjects,
+  lastWorktreeScanAt = null,
+  scanDurationMs = 0,
 } = {}) {
   const resolved = resolveDataDir(dataDir);
   const config = readConfig(resolved);
-  const projects = (
-    Array.isArray(injectedProjects)
-      ? injectedProjects
-      : scanProjectsAndWorktrees({
-          rootScanDirs: config.rootScanDirs,
-          extraProjectPaths: config.extraProjectPaths,
-        })
-  ).map((project) => ({
+
+  let sourceProjects = injectedProjects;
+  let effectiveLastScanAt = lastWorktreeScanAt;
+  let effectiveScanDurationMs = scanDurationMs;
+
+  if (!Array.isArray(sourceProjects)) {
+    const scan = await scanRegisteredProjects(config.projects);
+    sourceProjects = scan.projects;
+    effectiveLastScanAt = scan.lastWorktreeScanAt;
+    effectiveScanDurationMs = scan.scanDurationMs;
+  }
+
+  const projects = sourceProjects.map((project) => ({
     ...project,
     worktrees: (project.worktrees || []).map((wt) => ({
       ...wt,
@@ -280,11 +459,12 @@ export function buildWorkspaceTree({
     const cursor = cursors.get(id) || null;
 
     const rawCwd = snap?.cwd || live?.cwd || '';
-    const rawWorkspaces = Array.isArray(snap?.workspacePaths) && snap.workspacePaths.length > 0
-      ? snap.workspacePaths
-      : Array.isArray(live?.workspacePaths)
-        ? live.workspacePaths
-        : [];
+    const rawWorkspaces =
+      Array.isArray(snap?.workspacePaths) && snap.workspacePaths.length > 0
+        ? snap.workspacePaths
+        : Array.isArray(live?.workspacePaths)
+          ? live.workspacePaths
+          : [];
 
     const title =
       live?.annotations?.title ||
@@ -343,9 +523,11 @@ export function buildWorkspaceTree({
   const counts = summarizeTreeCounts(projects, focusedSessionId, ungroupedSessions);
 
   return {
-    rootScanDirs: config.rootScanDirs,
+    defaultProjectRoot: config.defaultProjectRoot,
     focusedSessionId: focusedSessionId || null,
     lastSyncedAt: new Date().toISOString(),
+    lastWorktreeScanAt: effectiveLastScanAt,
+    scanDurationMs: Number.isFinite(effectiveScanDurationMs) ? effectiveScanDurationMs : 0,
     counts,
     projects,
     ungroupedSessions,

@@ -3,11 +3,14 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
 import {
+  addProject,
   getTree,
   markRead,
+  removeProject,
+  startMaintenanceLoop,
+  stopMaintenanceLoop,
   submitAction,
   syncTree,
-  updateRoots,
 } from './backend/api-handlers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -48,8 +51,18 @@ app.page('/shared/prompt-builder.mjs', () =>
 app.api('/api/tree', () => getTree(), 'GET');
 app.api('/api/tree', (data) => getTree(data || {}), 'POST');
 app.api('/api/sync', (data) => syncTree(data || {}), 'POST');
+app.api('/api/projects/add', (data) => addProject(data || {}), 'POST');
+app.api('/api/projects/remove', (data) => removeProject(data || {}), 'POST');
 app.api('/api/sessions/read', (data) => markRead(data || {}), 'POST');
 app.api('/api/actions', (data) => submitAction(data || {}), 'POST');
-app.api('/api/config/roots', (data) => updateRoots(data || {}), 'POST');
+
+startMaintenanceLoop();
+
+const stopLoop = () => {
+  stopMaintenanceLoop();
+};
+process.once('SIGINT', stopLoop);
+process.once('SIGTERM', stopLoop);
+process.once('exit', stopLoop);
 
 await app.run();

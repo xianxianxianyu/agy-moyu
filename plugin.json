@@ -4,6 +4,12 @@
   "version": "0.1.0",
   "logo": "assets/logo.svg",
   "description": "Multi-project git worktree and conversation canvas with lock-free red-dot notifications and quick-research launchers for Antigravity.",
+  "author": {
+    "name": "xianxianxianyu",
+    "url": "https://github.com/xianxianxianyu"
+  },
+  "homepage": "https://github.com/xianxianxianyu/agy-focus",
+  "repository": "https://github.com/xianxianxianyu/agy-focus",
   "suggestedPrompts": [
     "Open Focus Canvas to review active worktrees and waiting sessions",
     "Create a new feature worktree with Quick research pre-filled",
