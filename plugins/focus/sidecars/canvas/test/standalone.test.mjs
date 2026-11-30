@@ -3,7 +3,11 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { PSTACK_QUICK_RESEARCH_PREFIX } from '../shared/prompt-builder.mjs';
+import vm from 'node:vm';
+import {
+  FOCUS_PROJECT_MANAGER_PREFIX,
+  PSTACK_QUICK_RESEARCH_PREFIX,
+} from '../shared/prompt-builder.mjs';
 import { startStandaloneServer } from '../standalone.mjs';
 
 async function postJson(baseUrl, pathname, body) {
@@ -27,17 +31,34 @@ function initTempGitRepo(repoDir) {
 }
 
 test('standalone server serves frontend, shared modules, red-dot read flow, project add/remove, sync, and dry-run actions in demo mode', async (t) => {
-  const srv = await startStandaloneServer({ port: 0, demo: true, dryRun: true });
+  const srv = await startStandaloneServer({
+    port: 0,
+    demo: true,
+    dryRun: true,
+    pickDirectoryNative: async () => ({
+      ok: true,
+      cancelled: false,
+      path: '/tmp/mock-picked-repo',
+      isGitRepo: true,
+      name: 'mock-picked-repo',
+    }),
+  });
   t.after(async () => {
     await srv.close();
   });
 
-  // 1. Static frontend & shared ES modules
+  // 1. Static frontend, sidecar preload bridge, classic app bundle & shared ES modules
   const indexRes = await fetch(`${srv.url}/`);
   assert.equal(indexRes.status, 200);
   assert.match(indexRes.headers.get('content-type') || '', /text\/html/);
   const indexHtml = await indexRes.text();
-  assert.ok(indexHtml.includes('<script type="module" src="./app.js">'));
+  assert.ok(indexHtml.includes('<script src="/preload.js"></script>'));
+  assert.ok(indexHtml.includes('<script src="/app.js"></script>'));
+  assert.ok(!indexHtml.includes('type="module"'));
+
+  const preloadRes = await fetch(`${srv.url}/preload.js`);
+  assert.equal(preloadRes.status, 200);
+  assert.match(preloadRes.headers.get('content-type') || '', /javascript/);
 
   const cssRes = await fetch(`${srv.url}/styles.css`);
   assert.equal(cssRes.status, 200);
@@ -46,6 +67,10 @@ test('standalone server serves frontend, shared modules, red-dot read flow, proj
   const appRes = await fetch(`${srv.url}/app.js`);
   assert.equal(appRes.status, 200);
   assert.match(appRes.headers.get('content-type') || '', /javascript/);
+  const appCode = await appRes.text();
+  assert.doesNotThrow(() => new vm.Script(appCode, { filename: 'app.js' }));
+  assert.ok(appCode.includes('deriveHasRedDot'));
+  assert.ok(appCode.includes('buildCreationPrompt'));
 
   const domainRes = await fetch(`${srv.url}/shared/domain.mjs`);
   assert.equal(domainRes.status, 200);
@@ -199,4 +224,37 @@ test('standalone server serves frontend, shared modules, red-dot read flow, proj
 
   const notFoundRes = await fetch(`${srv.url}/api/does-not-exist`, { method: 'POST' });
   assert.equal(notFoundRes.status, 404);
+
+  // 10. POST /api/pick-directory and /api/worktrees/remove + default /project-manager skillMode
+  const pickRes = await postJson(srv.url, '/api/pick-directory', {});
+  assert.equal(pickRes.status, 200);
+  assert.equal(pickRes.json.ok, true);
+  assert.equal(pickRes.json.path, '/tmp/mock-picked-repo');
+  assert.equal(pickRes.json.isGitRepo, true);
+
+  const pmSessionAction = await postJson(srv.url, '/api/actions', {
+    kind: 'session',
+    target: {
+      kind: 'session',
+      projectId: targetProject.id,
+      projectName: targetProject.name,
+      worktreeId: targetWt.id,
+      worktreeName: targetWt.name,
+      worktreePath: targetWt.path,
+      branch: targetWt.branch,
+    },
+    intent: 'Scaffold new API router',
+    skillMode: 'project-manager',
+  });
+  assert.equal(pmSessionAction.status, 200);
+  assert.ok(pmSessionAction.json.prompt.finalPrompt.startsWith(FOCUS_PROJECT_MANAGER_PREFIX));
+
+  const rmWtRes = await postJson(srv.url, '/api/worktrees/remove', {
+    projectPath: targetProject.path,
+    worktreePath: wtAction.json.created.path,
+  });
+  assert.equal(rmWtRes.status, 200);
+  assert.equal(rmWtRes.json.ok, true);
+  assert.equal(rmWtRes.json.removed, true);
+  assert.equal(existsSync(wtAction.json.created.path), false);
 });

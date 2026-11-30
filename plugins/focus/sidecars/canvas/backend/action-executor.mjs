@@ -174,7 +174,24 @@ export async function launchConversation({
   }
 
   try {
-    return tryAgentApiNewConversation({ message: text, title, model, projectId, worktreePath });
+    const launched = tryAgentApiNewConversation({
+      message: text,
+      title,
+      model,
+      projectId,
+      worktreePath,
+    });
+    if (launched?.conversationId) {
+      writeLocalRunningSnapshot({
+        dataDir,
+        conversationId: launched.conversationId,
+        title,
+        message: text,
+        worktreePath,
+        source: launched.mode,
+      });
+    }
+    return launched;
   } catch {
     // Fall through to ConversationService or offline local fallback.
   }
@@ -188,6 +205,16 @@ export async function launchConversation({
         projectId,
       });
       if (created) {
+        if (created.conversationId) {
+          writeLocalRunningSnapshot({
+            dataDir,
+            conversationId: created.conversationId,
+            title,
+            message: text,
+            worktreePath,
+            source: created.mode,
+          });
+        }
         return created;
       }
     } catch {
@@ -260,7 +287,8 @@ export async function executeCanvasAction({
   kind,
   target = {},
   intent = '',
-  quickResearch = true,
+  skillMode,
+  quickResearch,
   dataDir,
   dryRun = false,
   model,
@@ -271,8 +299,66 @@ export async function executeCanvasAction({
     throw new Error(`Unsupported canvas action kind: ${String(actionKind)}`);
   }
 
+  const trimmedIntent = String(intent || '').trim();
+
   if (actionKind === 'project') {
-    const existingPath = detectProjectPathIntent(intent);
+    const selectedRaw =
+      typeof target?.selectedPath === 'string' && target.selectedPath.trim()
+        ? target.selectedPath.trim()
+        : '';
+
+    if (selectedRaw) {
+      const { projectPath } = addRegisteredProject(dataDir, selectedRaw);
+      const projectName = basename(projectPath);
+      if (!trimmedIntent) {
+        return {
+          ok: true,
+          kind: 'project',
+          mode: 'registered',
+          projectPath,
+          worktreePath: projectPath,
+          generatedName: projectName,
+          conversationId: null,
+        };
+      }
+
+      const effectiveTarget = {
+        ...target,
+        kind: 'project',
+        selectedPath: projectPath,
+        projectName,
+      };
+      const prompt = buildCreationPrompt({
+        target: effectiveTarget,
+        intent: trimmedIntent,
+        skillMode,
+        quickResearch,
+      });
+      const sessionTitle = deriveAutoName('session', trimmedIntent || projectName);
+      const launch = await launchConversation({
+        message: prompt.finalPrompt,
+        title: sessionTitle,
+        model,
+        projectId: target.antigravityProjectId || target.projectId,
+        worktreePath: projectPath,
+        dataDir,
+        dryRun,
+      });
+      return {
+        ok: true,
+        kind: 'project',
+        mode: 'registered-and-launched',
+        projectPath,
+        worktreePath: projectPath,
+        conversationId: launch.conversationId || null,
+        generatedName: projectName,
+        created: null,
+        prompt,
+        launch,
+      };
+    }
+
+    const existingPath = detectProjectPathIntent(trimmedIntent);
     if (existingPath) {
       const { projectPath } = addRegisteredProject(dataDir, existingPath);
       return {
@@ -280,6 +366,7 @@ export async function executeCanvasAction({
         kind: 'project',
         mode: 'registered',
         projectPath,
+        worktreePath: projectPath,
         generatedName: basename(projectPath),
         conversationId: null,
       };
@@ -300,14 +387,15 @@ export async function executeCanvasAction({
 
   const prompt = buildCreationPrompt({
     target: effectiveTarget,
-    intent,
+    intent: trimmedIntent,
+    skillMode,
     quickResearch,
   });
 
   const { created, projectPath, worktreePath, sessionTitle } = runner({
     target: effectiveTarget,
     generatedName: prompt.generatedName,
-    intent,
+    intent: trimmedIntent,
     dataDir,
   });
 
@@ -326,6 +414,7 @@ export async function executeCanvasAction({
     kind: actionKind,
     mode: actionKind === 'project' ? 'created' : launch.mode,
     projectPath: projectPath || null,
+    worktreePath: worktreePath || null,
     conversationId: launch.conversationId || null,
     generatedName: prompt.generatedName,
     created,

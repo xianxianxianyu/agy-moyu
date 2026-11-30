@@ -5,7 +5,15 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 function resolveDataDir() {
-  return process.env.PLUGIN_DATA || join(homedir(), '.gemini/config/plugin-data/focus');
+  if (typeof process.env.PLUGIN_DATA === 'string' && process.env.PLUGIN_DATA.trim()) {
+    return process.env.PLUGIN_DATA.trim();
+  }
+  const antigravityDir = join(homedir(), '.gemini/antigravity');
+  const antigravityPluginData = join(antigravityDir, 'plugin_data/focus');
+  if (existsSync(antigravityPluginData) || existsSync(antigravityDir)) {
+    return antigravityPluginData;
+  }
+  return join(homedir(), '.gemini/config/plugin-data/focus');
 }
 
 function sanitizeConversationId(conversationId) {

@@ -8,6 +8,7 @@ import {
   removeRegisteredProject,
   resolveDataDir,
 } from './session-store.mjs';
+import { pickDirectoryNative, removeWorktree } from './workspace-maintainer.mjs';
 
 const workspaceCaches = new Map();
 
@@ -96,12 +97,37 @@ export async function markRead(data = {}, opts = {}) {
   return { ok: true, cursor };
 }
 
+export async function removeWorktreeAction(data = {}, opts = {}) {
+  const result = removeWorktree({
+    projectPath: data?.projectPath,
+    worktreePath: data?.worktreePath,
+    force: Boolean(data?.force),
+  });
+  const cache = getOrCreateCache(opts);
+  cache.invalidate();
+  const tree = await loadTree(
+    { focusedSessionId: data?.focusedSessionId || null },
+    opts,
+    { forceRefresh: true }
+  );
+  return { ok: true, ...result, tree };
+}
+
+export async function pickDirectory(data = {}, opts = {}) {
+  const picker = opts.pickDirectoryNative || pickDirectoryNative;
+  return picker({
+    initialDir: data?.initialDir,
+    title: data?.title,
+  });
+}
+
 export async function submitAction(data = {}, opts = {}) {
   const result = await executeCanvasAction({
     kind: data?.kind,
     target: data?.target || {},
     intent: data?.intent || '',
-    quickResearch: data?.quickResearch !== undefined ? Boolean(data.quickResearch) : true,
+    skillMode: data?.skillMode,
+    quickResearch: data?.quickResearch !== undefined ? Boolean(data.quickResearch) : undefined,
     model: data?.model,
     dataDir: opts.dataDir,
     dryRun: data?.dryRun !== undefined ? Boolean(data.dryRun) : Boolean(opts.dryRun),

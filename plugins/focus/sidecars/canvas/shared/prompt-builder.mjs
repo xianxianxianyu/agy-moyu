@@ -1,3 +1,6 @@
+export const FOCUS_PROJECT_MANAGER_PREFIX =
+  '/project-manager 请作为 Focus Project Manager 处理以下工作区任务：按需使用 Focus CRUD 工具管理 project / worktree / session，并根据用户意图自动路由最合适的 agy-pstack skill 或 playbook。';
+
 export const PSTACK_QUICK_RESEARCH_PREFIX =
   '/poteto-mode 请按 Quick research Playbook (skills/poteto-mode/playbooks/quick-research.md) 执行。';
 
@@ -56,14 +59,33 @@ export const CREATE_ACTION_SPECS = Object.freeze({
       return slug || `project-${shortStableHash(cleaned)}`;
     },
     formatContextLines(target, generatedName) {
+      if (typeof target.selectedPath === 'string' && target.selectedPath.trim()) {
+        const selectedPath = target.selectedPath.trim();
+        const projectName =
+          (typeof target.projectName === 'string' && target.projectName.trim()) ||
+          selectedPath.split('/').filter(Boolean).pop() ||
+          generatedName ||
+          'project';
+        const lines = [
+          `Mode: existing-project`,
+          `Project: ${projectName}`,
+          `Path: ${selectedPath}`,
+          `Worktree: main`,
+        ];
+        if (target.baseBranch) {
+          lines.push(`Branch: ${target.baseBranch}`);
+        }
+        return lines;
+      }
       const root = target.rootDir || '';
-      const lines = [`Root: ${root}`];
+      const lines = [`Mode: new-project`, `Root: ${root}`];
       if (generatedName) {
         lines.push(`Folder: ${generatedName}`);
         if (root) {
           lines.push(`Path: ${joinPosix(root, generatedName)}`);
         }
       }
+      lines.push('DefaultWorktree: main');
       return lines;
     },
   }),
@@ -140,7 +162,25 @@ export function deriveAutoName(kind, intent) {
   return spec.deriveName(intent);
 }
 
-export function buildCreationPrompt({ target = {}, intent = '', quickResearch = true } = {}) {
+export function resolveSkillMode({ skillMode, quickResearch } = {}) {
+  if (skillMode === 'project-manager' || skillMode === 'quick-research' || skillMode === 'none') {
+    return skillMode;
+  }
+  if (quickResearch === true) {
+    return 'quick-research';
+  }
+  if (quickResearch === false) {
+    return 'none';
+  }
+  return 'project-manager';
+}
+
+export function buildCreationPrompt({
+  target = {},
+  intent = '',
+  skillMode,
+  quickResearch,
+} = {}) {
   const kind = target?.kind;
   const spec = CREATE_ACTION_SPECS[kind];
   if (!spec) {
@@ -151,9 +191,12 @@ export function buildCreationPrompt({ target = {}, intent = '', quickResearch = 
   const customName = typeof target.customName === 'string' ? target.customName.trim() : '';
   const generatedName = customName || spec.deriveName(trimmedIntent);
   const contextLines = spec.formatContextLines(target, generatedName);
+  const effectiveSkillMode = resolveSkillMode({ skillMode, quickResearch });
 
   const sections = [];
-  if (quickResearch) {
+  if (effectiveSkillMode === 'project-manager') {
+    sections.push(FOCUS_PROJECT_MANAGER_PREFIX);
+  } else if (effectiveSkillMode === 'quick-research') {
     sections.push(PSTACK_QUICK_RESEARCH_PREFIX);
   }
   sections.push(['[Context]', ...contextLines].join('\n'));
@@ -161,6 +204,7 @@ export function buildCreationPrompt({ target = {}, intent = '', quickResearch = 
 
   return {
     generatedName,
+    skillMode: effectiveSkillMode,
     contextLines,
     finalPrompt: sections.join('\n\n'),
   };

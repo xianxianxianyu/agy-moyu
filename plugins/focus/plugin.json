@@ -3,7 +3,7 @@
   "displayName": "Focus Canvas",
   "version": "0.1.0",
   "logo": "assets/logo.svg",
-  "description": "Multi-project git worktree and conversation canvas with lock-free red-dot notifications and quick-research launchers for Antigravity.",
+  "description": "Multi-project git worktree and conversation canvas with a default Project Manager skill (CRUD + agy-pstack routing), native folder picker, and lock-free red-dot notifications for Antigravity.",
   "author": {
     "name": "xianxianxianyu",
     "url": "https://github.com/xianxianxianyu"
@@ -12,7 +12,7 @@
   "repository": "https://github.com/xianxianxianyu/agy-focus",
   "suggestedPrompts": [
     "Open Focus Canvas to review active worktrees and waiting sessions",
-    "Create a new feature worktree with Quick research pre-filled",
-    "Sync all project worktrees and clear unread session notifications"
+    "Use /project-manager to create a new project with a main worktree and kick off architecture design",
+    "Use /project-manager to create a feature worktree or clean up merged worktrees"
   ]
 }

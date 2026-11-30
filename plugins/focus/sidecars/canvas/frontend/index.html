@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Focus Canvas</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -60,6 +61,7 @@
             <span class="context-generated" id="context-generated"></span>
           </div>
           <div class="context-actions">
+            <button type="button" class="ctx-btn hidden" id="pick-dir-btn">选目录</button>
             <button type="button" class="ctx-btn" id="prompt-preview-btn" aria-expanded="false">Prompt</button>
             <button type="button" class="ctx-btn" id="clear-target-btn">清除</button>
           </div>
@@ -74,7 +76,7 @@
             id="intent-input"
             class="intent-input"
             rows="1"
-            placeholder="悬停卡片 + 绑定目标，或输入任务意图直接启动…"
+            placeholder="输入你想做什么、要改什么，或管理 project / worktree / session…"
             autocomplete="off"
             spellcheck="false"
           ></textarea>
@@ -85,12 +87,12 @@
             <button
               type="button"
               class="qr-pill is-on"
-              id="quick-research-toggle"
+              id="project-manager-toggle"
               aria-pressed="true"
-              title="pstack · Quick research Playbook"
+              title="Focus Project Manager：处理 project / worktree / session CRUD 并智能路由 agy-pstack skills"
             >
               <span class="qr-dot" aria-hidden="true"></span>
-              <span>/quick-research</span>
+              <span>/project-manager</span>
             </button>
           </div>
 
@@ -105,6 +107,27 @@
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js"></script>
+  <script>
+    (function () {
+      function showBootError(message) {
+        var stage = document.getElementById('canvas-stage');
+        if (!stage || !stage.querySelector('.empty-state')) return;
+        stage.innerHTML =
+          '<div class="empty-state">加载异常：' +
+          String(message || '未知错误').replace(/[&<>]/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c];
+          }) +
+          '</div>';
+      }
+      window.addEventListener('error', function (ev) {
+        showBootError(ev && ev.message);
+      });
+      window.addEventListener('unhandledrejection', function (ev) {
+        var reason = ev && ev.reason;
+        showBootError(reason && reason.message ? reason.message : reason);
+      });
+    })();
+  </script>
+  <script src="/app.js"></script>
 </body>
 </html>

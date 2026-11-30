@@ -8,12 +8,15 @@ import {
   addProject,
   getTree,
   markRead,
+  pickDirectory,
   removeProject,
+  removeWorktreeAction,
   startMaintenanceLoop,
   stopMaintenanceLoop,
   submitAction,
   syncTree,
 } from './backend/api-handlers.mjs';
+import { buildClassicAppBundle } from './backend/bundle-frontend.mjs';
 import { writeConfig, writeJsonAtomic } from './backend/session-store.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -237,6 +240,7 @@ export async function startStandaloneServer({
   dataDir,
   dryRun = false,
   demo = false,
+  pickDirectoryNative: injectedPicker,
 } = {}) {
   let demoInfo = null;
   let resolvedDataDir = dataDir ? resolve(dataDir) : undefined;
@@ -250,6 +254,7 @@ export async function startStandaloneServer({
     dataDir: resolvedDataDir,
     dryRun: Boolean(dryRun),
     ...(demo ? { fetchLiveConversations: async () => [] } : {}),
+    ...(typeof injectedPicker === 'function' ? { pickDirectoryNative: injectedPicker } : {}),
   };
 
   startMaintenanceLoop(handlerOpts);
@@ -257,6 +262,29 @@ export async function startStandaloneServer({
   const server = createServer(async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();
     const pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+
+    if (method === 'GET' && pathname === '/preload.js') {
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        ...NO_STORE_HEADERS,
+      });
+      res.end('// Standalone mode: no Antigravity sidecar preload bridge.\n');
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/app.js') {
+      try {
+        const content = buildClassicAppBundle(__dirname);
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          ...NO_STORE_HEADERS,
+        });
+        res.end(content);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err.message });
+      }
+      return;
+    }
 
     if (method === 'GET' && Object.hasOwn(STATIC_ROUTES, pathname)) {
       try {
@@ -296,6 +324,16 @@ export async function startStandaloneServer({
       if (pathname === '/api/projects/remove' && method === 'POST') {
         const body = await readJsonBody(req);
         sendJson(res, 200, await removeProject(body, handlerOpts));
+        return;
+      }
+      if (pathname === '/api/worktrees/remove' && method === 'POST') {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, await removeWorktreeAction(body, handlerOpts));
+        return;
+      }
+      if (pathname === '/api/pick-directory' && method === 'POST') {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, await pickDirectory(body, handlerOpts));
         return;
       }
       if (pathname === '/api/sessions/read' && method === 'POST') {
