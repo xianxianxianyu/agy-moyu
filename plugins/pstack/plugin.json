@@ -1,0 +1,17 @@
+{
+  "name": "pstack",
+  "displayName": "pstack",
+  "version": "1.3.0",
+  "description": "If you want to go fast, go deep first. Rigorous engineering workflows, playbooks, principles, arenas, adversarial reviews, and the interactive pstack Studio side panel built natively for Antigravity.",
+  "author": {
+    "name": "Lauren Tan (adapted for Antigravity)"
+  },
+  "homepage": "https://github.com/xianxianxianyu/agy-pstack",
+  "repository": "https://github.com/xianxianxianyu/agy-pstack",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/poteto-mode reproduce, root-cause, and fix this bug with runtime evidence",
+    "/interrogate review my current branch diff and prove every finding",
+    "/poteto-help which skill or playbook fits my task?"
+  ]
+}
