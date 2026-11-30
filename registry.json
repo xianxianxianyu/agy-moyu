@@ -1,0 +1,56 @@
+{
+  "name": "agy-moyu",
+  "version": "1.0.0",
+  "description": "Unified Antigravity plugin suite (focus, pstack, pele) with zero runtime dependencies and shared update tooling.",
+  "repository": "https://github.com/xianxianxianyu/agy-moyu",
+  "branch": "main",
+  "minNodeVersion": "20.0.0",
+  "plugins": [
+    {
+      "id": "focus",
+      "installDir": "focus",
+      "path": "plugins/focus",
+      "kind": "sidecar+hooks",
+      "runtimeDeps": false,
+      "upstream": {
+        "url": "https://github.com/xianxianxianyu/agy-focus.git",
+        "branch": "main"
+      },
+      "tests": [
+        "plugins/focus/sidecars/canvas/test/standalone.test.mjs"
+      ]
+    },
+    {
+      "id": "pstack",
+      "installDir": "pstack",
+      "path": "plugins/pstack",
+      "kind": "sidecar+skills",
+      "runtimeDeps": false,
+      "upstream": {
+        "url": "https://github.com/xianxianxianyu/agy-pstack.git",
+        "branch": "main"
+      },
+      "tests": [
+        "plugins/pstack/sidecars/studio/test/studio.test.mjs"
+      ]
+    },
+    {
+      "id": "pele",
+      "installDir": "agy-pele",
+      "path": "plugins/pele",
+      "kind": "mcp-app+skills+rules",
+      "runtimeDeps": false,
+      "requiredArtifacts": [
+        "plugins/pele/dist/server.mjs",
+        "plugins/pele/dist/app.html"
+      ],
+      "upstream": {
+        "url": "https://github.com/xianxianxianyu/agy-pele.git",
+        "branch": "main"
+      },
+      "tests": [
+        "plugins/pele/test/server.test.mjs"
+      ]
+    }
+  ]
+}

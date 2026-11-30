@@ -1,30 +1,104 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 
-describe("agy-pele MCP App server", () => {
+/**
+ * Minimal zero-dependency MCP stdio JSON-RPC client so tests verify
+ * the bundled dist/server.mjs without requiring node_modules.
+ */
+class StdioMcpClient {
+  constructor(command, args) {
+    this.proc = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+    this.nextId = 1;
+    this.pending = new Map();
+    this.buffer = "";
+
+    this.proc.stdout.setEncoding("utf8");
+    this.proc.stdout.on("data", (chunk) => {
+      this.buffer += chunk;
+      let idx;
+      while ((idx = this.buffer.indexOf("\n")) !== -1) {
+        const line = this.buffer.slice(0, idx).trim();
+        this.buffer = this.buffer.slice(idx + 1);
+        if (!line) continue;
+        try {
+          const msg = JSON.parse(line);
+          if (msg.id !== undefined && this.pending.has(msg.id)) {
+            const { resolve, reject } = this.pending.get(msg.id);
+            this.pending.delete(msg.id);
+            if (msg.error) {
+              reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+            } else {
+              resolve(msg.result);
+            }
+          }
+        } catch {
+          // ignore non-JSON lines
+        }
+      }
+    });
+  }
+
+  request(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`Timeout waiting for ${method}`));
+      }, 8000);
+      this.pending.set(id, {
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+      this.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+  }
+
+  notify(method, params = {}) {
+    this.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+  }
+
+  async initialize() {
+    const res = await this.request("initialize", {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "agy-pele-zero-dep-test", version: "0.1.0" },
+    });
+    this.notify("notifications/initialized", {});
+    return res;
+  }
+
+  async close() {
+    this.proc.stdin.end();
+    this.proc.kill("SIGTERM");
+    await new Promise((resolve) => this.proc.once("exit", resolve));
+  }
+}
+
+describe("agy-pele bundled MCP App server (zero runtime deps)", () => {
   let tmpDir;
   let client;
-  let transport;
 
   before(async () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), "agy-pele-test-"));
-    transport = new StdioClientTransport({
-      command: process.execPath,
-      args: [path.join(rootDir, "server", "index.mjs"), `--data-dir=${tmpDir}`],
-      stderr: "pipe",
-    });
-    client = new Client({ name: "agy-pele-test-client", version: "0.1.0" });
-    await client.connect(transport);
+    client = new StdioMcpClient(process.execPath, [
+      path.join(rootDir, "dist", "server.mjs"),
+      `--data-dir=${tmpDir}`,
+    ]);
+    await client.initialize();
   });
 
   after(async () => {
@@ -38,7 +112,7 @@ describe("agy-pele MCP App server", () => {
   });
 
   it("advertises render_mermaid with aux_pane + global entrypoints and app-only tools", async () => {
-    const { tools } = await client.listTools();
+    const { tools } = await client.request("tools/list");
     const byName = new Map(tools.map((t) => [t.name, t]));
 
     const renderTool = byName.get("render_mermaid");
@@ -63,7 +137,7 @@ describe("agy-pele MCP App server", () => {
   });
 
   it("serves self-contained ui://pele/app.html with MCP App MIME and zero external assets", async () => {
-    const res = await client.readResource({ uri: "ui://pele/app.html" });
+    const res = await client.request("resources/read", { uri: "ui://pele/app.html" });
     assert.equal(res.contents.length, 1);
     const [item] = res.contents;
     assert.equal(item.mimeType, "text/html;profile=mcp-app");
@@ -74,7 +148,7 @@ describe("agy-pele MCP App server", () => {
   });
 
   it("returns welcome diagram when render_mermaid is invoked with empty {}", async () => {
-    const res = await client.callTool({ name: "render_mermaid", arguments: {} });
+    const res = await client.request("tools/call", { name: "render_mermaid", arguments: {} });
     assert.ok(!res.isError);
     assert.equal(res.structuredContent?.active?.id, "welcome");
     assert.equal(res.structuredContent?.totalCount, 0);
@@ -88,7 +162,7 @@ describe("agy-pele MCP App server", () => {
   SM -->|"入站请求"| WB["云端 Workbench"]
   WB -.->|"长轮询补取"| R`;
 
-    const res = await client.callTool({
+    const res = await client.request("tools/call", {
       name: "render_mermaid",
       arguments: {
         title: "端云协同 Codex 架构",
@@ -109,13 +183,12 @@ describe("agy-pele MCP App server", () => {
     assert.equal(disk.diagrams.length, 1);
     assert.equal(disk.diagrams[0].id, active.id);
 
-    // Calling {} now reopens the latest saved diagram
-    const reopen = await client.callTool({ name: "render_mermaid", arguments: {} });
+    const reopen = await client.request("tools/call", { name: "render_mermaid", arguments: {} });
     assert.equal(reopen.structuredContent?.active?.id, active.id);
   });
 
   it("returns an actionable error on invalid Mermaid syntax without corrupting history", async () => {
-    const res = await client.callTool({
+    const res = await client.request("tools/call", {
       name: "render_mermaid",
       arguments: {
         title: "Broken",
@@ -128,7 +201,7 @@ describe("agy-pele MCP App server", () => {
   });
 
   it("supports app-only save, get, and delete lifecycle", async () => {
-    const saved = await client.callTool({
+    const saved = await client.request("tools/call", {
       name: "app_save_diagram",
       arguments: {
         title: "Sequence Test",
@@ -140,7 +213,7 @@ describe("agy-pele MCP App server", () => {
     const id = saved.structuredContent?.active?.id;
     assert.ok(id);
 
-    const loaded = await client.callTool({
+    const loaded = await client.request("tools/call", {
       name: "app_get_diagram",
       arguments: { id },
     });
@@ -148,7 +221,7 @@ describe("agy-pele MCP App server", () => {
     assert.equal(loaded.structuredContent?.active?.title, "Sequence Test");
     assert.equal(loaded.structuredContent?.active?.diagramType, "sequence");
 
-    const deleted = await client.callTool({
+    const deleted = await client.request("tools/call", {
       name: "app_delete_diagram",
       arguments: { id },
     });

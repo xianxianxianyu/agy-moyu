@@ -1,0 +1,17 @@
+{
+  "name": "agy-moyu",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Unified Antigravity plugin suite monorepo (focus, pstack, pele) with shared 6h update checking, safe ff-only auto-updates, and zero-dependency runtime bundles.",
+  "scripts": {
+    "test": "node scripts/doctor.mjs --test",
+    "doctor": "node scripts/doctor.mjs",
+    "install:plugins": "node scripts/install.mjs",
+    "install:dry-run": "node scripts/install.mjs --dry-run",
+    "update": "node scripts/update.mjs",
+    "update:check": "node scripts/update.mjs --check",
+    "sync": "node scripts/sync-upstream.mjs",
+    "release": "node scripts/release.mjs"
+  }
+}

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -47,9 +48,11 @@ function parseArgs(argv) {
   if (!dataDir || dataDir.includes("${PLUGIN_DATA}")) {
     dataDir = path.join(os.homedir(), ".cache", "agy-pele");
   }
-  const htmlPath =
-    process.env.PELE_APP_HTML ||
-    path.resolve(__dirname, "..", "dist", "app.html");
+  const siblingHtml = path.join(__dirname, "app.html");
+  const defaultHtml = existsSync(siblingHtml)
+    ? siblingHtml
+    : path.resolve(__dirname, "..", "dist", "app.html");
+  const htmlPath = process.env.PELE_APP_HTML || defaultHtml;
   return { dataDir, htmlPath };
 }
 
