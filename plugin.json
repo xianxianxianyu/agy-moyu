@@ -5,5 +5,7 @@
   "description": "Fast, themeable Mermaid architecture & pipeline diagrams powered by obsidianmd/pele in the Antigravity side pane (MCP App).",
   "author": "xianxianxianyu",
   "license": "MIT",
-  "logo": "assets/logo.svg"
+  "logo": "assets/logo.svg",
+  "homepage": "https://github.com/xianxianxianyu/agy-pele",
+  "repository": "https://github.com/xianxianxianyu/agy-pele"
 }
