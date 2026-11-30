@@ -24,6 +24,7 @@ import {
   buildCreationPrompt,
   CREATE_ACTION_SPECS,
   deriveAutoName,
+  FOCUS_PROJECT_MANAGER_PREFIX,
   PSTACK_QUICK_RESEARCH_PREFIX,
 } from '../shared/prompt-builder.mjs';
 import {
@@ -32,6 +33,7 @@ import {
   getDefaultProjectRoot,
   inspectProjectAsync,
   parseWorktreePorcelain,
+  removeWorktree,
   scanRegisteredProjects,
   validateExistingProjectDir,
 } from '../backend/workspace-maintainer.mjs';
@@ -643,4 +645,139 @@ test('workspace-maintainer blocks path traversal and unsafe branch names', (t) =
   assert.throws(() =>
     createWorktree({ projectPath: repoPath, branchName: 'feat/bad..name', defaultBranch: 'main' })
   );
+});
+
+test('project-manager prompt defaults, selectedPath existing project + prompt launch, and removeWorktree guards', async (t) => {
+  const rootDir = makeTempDir('focus-pm-');
+  const dataDir = join(rootDir, 'plugin-data');
+  const existingRepo = join(rootDir, 'picked-repo');
+  t.after(() => {
+    stopMaintenanceLoop(dataDir);
+    rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  initGitRepoWithCommit(existingRepo, 'main');
+  const opts = { dataDir, dryRun: true, fetchLiveConversations: async () => [] };
+
+  // Default skillMode is project-manager (NOT quick-research)
+  const pmPrompt = buildCreationPrompt({
+    target: { kind: 'project', selectedPath: existingRepo, projectName: 'picked-repo' },
+    intent: '重构认证模块并补单测',
+  });
+  assert.equal(pmPrompt.skillMode, 'project-manager');
+  assert.ok(pmPrompt.finalPrompt.startsWith(FOCUS_PROJECT_MANAGER_PREFIX));
+  assert.ok(pmPrompt.finalPrompt.includes(`Path: ${existingRepo}`));
+  assert.ok(pmPrompt.finalPrompt.includes('Worktree: main'));
+
+  // Picking an existing git repo with empty intent registers only (no session)
+  const regOnly = await submitAction(
+    {
+      kind: 'project',
+      target: { kind: 'project', selectedPath: existingRepo, projectName: 'picked-repo' },
+      intent: '',
+      skillMode: 'project-manager',
+    },
+    opts
+  );
+  assert.equal(regOnly.ok, true);
+  assert.equal(regOnly.mode, 'registered');
+  assert.equal(regOnly.conversationId, null);
+
+  // Picking an existing git repo WITH prompt registers and launches /project-manager session on main worktree
+  const regAndLaunch = await submitAction(
+    {
+      kind: 'project',
+      target: { kind: 'project', selectedPath: existingRepo, projectName: 'picked-repo' },
+      intent: '梳理项目结构并规划下一个迭代',
+      skillMode: 'project-manager',
+    },
+    opts
+  );
+  assert.equal(regAndLaunch.ok, true);
+  assert.equal(regAndLaunch.mode, 'registered-and-launched');
+  assert.equal(regAndLaunch.worktreePath, existingRepo);
+  assert.ok(regAndLaunch.conversationId);
+  assert.ok(regAndLaunch.prompt.finalPrompt.startsWith(FOCUS_PROJECT_MANAGER_PREFIX));
+
+  const tree = await getTree({}, opts);
+  const mainWt = tree.projects[0].worktrees.find((w) => w.path === existingRepo);
+  assert.ok(mainWt);
+  assert.ok(mainWt.sessions.some((s) => s.id === regAndLaunch.conversationId));
+
+  // removeWorktree removes linked worktree and refuses main worktree
+  const createdWt = createWorktree({
+    projectPath: existingRepo,
+    branchName: 'feat/temp-wt',
+    defaultBranch: 'main',
+  });
+  assert.ok(existsSync(createdWt.path));
+  assert.throws(() => removeWorktree({ projectPath: existingRepo, worktreePath: existingRepo }), /main/);
+  const removedWt = removeWorktree({ projectPath: existingRepo, worktreePath: createdWt.path });
+  assert.equal(removedWt.removed, true);
+  assert.equal(existsSync(createdWt.path), false);
+});
+
+test('scripts/focus-ctl.mjs performs full deterministic project, worktree, and session CRUD', (t) => {
+  const rootDir = makeTempDir('focus-ctl-');
+  const dataDir = join(rootDir, 'plugin-data');
+  const ctlScript = join(PLUGIN_ROOT, 'scripts', 'focus-ctl.mjs');
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+
+  const runCtl = (...args) =>
+    JSON.parse(
+      execFileSync('node', [ctlScript, ...args, '--data-dir', dataDir], {
+        encoding: 'utf-8',
+      })
+    );
+
+  const createdProj = runCtl('project', 'create', 'smart-app', '--root', rootDir);
+  assert.equal(createdProj.ok, true);
+  assert.equal(createdProj.defaultWorktree, 'main');
+  const projPath = createdProj.created.path;
+  assert.ok(existsSync(join(projPath, '.git')));
+
+  // Make an initial commit so git worktree add has a base commit
+  execFileSync('git', ['-C', projPath, 'config', 'user.name', 'Focus Test'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', projPath, 'config', 'user.email', 'focus@test.local'], { stdio: 'ignore' });
+  writeFileSync(join(projPath, 'README.md'), '# smart-app\n', 'utf-8');
+  execFileSync('git', ['-C', projPath, 'add', 'README.md'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', projPath, 'commit', '-m', 'init'], { stdio: 'ignore' });
+
+  const projList = runCtl('project', 'list');
+  assert.deepEqual(projList.projects, [projPath]);
+
+  const wtAdd = runCtl('worktree', 'add', projPath, 'feat/pm-cli', '--base', 'main');
+  assert.equal(wtAdd.ok, true);
+  const wtPath = wtAdd.worktree.path;
+
+  const wtList = runCtl('worktree', 'list', projPath);
+  assert.equal(wtList.worktrees.length, 2);
+
+  const sessCreate = runCtl(
+    'session',
+    'create',
+    wtPath,
+    'Implement CRUD endpoint',
+    '--title',
+    'CRUD task',
+    '--dry-run'
+  );
+  assert.equal(sessCreate.ok, true);
+  assert.ok(sessCreate.launch.conversationId);
+
+  const sessList = runCtl('session', 'list', '--project', projPath);
+  assert.equal(sessList.sessions.length, 1);
+  assert.equal(sessList.sessions[0].id, sessCreate.launch.conversationId);
+
+  const sessRead = runCtl('session', 'read', sessCreate.launch.conversationId);
+  assert.equal(sessRead.ok, true);
+
+  const wtRemove = runCtl('worktree', 'remove', projPath, wtPath);
+  assert.equal(wtRemove.ok, true);
+  assert.equal(wtRemove.removed, true);
+
+  const projRemove = runCtl('project', 'remove', projPath);
+  assert.equal(projRemove.ok, true);
+  assert.equal(projRemove.removed, true);
+  assert.equal(existsSync(projPath), true);
 });

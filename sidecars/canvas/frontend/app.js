@@ -12,16 +12,23 @@ import {
 const THEME_STORAGE_KEY = 'focus_canvas_theme';
 const REFRESH_INTERVAL_MS = 3000;
 const PATH_LIKE_INPUT_RE = /^(\/|~\/|\.\.?\/)/;
-const PROJECT_INPUT_PLACEHOLDER =
-  '输入已有 Git 目录路径（如 ~/project/foo）直接添加，或输入想法新建项目...';
+const PROJECT_NEW_PLACEHOLDER =
+  '描述你想新建的项目与任务意图（自动建 main worktree 与默认会话），或直接输入已有 Git 目录路径…';
+const PROJECT_EXISTING_PLACEHOLDER =
+  '输入你想在这个项目里做什么或改什么（留空直接回车仅添加到画布）…';
+const DEFAULT_COMPOSER_PLACEHOLDER =
+  '输入你想做什么、要改什么，或直接管理 project / worktree / session…';
 
 const state = {
   tree: null,
+  loadError: null,
   focusedSessionId: window.sidecar?.conversationId || null,
+  expandedGroupKey: null,
   composerTarget: null,
-  quickResearch: true,
+  skillMode: 'project-manager',
   promptPreviewOpen: false,
   isSyncing: false,
+  isPickingDirectory: false,
   isSubmitting: false,
   hasInitializedFocus: false,
   inFlightTree: false,
@@ -36,12 +43,13 @@ const dom = {
   contextKind: document.getElementById('context-kind'),
   contextParent: document.getElementById('context-parent'),
   contextGenerated: document.getElementById('context-generated'),
+  pickDirBtn: document.getElementById('pick-dir-btn'),
   promptPreviewBtn: document.getElementById('prompt-preview-btn'),
   clearTargetBtn: document.getElementById('clear-target-btn'),
   promptPreviewPanel: document.getElementById('prompt-preview-panel'),
   promptPreviewCode: document.getElementById('prompt-preview-code'),
   intentInput: document.getElementById('intent-input'),
-  quickResearchToggle: document.getElementById('quick-research-toggle'),
+  projectManagerToggle: document.getElementById('project-manager-toggle'),
   submitBtn: document.getElementById('submit-btn'),
   toast: document.getElementById('toast'),
 };
@@ -196,9 +204,15 @@ function findSessionById(tree, sessionId) {
   return null;
 }
 
-function makeProjectTarget() {
-  const rootDir = state.tree?.defaultProjectRoot || '';
-  return { kind: 'project', rootDir };
+function makeProjectTarget(overrides = {}) {
+  const rootDir = overrides.rootDir ?? state.tree?.defaultProjectRoot ?? '';
+  return {
+    kind: 'project',
+    rootDir,
+    selectedPath: overrides.selectedPath || null,
+    projectName: overrides.projectName || '',
+    isGitRepo: Boolean(overrides.isGitRepo),
+  };
 }
 
 function makeWorktreeTarget(project) {
@@ -299,34 +313,81 @@ function renderSessionRow(session) {
   `;
 }
 
+function worktreeGroupKey(projectId, worktreeId) {
+  return `wt:${projectId}::${worktreeId}`;
+}
+
+function renderChevronIcon() {
+  return `
+    <svg class="collapse-chevron" viewBox="0 0 16 16" width="11" height="11" fill="none" aria-hidden="true">
+      <path d="M6 3.75 10.25 8 6 12.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  `;
+}
+
 function renderWorktreeGroup(project, wt) {
   const sessions = wt.sessions || [];
+  const groupKey = worktreeGroupKey(project.id, wt.id);
+  const isExpanded = state.expandedGroupKey === groupKey;
+  const hasUnread = sessions.some((s) => Boolean(s.hasRedDot));
+  const hasRunning = sessions.some(
+    (s) => (s.visualState || deriveSessionVisualState(s, state.focusedSessionId)) === 'running'
+  );
   const sessionsHtml = sessions.map(renderSessionRow).join('');
+
   return `
-    <div class="worktree-group" data-worktree-id="${escapeHtml(wt.id)}">
-      <div class="worktree-header">
-        <svg class="branch-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
-          <circle cx="4.5" cy="3.5" r="1.6" stroke="currentColor" stroke-width="1.3" />
-          <circle cx="4.5" cy="12.5" r="1.6" stroke="currentColor" stroke-width="1.3" />
-          <circle cx="11.5" cy="6" r="1.6" stroke="currentColor" stroke-width="1.3" />
-          <path d="M4.5 5.1v5.8M4.5 9.2c0-1.6 1.5-2.6 5.4-3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-        </svg>
-        <span class="worktree-branch">${escapeHtml(wt.branch || wt.name)}</span>
-        ${wt.dirty ? '<span class="worktree-dirty-dot" title="Uncommitted changes"></span>' : ''}
-      </div>
-      <div class="session-list ${sessions.length === 0 ? 'is-empty' : ''}">
-        ${sessionsHtml}
-      </div>
-      <div class="session-add-slot">
-        <span class="session-add-line" aria-hidden="true"></span>
+    <div class="worktree-group ${isExpanded ? 'is-expanded' : ''}" data-worktree-id="${escapeHtml(wt.id)}">
+      <div class="worktree-header-wrap">
         <button
           type="button"
-          class="ghost-pill ghost-pill-xs"
+          class="worktree-header ${isExpanded ? 'is-expanded' : ''}"
+          data-toggle-group="${escapeHtml(groupKey)}"
+          aria-expanded="${isExpanded ? 'true' : 'false'}"
+        >
+          <span class="worktree-header-left">
+            ${renderChevronIcon()}
+            <svg class="branch-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
+              <circle cx="4.5" cy="3.5" r="1.6" stroke="currentColor" stroke-width="1.3" />
+              <circle cx="4.5" cy="12.5" r="1.6" stroke="currentColor" stroke-width="1.3" />
+              <circle cx="11.5" cy="6" r="1.6" stroke="currentColor" stroke-width="1.3" />
+              <path d="M4.5 5.1v5.8M4.5 9.2c0-1.6 1.5-2.6 5.4-3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+            </svg>
+            <span class="worktree-branch">${escapeHtml(wt.branch || wt.name)}</span>
+            ${wt.dirty ? '<span class="worktree-dirty-dot" title="Uncommitted changes"></span>' : ''}
+          </span>
+          <span class="worktree-header-right">
+            ${!isExpanded && hasRunning ? '<span class="status-dot state-running" aria-label="Running session"></span>' : ''}
+            ${!isExpanded && hasUnread ? '<span class="red-dot" aria-label="Unread notification"></span>' : ''}
+            ${sessions.length > 0 ? `<span class="worktree-session-count">${sessions.length}</span>` : ''}
+          </span>
+        </button>
+        <button
+          type="button"
+          class="ghost-pill ghost-pill-xs worktree-add-btn"
           data-add-kind="session"
           data-project-id="${escapeHtml(project.id)}"
           data-worktree-id="${escapeHtml(wt.id)}"
         >+ session</button>
       </div>
+      ${
+        isExpanded
+          ? `
+        <div class="session-list ${sessions.length === 0 ? 'is-empty' : ''}">
+          ${sessions.length > 0 ? sessionsHtml : '<div class="session-empty-hint">暂无会话</div>'}
+        </div>
+        <div class="session-add-slot">
+          <span class="session-add-line" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="ghost-pill ghost-pill-xs"
+            data-add-kind="session"
+            data-project-id="${escapeHtml(project.id)}"
+            data-worktree-id="${escapeHtml(wt.id)}"
+          >+ session</button>
+        </div>
+      `
+          : ''
+      }
     </div>
   `;
 }
@@ -371,19 +432,40 @@ function renderUngroupedCard(ungroupedSessions) {
   if (!Array.isArray(ungroupedSessions) || ungroupedSessions.length === 0) {
     return '';
   }
+  const isExpanded = state.expandedGroupKey === 'ungrouped';
+  const hasUnread = ungroupedSessions.some((s) => Boolean(s.hasRedDot));
+  const hasRunning = ungroupedSessions.some(
+    (s) => (s.visualState || deriveSessionVisualState(s, state.focusedSessionId)) === 'running'
+  );
   return `
-    <article class="project-card is-ungrouped">
-      <div class="project-header">
-        <div class="project-identity">
+    <article class="project-card is-ungrouped ${isExpanded ? 'is-expanded' : ''}">
+      <button
+        type="button"
+        class="ungrouped-header ${isExpanded ? 'is-expanded' : ''}"
+        data-toggle-group="ungrouped"
+        aria-expanded="${isExpanded ? 'true' : 'false'}"
+      >
+        <span class="project-identity">
+          ${renderChevronIcon()}
           <span class="project-name">其他会话</span>
           <span class="project-meta">${ungroupedSessions.length}</span>
+        </span>
+        <span class="worktree-header-right">
+          ${!isExpanded && hasRunning ? '<span class="status-dot state-running" aria-label="Running session"></span>' : ''}
+          ${!isExpanded && hasUnread ? '<span class="red-dot" aria-label="Unread notification"></span>' : ''}
+        </span>
+      </button>
+      ${
+        isExpanded
+          ? `
+        <div class="worktree-list">
+          <div class="session-list">
+            ${ungroupedSessions.map(renderSessionRow).join('')}
+          </div>
         </div>
-      </div>
-      <div class="worktree-list">
-        <div class="session-list">
-          ${ungroupedSessions.map(renderSessionRow).join('')}
-        </div>
-      </div>
+      `
+          : ''
+      }
     </article>
   `;
 }
@@ -393,6 +475,16 @@ function renderStage() {
     return;
   }
   if (!state.tree) {
+    if (state.loadError) {
+      dom.canvasStage.innerHTML = `
+        <div class="empty-state-card">
+          <div class="empty-state-title">工作区加载失败</div>
+          <div class="empty-state-desc">${escapeHtml(state.loadError)}</div>
+          <button type="button" class="empty-add-btn" data-retry-load="true">重试加载</button>
+        </div>
+      `;
+      return;
+    }
     dom.canvasStage.innerHTML = '<div class="empty-state">正在加载工作区…</div>';
     return;
   }
@@ -404,7 +496,7 @@ function renderStage() {
     parts.push(`
       <div class="empty-state-card">
         <div class="empty-state-title">还没有添加项目</div>
-        <div class="empty-state-desc">输入已有 Git 目录路径直接登记，或输入想法新建项目</div>
+        <div class="empty-state-desc">点击下方按钮通过系统文件夹选择已有仓库，或直接输入想法新建项目</div>
         <button type="button" class="empty-add-btn" data-add-kind="project">+ 添加 Project</button>
       </div>
     `);
@@ -442,23 +534,43 @@ function autoResizeTextarea() {
 
 function renderComposer() {
   const intent = dom.intentInput?.value || '';
+  const trimmedIntent = intent.trim();
   const target = state.composerTarget;
-  const isRegisteringExistingProject =
-    target?.kind === 'project' && isPathLikeProjectInput(intent);
+  const hasSelectedExistingProject =
+    target?.kind === 'project' && Boolean(target.selectedPath);
+  const isTypingExistingPath =
+    target?.kind === 'project' && !hasSelectedExistingProject && isPathLikeProjectInput(intent);
+  const isRegisterOnly =
+    isTypingExistingPath || (hasSelectedExistingProject && trimmedIntent.length === 0);
 
   if (target) {
     const spec = CREATE_ACTION_SPECS[target.kind];
     dom.contextBar.classList.remove('hidden');
     dom.contextKind.textContent = target.kind.toUpperCase();
+    dom.pickDirBtn?.classList.toggle('hidden', target.kind !== 'project');
 
     if (target.kind === 'project') {
-      dom.intentInput.placeholder = PROJECT_INPUT_PLACEHOLDER;
-      if (isRegisteringExistingProject) {
+      if (dom.pickDirBtn) {
+        dom.pickDirBtn.textContent = state.isPickingDirectory
+          ? '选择中…'
+          : hasSelectedExistingProject
+            ? '重选目录'
+            : '选目录';
+        dom.pickDirBtn.disabled = state.isPickingDirectory;
+      }
+
+      if (hasSelectedExistingProject) {
+        dom.intentInput.placeholder = PROJECT_EXISTING_PLACEHOLDER;
+        dom.contextParent.textContent = '已有仓库';
+        dom.contextGenerated.textContent = target.selectedPath;
+      } else if (isTypingExistingPath) {
+        dom.intentInput.placeholder = PROJECT_NEW_PLACEHOLDER;
         dom.contextParent.textContent = '登记已有目录';
-        dom.contextGenerated.textContent = intent.trim();
+        dom.contextGenerated.textContent = trimmedIntent;
       } else {
-        dom.contextParent.textContent = '新建';
-        dom.contextGenerated.textContent = deriveAutoName('project', intent);
+        dom.intentInput.placeholder = PROJECT_NEW_PLACEHOLDER;
+        dom.contextParent.textContent = target.rootDir ? `新建于 ${target.rootDir}` : '新建项目';
+        dom.contextGenerated.textContent = `${deriveAutoName('project', intent)} · main`;
       }
     } else {
       dom.contextParent.textContent = formatTargetParentLabel(target);
@@ -466,13 +578,13 @@ function renderComposer() {
       dom.intentInput.placeholder = spec?.placeholder || '输入任务意图…';
     }
 
-    dom.promptPreviewBtn.classList.toggle('hidden', isRegisteringExistingProject);
+    dom.promptPreviewBtn.classList.toggle('hidden', isRegisterOnly);
 
-    if (state.promptPreviewOpen && !isRegisteringExistingProject) {
+    if (state.promptPreviewOpen && !isRegisterOnly) {
       const built = buildCreationPrompt({
         target,
         intent,
-        quickResearch: state.quickResearch,
+        skillMode: state.skillMode,
       });
       dom.promptPreviewCode.textContent = built.finalPrompt;
       dom.promptPreviewPanel.classList.remove('hidden');
@@ -485,22 +597,34 @@ function renderComposer() {
     }
   } else {
     dom.contextBar.classList.add('hidden');
+    dom.pickDirBtn?.classList.add('hidden');
     dom.promptPreviewPanel.classList.add('hidden');
     dom.promptPreviewBtn.classList.remove('hidden', 'is-active');
     dom.promptPreviewBtn.setAttribute('aria-expanded', 'false');
-    dom.intentInput.placeholder = '悬停卡片 + 绑定目标，或输入任务意图直接启动…';
+    dom.intentInput.placeholder = DEFAULT_COMPOSER_PLACEHOLDER;
   }
 
-  dom.quickResearchToggle.classList.toggle('hidden', isRegisteringExistingProject);
-  dom.quickResearchToggle.classList.toggle('is-on', state.quickResearch);
-  dom.quickResearchToggle.setAttribute('aria-pressed', String(state.quickResearch));
+  const isPmOn = state.skillMode === 'project-manager';
+  dom.projectManagerToggle?.classList.toggle('hidden', isRegisterOnly);
+  dom.projectManagerToggle?.classList.toggle('is-on', isPmOn);
+  dom.projectManagerToggle?.setAttribute('aria-pressed', String(isPmOn));
 
-  const canSubmit = !state.isSubmitting && intent.trim().length > 0;
+  const canSubmit =
+    !state.isSubmitting &&
+    !state.isPickingDirectory &&
+    (trimmedIntent.length > 0 || hasSelectedExistingProject);
   dom.submitBtn.disabled = !canSubmit;
-  if (isRegisteringExistingProject) {
-    dom.submitBtn.textContent = state.isSubmitting ? '添加中…' : '添加';
+
+  if (state.isSubmitting) {
+    dom.submitBtn.textContent = isRegisterOnly ? '添加中…' : '启动中…';
+  } else if (hasSelectedExistingProject) {
+    dom.submitBtn.textContent = trimmedIntent.length > 0 ? '添加并启动' : '仅添加';
+  } else if (isTypingExistingPath) {
+    dom.submitBtn.textContent = '添加';
+  } else if (target?.kind === 'project') {
+    dom.submitBtn.textContent = '新建并启动';
   } else {
-    dom.submitBtn.textContent = state.isSubmitting ? '启动中…' : '启动';
+    dom.submitBtn.textContent = '启动';
   }
 }
 
@@ -578,6 +702,7 @@ async function fetchTree({
     const nextTree = await apiJson(endpoint, {
       focusedSessionId: state.focusedSessionId,
     });
+    state.loadError = null;
     state.tree = nextTree;
     maybeInitializeDefaultFocus(nextTree);
     recomputeLocalTreeStates();
@@ -589,8 +714,13 @@ async function fetchTree({
       showToast(`已同步 ${count} 个项目 · ${ms}ms`);
     }
   } catch (err) {
+    const message = err?.message || '加载失败';
+    if (!state.tree) {
+      state.loadError = message;
+      renderStage();
+    }
     if (showSpinner || !state.tree) {
-      showToast(err.message || '加载失败', { error: true });
+      showToast(message, { error: true });
     }
   } finally {
     state.inFlightTree = false;
@@ -616,6 +746,9 @@ async function handleRemoveProject(projectId) {
       if (state.composerTarget?.projectId === project.id) {
         state.composerTarget = null;
         state.promptPreviewOpen = false;
+      }
+      if (state.expandedGroupKey?.startsWith(`wt:${project.id}::`)) {
+        state.expandedGroupKey = null;
       }
       recomputeLocalTreeStates();
       renderStage();
@@ -656,10 +789,61 @@ async function handleSessionClick(sessionId) {
   }
 }
 
+async function handlePickProjectDirectory() {
+  if (state.isPickingDirectory) {
+    return;
+  }
+  state.isPickingDirectory = true;
+  if (!state.composerTarget || state.composerTarget.kind !== 'project') {
+    state.composerTarget = makeProjectTarget();
+  }
+  renderComposer();
+  try {
+    const initialDir =
+      state.composerTarget?.selectedPath ||
+      state.composerTarget?.rootDir ||
+      state.tree?.defaultProjectRoot ||
+      '';
+    const picked = await apiJson('/api/pick-directory', {
+      initialDir,
+      title: '选择项目文件夹（已有 Git 仓库，或用于新建项目的父目录）',
+    });
+    if (!picked?.cancelled && picked?.path) {
+      if (picked.isGitRepo) {
+        bindComposerTarget(
+          makeProjectTarget({
+            selectedPath: picked.path,
+            projectName: picked.name || '',
+            isGitRepo: true,
+          })
+        );
+        showToast(`已选中 ${picked.name || picked.path}，输入任务意图即可启动`);
+      } else {
+        bindComposerTarget(
+          makeProjectTarget({
+            rootDir: picked.path,
+            selectedPath: null,
+            isGitRepo: false,
+          })
+        );
+        showToast(`非 Git 仓库，将作为新建项目的存放目录：${picked.path}`);
+      }
+      return;
+    }
+    bindComposerTarget(state.composerTarget || makeProjectTarget());
+  } catch (err) {
+    showToast(err?.message || '无法打开系统文件夹选择器，请手动输入路径', { error: true });
+    bindComposerTarget(state.composerTarget || makeProjectTarget());
+  } finally {
+    state.isPickingDirectory = false;
+    renderComposer();
+  }
+}
+
 function handleAddTriggerClick(btn) {
   const kind = btn.dataset.addKind;
   if (kind === 'project') {
-    bindComposerTarget(makeProjectTarget());
+    handlePickProjectDirectory();
     return;
   }
 
@@ -684,14 +868,15 @@ function handleAddTriggerClick(btn) {
 }
 
 async function handleSubmit() {
-  if (state.isSubmitting) {
+  if (state.isSubmitting || state.isPickingDirectory) {
     return;
   }
   const intent = (dom.intentInput?.value || '').trim();
-  if (!intent) {
+  const target = state.composerTarget || pickDefaultSessionTarget();
+  const allowEmptyIntent = target?.kind === 'project' && Boolean(target.selectedPath);
+  if (!intent && !allowEmptyIntent) {
     return;
   }
-  const target = state.composerTarget || pickDefaultSessionTarget();
   if (!target) {
     showToast('请先选择一个目标位置', { error: true });
     return;
@@ -705,7 +890,7 @@ async function handleSubmit() {
       kind: target.kind,
       target,
       intent,
-      quickResearch: state.quickResearch,
+      skillMode: state.skillMode,
     });
     const nextConversationId = res?.launch?.conversationId || res?.conversationId || null;
 
@@ -717,7 +902,28 @@ async function handleSubmit() {
       state.focusedSessionId = nextConversationId;
     }
 
+    if (target.kind === 'session' && target.projectId && target.worktreeId) {
+      state.expandedGroupKey = worktreeGroupKey(target.projectId, target.worktreeId);
+    }
+
     await fetchTree({ endpoint: '/api/tree' });
+
+    if (state.tree) {
+      const expandWorktreePath =
+        res?.worktreePath ||
+        res?.created?.path ||
+        (res?.kind === 'project' && nextConversationId ? res?.projectPath : null);
+      if (expandWorktreePath) {
+        for (const proj of state.tree.projects || []) {
+          const matchedWt = (proj.worktrees || []).find((w) => w.path === expandWorktreePath);
+          if (matchedWt) {
+            state.expandedGroupKey = worktreeGroupKey(proj.id, matchedWt.id);
+            renderStage();
+            break;
+          }
+        }
+      }
+    }
 
     if (nextConversationId) {
       try {
@@ -729,6 +935,10 @@ async function handleSubmit() {
 
     if (res?.mode === 'registered') {
       showToast(`已添加项目 ${res?.generatedName || ''}`.trim());
+    } else if (res?.mode === 'registered-and-launched') {
+      showToast(`已添加 ${res?.generatedName || ''} 并启动会话`.trim());
+    } else if (res?.mode === 'created') {
+      showToast(`已新建项目 ${res?.generatedName || ''}（main worktree）`.trim());
     } else {
       showToast(`已启动 ${res?.generatedName || target.kind}`);
     }
@@ -754,6 +964,15 @@ function wireEvents() {
       return;
     }
 
+    const retryBtn = targetEl.closest('[data-retry-load]');
+    if (retryBtn) {
+      event.stopPropagation();
+      state.loadError = null;
+      renderStage();
+      fetchTree({ endpoint: '/api/tree', showSpinner: true });
+      return;
+    }
+
     const removeBtn = targetEl.closest('[data-remove-project-id]');
     if (removeBtn) {
       event.stopPropagation();
@@ -765,6 +984,14 @@ function wireEvents() {
     if (addBtn) {
       event.stopPropagation();
       handleAddTriggerClick(addBtn);
+      return;
+    }
+
+    const toggleGroupBtn = targetEl.closest('[data-toggle-group]');
+    if (toggleGroupBtn) {
+      const groupKey = toggleGroupBtn.dataset.toggleGroup;
+      state.expandedGroupKey = state.expandedGroupKey === groupKey ? null : groupKey;
+      renderStage();
       return;
     }
 
@@ -783,6 +1010,10 @@ function wireEvents() {
     applyTheme(current === 'dark' ? 'light' : 'dark');
   });
 
+  dom.pickDirBtn?.addEventListener('click', () => {
+    handlePickProjectDirectory();
+  });
+
   dom.promptPreviewBtn.addEventListener('click', () => {
     state.promptPreviewOpen = !state.promptPreviewOpen;
     renderComposer();
@@ -792,8 +1023,8 @@ function wireEvents() {
     clearComposerTarget();
   });
 
-  dom.quickResearchToggle.addEventListener('click', () => {
-    state.quickResearch = !state.quickResearch;
+  dom.projectManagerToggle?.addEventListener('click', () => {
+    state.skillMode = state.skillMode === 'project-manager' ? 'none' : 'project-manager';
     renderComposer();
   });
 

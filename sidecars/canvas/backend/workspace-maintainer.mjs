@@ -414,3 +414,135 @@ export function createWorktree({ projectPath, worktreesRoot, defaultBranch, bran
     worktreesRoot: canonRoot,
   };
 }
+
+export function removeWorktree({ projectPath, worktreePath, force = false } = {}) {
+  if (typeof projectPath !== 'string' || !projectPath.trim()) {
+    throw new Error('projectPath is required');
+  }
+  if (typeof worktreePath !== 'string' || !worktreePath.trim()) {
+    throw new Error('worktreePath is required');
+  }
+
+  const canonProject = validateExistingProjectDir(projectPath);
+  const canonTarget = canonicalPath(worktreePath);
+  if (canonTarget === canonProject) {
+    throw new Error('Refusing to remove the main repository worktree');
+  }
+
+  const listed = parseWorktreePorcelain(runGitSync(canonProject, ['worktree', 'list', '--porcelain']));
+  const matched = listed.find((wt) => canonicalPath(wt.path) === canonTarget);
+  if (!matched) {
+    throw new Error(`Worktree does not belong to project: ${canonTarget}`);
+  }
+  if (matched.isMain) {
+    throw new Error('Refusing to remove the main repository worktree');
+  }
+
+  const args = ['worktree', 'remove'];
+  if (force) {
+    args.push('--force');
+  }
+  args.push(canonTarget);
+  runGitSync(canonProject, args);
+
+  return {
+    projectPath: canonProject,
+    worktreePath: canonTarget,
+    branch: matched.branch || null,
+    removed: true,
+  };
+}
+
+async function runPickerCommand(cmd, args, { timeoutMs = 180_000 } = {}) {
+  try {
+    const { stdout } = await execFileAsync(cmd, args, {
+      encoding: 'utf-8',
+      timeout: timeoutMs,
+      maxBuffer: 1024 * 1024,
+    });
+    const selected = stdout.trim();
+    if (!selected) {
+      return { status: 'cancelled', path: null };
+    }
+    return { status: 'selected', path: selected };
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return { status: 'unavailable', error: `${cmd} not found` };
+    }
+    // zenity / kdialog / osascript return exit code 1 when user cancels the dialog.
+    if (err?.code === 1 || err?.code === 5 || /User canceled/i.test(String(err?.stderr || ''))) {
+      return { status: 'cancelled', path: null };
+    }
+    return { status: 'error', error: String(err?.stderr || err?.message || err) };
+  }
+}
+
+export async function pickDirectoryNative({ initialDir, title = '选择项目文件夹' } = {}) {
+  const startDir =
+    typeof initialDir === 'string' && initialDir.trim() && isDirectory(resolve(expandHomePath(initialDir)))
+      ? canonicalPath(initialDir)
+      : getDefaultProjectRoot();
+  const safeTitle = String(title || '选择项目文件夹').replace(/[\r\n"]/g, ' ').trim();
+
+  const attempts = [];
+  if (process.platform === 'darwin') {
+    const script = [
+      `set defaultLoc to POSIX file "${startDir.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`,
+      `POSIX path of (choose folder with prompt "${safeTitle}" default location defaultLoc)`,
+    ].join('\n');
+    attempts.push({ cmd: 'osascript', args: ['-e', script] });
+  } else if (process.platform === 'win32') {
+    const psScript = [
+      'Add-Type -AssemblyName System.Windows.Forms;',
+      '$d = New-Object System.Windows.Forms.FolderBrowserDialog;',
+      `$d.Description = '${safeTitle.replace(/'/g, "''")}';`,
+      `$d.SelectedPath = '${startDir.replace(/'/g, "''")}';`,
+      'if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }',
+    ].join(' ');
+    attempts.push({ cmd: 'powershell', args: ['-NoProfile', '-Command', psScript] });
+  } else {
+    const filenameHint = startDir.endsWith('/') ? startDir : `${startDir}/`;
+    attempts.push({
+      cmd: 'zenity',
+      args: ['--file-selection', '--directory', `--title=${safeTitle}`, `--filename=${filenameHint}`],
+    });
+    attempts.push({
+      cmd: 'kdialog',
+      args: ['--getexistingdirectory', startDir, '--title', safeTitle],
+    });
+    attempts.push({
+      cmd: 'python3',
+      args: [
+        '-c',
+        'import sys, tkinter as tk; from tkinter import filedialog; r = tk.Tk(); r.withdraw(); p = filedialog.askdirectory(initialdir=sys.argv[1], title=sys.argv[2]); print(p or "")',
+        startDir,
+        safeTitle,
+      ],
+    });
+  }
+
+  let lastError = 'No native directory picker available';
+  for (const attempt of attempts) {
+    const result = await runPickerCommand(attempt.cmd, attempt.args);
+    if (result.status === 'unavailable') {
+      lastError = result.error;
+      continue;
+    }
+    if (result.status === 'cancelled') {
+      return { ok: true, cancelled: true, path: null, isGitRepo: false, name: '' };
+    }
+    if (result.status === 'selected' && result.path) {
+      const canon = canonicalPath(result.path);
+      return {
+        ok: true,
+        cancelled: false,
+        path: canon,
+        isGitRepo: isDirectory(canon) && isGitRepoRoot(canon),
+        name: basename(canon),
+      };
+    }
+    lastError = result.error || lastError;
+  }
+
+  throw new Error(`无法打开系统文件夹选择器: ${lastError}`);
+}
