@@ -6,8 +6,8 @@
   "author": {
     "name": "Lauren Tan (adapted for Antigravity)"
   },
-  "homepage": "https://github.com/xianxianxianyu/agy-pstack",
-  "repository": "https://github.com/xianxianxianyu/agy-pstack",
+  "homepage": "https://github.com/xianxianxianyu/agy-moyu/tree/main/plugins/pstack",
+  "repository": "https://github.com/xianxianxianyu/agy-moyu",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/poteto-mode reproduce, root-cause, and fix this bug with runtime evidence",

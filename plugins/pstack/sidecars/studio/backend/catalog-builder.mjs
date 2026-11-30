@@ -248,8 +248,8 @@ export const XIANXIANXIANYU_ATTRIBUTION = {
   avatarUrl: '/avatars/xianxianxianyu.svg',
   pack: 'Research Flow',
   roleZh: '原创作者',
-  repoLabel: 'xianxianxianyu/agy-pstack',
-  repoUrl: 'https://github.com/xianxianxianyu/agy-pstack',
+  repoLabel: 'xianxianxianyu/agy-moyu',
+  repoUrl: 'https://github.com/xianxianxianyu/agy-moyu',
 };
 
 function resolveBuiltinAuthor(attributes = {}, meta = {}) {

@@ -10,13 +10,14 @@
       "id": "focus",
       "installDir": "focus",
       "path": "plugins/focus",
-      "kind": "sidecar+hooks",
+      "kind": "sidecar+hooks+skills",
       "runtimeDeps": false,
       "upstream": {
         "url": "https://github.com/xianxianxianyu/agy-focus.git",
         "branch": "main"
       },
       "tests": [
+        "plugins/focus/sidecars/canvas/test/backend.test.mjs",
         "plugins/focus/sidecars/canvas/test/standalone.test.mjs"
       ]
     },

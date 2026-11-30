@@ -106,7 +106,7 @@ test('buildCatalog discovers all 24 playbooks, 35 workflow skills, 24 principles
     assert.equal(pb.attribution.avatarUrl, '/avatars/xianxianxianyu.svg');
     assert.equal(pb.attribution.theme, 'custom');
     assert.equal(pb.attribution.quote, undefined);
-    assert.equal(pb.attribution.repoUrl, 'https://github.com/xianxianxianyu/agy-pstack');
+    assert.equal(pb.attribution.repoUrl, 'https://github.com/xianxianxianyu/agy-moyu');
   }
   for (const skId of ['topic-research-plan', 'topic-research']) {
     const sk = catalog.skills.find((s) => s.id === skId);

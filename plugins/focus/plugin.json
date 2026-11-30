@@ -8,8 +8,8 @@
     "name": "xianxianxianyu",
     "url": "https://github.com/xianxianxianyu"
   },
-  "homepage": "https://github.com/xianxianxianyu/agy-focus",
-  "repository": "https://github.com/xianxianxianyu/agy-focus",
+  "homepage": "https://github.com/xianxianxianyu/agy-moyu/tree/main/plugins/focus",
+  "repository": "https://github.com/xianxianxianyu/agy-moyu",
   "suggestedPrompts": [
     "Open Focus Canvas to review active worktrees and waiting sessions",
     "Use /project-manager to create a new project with a main worktree and kick off architecture design",
