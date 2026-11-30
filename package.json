@@ -1,0 +1,21 @@
+{
+  "name": "agy-pele",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Antigravity MCP App plugin powered by obsidianmd/pele for fast, themeable Mermaid architecture & pipeline diagrams in the side pane.",
+  "scripts": {
+    "build": "node scripts/build-app.mjs",
+    "start": "node server/index.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "latest",
+    "@modelcontextprotocol/sdk": "latest",
+    "pele": "^1.13.0",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}
