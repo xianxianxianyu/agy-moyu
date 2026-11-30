@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Focus Canvas</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="top-bar-left">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
+            <rect x="2.5" y="2.5" width="19" height="19" rx="5" stroke="currentColor" stroke-width="1.6" opacity="0.55" />
+            <path d="M8.5 7.5V16.5M8.5 11.5H13M8.5 16H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity="0.65" />
+            <circle cx="8.5" cy="7.5" r="1.6" fill="currentColor" />
+            <circle cx="14.5" cy="11.5" r="1.5" fill="#22d3ee" />
+            <circle cx="14.5" cy="16" r="1.5" fill="#ef4444" />
+          </svg>
+        </span>
+        <span class="brand-title">Focus Canvas</span>
+        <div class="live-summary" id="live-summary" aria-live="polite"></div>
+      </div>
+
+      <div class="top-bar-right">
+        <button type="button" class="edge-btn" id="sync-btn" title="同步工作树与会话">
+          <svg class="sync-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.8h-2.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>Sync</span>
+        </button>
+        <button type="button" class="edge-btn edge-icon-btn" id="theme-toggle" title="切换深浅色主题" aria-label="切换深浅色主题">
+          <svg class="theme-icon-sun" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="2.75" stroke="currentColor" stroke-width="1.4" />
+            <path d="M8 1.75v1.4M8 12.85v1.4M1.75 8h1.4M12.85 8h1.4M3.58 3.58l.99.99M11.43 11.43l.99.99M12.42 3.58l-.99.99M4.57 11.43l-.99.99" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+          </svg>
+          <svg class="theme-icon-moon" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+            <path d="M13.2 9.8A5.4 5.4 0 0 1 6.2 2.8a5.4 5.4 0 1 0 7 7Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="stage-viewport" id="stage-viewport">
+      <div class="stage-inner" id="stage-inner">
+        <div class="canvas-stage" id="canvas-stage" aria-live="polite">
+          <div class="empty-state">正在加载工作区…</div>
+        </div>
+      </div>
+    </main>
+
+    <section class="composer-dock" aria-label="Spotlight Launcher">
+      <div class="composer-card" id="composer-card">
+        <div class="context-bar hidden" id="composer-context-bar">
+          <div class="context-meta">
+            <span class="context-kind" id="context-kind">SESSION</span>
+            <span class="context-parent" id="context-parent"></span>
+            <span class="context-arrow" aria-hidden="true">→</span>
+            <span class="context-generated" id="context-generated"></span>
+          </div>
+          <div class="context-actions">
+            <button type="button" class="ctx-btn" id="prompt-preview-btn" aria-expanded="false">Prompt</button>
+            <button type="button" class="ctx-btn" id="clear-target-btn">清除</button>
+          </div>
+        </div>
+
+        <div class="prompt-preview-panel hidden" id="prompt-preview-panel">
+          <pre class="prompt-preview-code" id="prompt-preview-code"></pre>
+        </div>
+
+        <div class="composer-input-wrap">
+          <textarea
+            id="intent-input"
+            class="intent-input"
+            rows="1"
+            placeholder="悬停卡片 + 绑定目标，或输入任务意图直接启动…"
+            autocomplete="off"
+            spellcheck="false"
+          ></textarea>
+        </div>
+
+        <div class="composer-footer">
+          <div class="composer-footer-left">
+            <button
+              type="button"
+              class="qr-pill is-on"
+              id="quick-research-toggle"
+              aria-pressed="true"
+              title="pstack · Quick research Playbook"
+            >
+              <span class="qr-dot" aria-hidden="true"></span>
+              <span>/quick-research</span>
+            </button>
+          </div>
+
+          <div class="composer-footer-right">
+            <span class="key-hint">Enter 发送</span>
+            <button type="button" class="launch-btn" id="submit-btn" disabled>启动</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

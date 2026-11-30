@@ -1,0 +1,18 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "Focus Canvas",
+  "description": "Multi-project git worktree and session canvas with lock-free red-dot notifications and quick-research launchers.",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "Focus Canvas",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Focus Canvas"
+      }
+    ]
+  }
+}

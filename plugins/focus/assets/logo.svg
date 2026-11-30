@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="16" y1="14" x2="112" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141b2d"/>
+      <stop offset="100%" stop-color="#0b101b"/>
+    </linearGradient>
+    <linearGradient id="stroke" x1="16" y1="14" x2="112" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#475569" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#1e293b" stop-opacity="0.95"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="13" y="13" width="102" height="102" rx="24" fill="url(#bg)" stroke="url(#stroke)" stroke-width="2.5"/>
+
+  <!-- Outer group canvas card frame -->
+  <rect x="26" y="27" width="76" height="74" rx="13" fill="#182236" stroke="#334155" stroke-width="2"/>
+
+  <!-- Zen tree spine & branches -->
+  <path d="M44 43 V83" stroke="#475569" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M44 59 H60" stroke="#475569" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M44 81 H60" stroke="#475569" stroke-width="2.5" stroke-linecap="round"/>
+
+  <!-- Project root node + title bar -->
+  <circle cx="44" cy="43" r="5" fill="#e2e8f0"/>
+  <rect x="56" y="39.5" width="32" height="7" rx="3.5" fill="#cbd5e1"/>
+
+  <!-- Active / running worktree branch -->
+  <circle cx="63" cy="59" r="4.5" fill="#22d3ee"/>
+  <rect x="73" y="56" width="19" height="6" rx="3" fill="#94a3b8"/>
+
+  <!-- Waiting worktree branch + signature single red dot -->
+  <circle cx="63" cy="81" r="4.5" fill="#10b981"/>
+  <rect x="73" y="78" width="13" height="6" rx="3" fill="#64748b"/>
+  <circle cx="91.5" cy="81" r="4.2" fill="#ef4444"/>
+</svg>

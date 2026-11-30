@@ -1,0 +1,11 @@
+{
+  "name": "focus-canvas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Focus Canvas sidecar for Antigravity.",
+  "scripts": {
+    "standalone": "node standalone.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

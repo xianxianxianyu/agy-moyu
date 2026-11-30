@@ -1,0 +1,840 @@
+import {
+  deriveHasRedDot,
+  deriveSessionVisualState,
+  summarizeTreeCounts,
+} from '/shared/domain.mjs';
+import {
+  buildCreationPrompt,
+  CREATE_ACTION_SPECS,
+  deriveAutoName,
+} from '/shared/prompt-builder.mjs';
+
+const THEME_STORAGE_KEY = 'focus_canvas_theme';
+const REFRESH_INTERVAL_MS = 3000;
+const PATH_LIKE_INPUT_RE = /^(\/|~\/|\.\.?\/)/;
+const PROJECT_INPUT_PLACEHOLDER =
+  '输入已有 Git 目录路径（如 ~/project/foo）直接添加，或输入想法新建项目...';
+
+const state = {
+  tree: null,
+  focusedSessionId: window.sidecar?.conversationId || null,
+  composerTarget: null,
+  quickResearch: true,
+  promptPreviewOpen: false,
+  isSyncing: false,
+  isSubmitting: false,
+  hasInitializedFocus: false,
+  inFlightTree: false,
+};
+
+const dom = {
+  liveSummary: document.getElementById('live-summary'),
+  syncBtn: document.getElementById('sync-btn'),
+  themeToggle: document.getElementById('theme-toggle'),
+  canvasStage: document.getElementById('canvas-stage'),
+  contextBar: document.getElementById('composer-context-bar'),
+  contextKind: document.getElementById('context-kind'),
+  contextParent: document.getElementById('context-parent'),
+  contextGenerated: document.getElementById('context-generated'),
+  promptPreviewBtn: document.getElementById('prompt-preview-btn'),
+  clearTargetBtn: document.getElementById('clear-target-btn'),
+  promptPreviewPanel: document.getElementById('prompt-preview-panel'),
+  promptPreviewCode: document.getElementById('prompt-preview-code'),
+  intentInput: document.getElementById('intent-input'),
+  quickResearchToggle: document.getElementById('quick-research-toggle'),
+  submitBtn: document.getElementById('submit-btn'),
+  toast: document.getElementById('toast'),
+};
+
+function apiFetch(url, options = {}) {
+  if (window.sidecar?.fetch) {
+    return window.sidecar.fetch(url, options);
+  }
+  const headers = new Headers(options.headers || {});
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  return fetch(url, { ...options, headers });
+}
+
+async function apiJson(url, payload) {
+  const res = await apiFetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+let toastTimer = null;
+function showToast(message, { error = false, durationMs = 2600 } = {}) {
+  if (!dom.toast) {
+    return;
+  }
+  dom.toast.textContent = message;
+  dom.toast.classList.toggle('is-error', Boolean(error));
+  dom.toast.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    dom.toast.classList.add('hidden');
+  }, durationMs);
+}
+
+function loadTheme() {
+  try {
+    const saved = window.localStorage?.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'dark') {
+      return saved;
+    }
+  } catch {
+    // Restricted storage environment.
+  }
+  return 'dark';
+}
+
+function applyTheme(theme) {
+  const next = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  try {
+    window.localStorage?.setItem(THEME_STORAGE_KEY, next);
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+function formatRelativeTime(isoString) {
+  const ms = Date.parse(isoString || '');
+  if (!Number.isFinite(ms)) {
+    return '';
+  }
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) {
+    return '刚刚';
+  }
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) {
+    return `${diffMin}m`;
+  }
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) {
+    return `${diffHr}h`;
+  }
+  const diffDay = Math.floor(diffHr / 24);
+  return `${diffDay}d`;
+}
+
+function escapeHtml(raw) {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isPathLikeProjectInput(rawIntent) {
+  return PATH_LIKE_INPUT_RE.test(String(rawIntent || '').trim());
+}
+
+function projectSortPriority(project) {
+  let hasUnread = false;
+  let hasRunning = false;
+  let hasSession = false;
+  for (const wt of project.worktrees || []) {
+    for (const s of wt.sessions || []) {
+      hasSession = true;
+      if (s.hasRedDot) {
+        hasUnread = true;
+      }
+      if (s.visualState === 'running' || s.visualState === 'active') {
+        hasRunning = true;
+      }
+    }
+  }
+  if (hasUnread) return 0;
+  if (hasRunning) return 1;
+  if (hasSession) return 2;
+  if ((project.worktrees || []).length > 1) return 3;
+  return 4;
+}
+
+function orderProjects(projects) {
+  if (!Array.isArray(projects) || projects.length === 0) {
+    return [];
+  }
+  return [...projects].sort((a, b) => {
+    const diff = projectSortPriority(a) - projectSortPriority(b);
+    if (diff !== 0) {
+      return diff;
+    }
+    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  });
+}
+
+function findSessionById(tree, sessionId) {
+  if (!tree || !sessionId) {
+    return null;
+  }
+  for (const project of tree.projects || []) {
+    for (const wt of project.worktrees || []) {
+      for (const s of wt.sessions || []) {
+        if (s.id === sessionId) {
+          return { session: s, project, worktree: wt };
+        }
+      }
+    }
+  }
+  for (const s of tree.ungroupedSessions || []) {
+    if (s.id === sessionId) {
+      return { session: s, project: null, worktree: null };
+    }
+  }
+  return null;
+}
+
+function makeProjectTarget() {
+  const rootDir = state.tree?.defaultProjectRoot || '';
+  return { kind: 'project', rootDir };
+}
+
+function makeWorktreeTarget(project) {
+  return {
+    kind: 'worktree',
+    projectId: project.id,
+    projectName: project.name,
+    projectPath: project.path,
+    baseBranch: project.defaultBranch || 'main',
+    worktreesDir: project.worktreesDir,
+  };
+}
+
+function makeSessionTarget(project, worktree) {
+  return {
+    kind: 'session',
+    projectId: project.id,
+    projectName: project.name,
+    worktreeId: worktree.id,
+    worktreeName: worktree.name,
+    worktreePath: worktree.path,
+    branch: worktree.branch || 'HEAD',
+  };
+}
+
+function pickDefaultSessionTarget() {
+  const tree = state.tree;
+  if (!tree) {
+    return null;
+  }
+  if (state.focusedSessionId) {
+    const focused = findSessionById(tree, state.focusedSessionId);
+    if (focused?.project && focused?.worktree) {
+      return makeSessionTarget(focused.project, focused.worktree);
+    }
+  }
+  const ordered = orderProjects(tree.projects || []);
+  const firstProject = ordered[0];
+  const firstWt = firstProject?.worktrees?.[0];
+  if (firstProject && firstWt) {
+    return makeSessionTarget(firstProject, firstWt);
+  }
+  return makeProjectTarget();
+}
+
+function formatTargetParentLabel(target) {
+  if (!target) {
+    return '';
+  }
+  if (target.kind === 'project') {
+    return target.rootDir ? `新建 · ${target.rootDir}` : '新建';
+  }
+  if (target.kind === 'worktree') {
+    return `${target.projectName} · ${target.baseBranch || 'main'}`;
+  }
+  return `${target.projectName} / ${target.branch || target.worktreeName || ''}`;
+}
+
+function renderLiveSummary() {
+  if (!dom.liveSummary || !state.tree) {
+    return;
+  }
+  const counts = state.tree.counts || { unread: 0, running: 0 };
+  const parts = [];
+  if (counts.unread > 0) {
+    parts.push(
+      `<span class="summary-metric" title="未读通知"><span class="summary-dot summary-dot-red"></span>${counts.unread}</span>`
+    );
+  }
+  if (counts.running > 0) {
+    parts.push(
+      `<span class="summary-metric" title="运行中"><span class="summary-dot summary-dot-running"></span>${counts.running}</span>`
+    );
+  }
+  dom.liveSummary.innerHTML = parts.join('');
+}
+
+function renderSessionRow(session) {
+  const visualState = session.visualState || deriveSessionVisualState(session, state.focusedSessionId);
+  const hasRedDot = Boolean(session.hasRedDot);
+  const relTime = formatRelativeTime(session.updatedAt);
+
+  return `
+    <button
+      type="button"
+      class="session-row state-${escapeHtml(visualState)}"
+      data-session-id="${escapeHtml(session.id)}"
+    >
+      <span class="session-row-left">
+        <span class="status-dot state-${escapeHtml(visualState)}" aria-hidden="true"></span>
+        <span class="session-title">${escapeHtml(session.title)}</span>
+      </span>
+      <span class="session-row-right">
+        ${relTime ? `<span class="session-time">${escapeHtml(relTime)}</span>` : ''}
+        ${hasRedDot ? '<span class="red-dot" aria-label="Unread notification"></span>' : ''}
+      </span>
+    </button>
+  `;
+}
+
+function renderWorktreeGroup(project, wt) {
+  const sessions = wt.sessions || [];
+  const sessionsHtml = sessions.map(renderSessionRow).join('');
+  return `
+    <div class="worktree-group" data-worktree-id="${escapeHtml(wt.id)}">
+      <div class="worktree-header">
+        <svg class="branch-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
+          <circle cx="4.5" cy="3.5" r="1.6" stroke="currentColor" stroke-width="1.3" />
+          <circle cx="4.5" cy="12.5" r="1.6" stroke="currentColor" stroke-width="1.3" />
+          <circle cx="11.5" cy="6" r="1.6" stroke="currentColor" stroke-width="1.3" />
+          <path d="M4.5 5.1v5.8M4.5 9.2c0-1.6 1.5-2.6 5.4-3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+        </svg>
+        <span class="worktree-branch">${escapeHtml(wt.branch || wt.name)}</span>
+        ${wt.dirty ? '<span class="worktree-dirty-dot" title="Uncommitted changes"></span>' : ''}
+      </div>
+      <div class="session-list ${sessions.length === 0 ? 'is-empty' : ''}">
+        ${sessionsHtml}
+      </div>
+      <div class="session-add-slot">
+        <span class="session-add-line" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="ghost-pill ghost-pill-xs"
+          data-add-kind="session"
+          data-project-id="${escapeHtml(project.id)}"
+          data-worktree-id="${escapeHtml(wt.id)}"
+        >+ session</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderProjectCard(project) {
+  const worktrees = project.worktrees || [];
+  const wtCountText = worktrees.length > 1 ? `${worktrees.length}` : '';
+  return `
+    <article class="project-card" data-project-id="${escapeHtml(project.id)}">
+      <div class="project-header">
+        <div class="project-identity">
+          <svg class="project-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+            <path d="M2 4.3A1.3 1.3 0 0 1 3.3 3h2.8l1.3 1.4h5.3A1.3 1.3 0 0 1 14 5.7v6A1.3 1.3 0 0 1 12.7 13H3.3A1.3 1.3 0 0 1 2 11.7V4.3Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+          </svg>
+          <span class="project-name">${escapeHtml(project.name)}</span>
+          ${wtCountText ? `<span class="project-meta">${escapeHtml(wtCountText)}</span>` : ''}
+        </div>
+        <div class="project-add-zone">
+          <button
+            type="button"
+            class="ghost-pill"
+            data-add-kind="worktree"
+            data-project-id="${escapeHtml(project.id)}"
+          >+ worktree</button>
+          <button
+            type="button"
+            class="ghost-pill ghost-pill-remove"
+            data-remove-project-id="${escapeHtml(project.id)}"
+            title="从 Canvas 移出（不删除本地文件）"
+            aria-label="从 Canvas 移出 ${escapeHtml(project.name)}"
+          >×</button>
+        </div>
+      </div>
+      <div class="worktree-list">
+        ${worktrees.map((wt) => renderWorktreeGroup(project, wt)).join('')}
+      </div>
+    </article>
+  `;
+}
+
+function renderUngroupedCard(ungroupedSessions) {
+  if (!Array.isArray(ungroupedSessions) || ungroupedSessions.length === 0) {
+    return '';
+  }
+  return `
+    <article class="project-card is-ungrouped">
+      <div class="project-header">
+        <div class="project-identity">
+          <span class="project-name">其他会话</span>
+          <span class="project-meta">${ungroupedSessions.length}</span>
+        </div>
+      </div>
+      <div class="worktree-list">
+        <div class="session-list">
+          ${ungroupedSessions.map(renderSessionRow).join('')}
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function renderStage() {
+  if (!dom.canvasStage) {
+    return;
+  }
+  if (!state.tree) {
+    dom.canvasStage.innerHTML = '<div class="empty-state">正在加载工作区…</div>';
+    return;
+  }
+
+  const projects = orderProjects(state.tree.projects || []);
+  const parts = [];
+
+  if (projects.length === 0) {
+    parts.push(`
+      <div class="empty-state-card">
+        <div class="empty-state-title">还没有添加项目</div>
+        <div class="empty-state-desc">输入已有 Git 目录路径直接登记，或输入想法新建项目</div>
+        <button type="button" class="empty-add-btn" data-add-kind="project">+ 添加 Project</button>
+      </div>
+    `);
+  } else {
+    for (const project of projects) {
+      parts.push(renderProjectCard(project));
+    }
+  }
+
+  const ungroupedHtml = renderUngroupedCard(state.tree.ungroupedSessions);
+  if (ungroupedHtml) {
+    parts.push(ungroupedHtml);
+  }
+
+  if (projects.length > 0) {
+    parts.push(`
+      <div class="project-add-slot">
+        <button type="button" class="ghost-pill" data-add-kind="project">+ project</button>
+      </div>
+    `);
+  }
+
+  dom.canvasStage.innerHTML = parts.join('');
+  renderLiveSummary();
+}
+
+function autoResizeTextarea() {
+  const el = dom.intentInput;
+  if (!el) {
+    return;
+  }
+  el.style.height = 'auto';
+  el.style.height = `${Math.min(120, Math.max(26, el.scrollHeight))}px`;
+}
+
+function renderComposer() {
+  const intent = dom.intentInput?.value || '';
+  const target = state.composerTarget;
+  const isRegisteringExistingProject =
+    target?.kind === 'project' && isPathLikeProjectInput(intent);
+
+  if (target) {
+    const spec = CREATE_ACTION_SPECS[target.kind];
+    dom.contextBar.classList.remove('hidden');
+    dom.contextKind.textContent = target.kind.toUpperCase();
+
+    if (target.kind === 'project') {
+      dom.intentInput.placeholder = PROJECT_INPUT_PLACEHOLDER;
+      if (isRegisteringExistingProject) {
+        dom.contextParent.textContent = '登记已有目录';
+        dom.contextGenerated.textContent = intent.trim();
+      } else {
+        dom.contextParent.textContent = '新建';
+        dom.contextGenerated.textContent = deriveAutoName('project', intent);
+      }
+    } else {
+      dom.contextParent.textContent = formatTargetParentLabel(target);
+      dom.contextGenerated.textContent = deriveAutoName(target.kind, intent);
+      dom.intentInput.placeholder = spec?.placeholder || '输入任务意图…';
+    }
+
+    dom.promptPreviewBtn.classList.toggle('hidden', isRegisteringExistingProject);
+
+    if (state.promptPreviewOpen && !isRegisteringExistingProject) {
+      const built = buildCreationPrompt({
+        target,
+        intent,
+        quickResearch: state.quickResearch,
+      });
+      dom.promptPreviewCode.textContent = built.finalPrompt;
+      dom.promptPreviewPanel.classList.remove('hidden');
+      dom.promptPreviewBtn.classList.add('is-active');
+      dom.promptPreviewBtn.setAttribute('aria-expanded', 'true');
+    } else {
+      dom.promptPreviewPanel.classList.add('hidden');
+      dom.promptPreviewBtn.classList.remove('is-active');
+      dom.promptPreviewBtn.setAttribute('aria-expanded', 'false');
+    }
+  } else {
+    dom.contextBar.classList.add('hidden');
+    dom.promptPreviewPanel.classList.add('hidden');
+    dom.promptPreviewBtn.classList.remove('hidden', 'is-active');
+    dom.promptPreviewBtn.setAttribute('aria-expanded', 'false');
+    dom.intentInput.placeholder = '悬停卡片 + 绑定目标，或输入任务意图直接启动…';
+  }
+
+  dom.quickResearchToggle.classList.toggle('hidden', isRegisteringExistingProject);
+  dom.quickResearchToggle.classList.toggle('is-on', state.quickResearch);
+  dom.quickResearchToggle.setAttribute('aria-pressed', String(state.quickResearch));
+
+  const canSubmit = !state.isSubmitting && intent.trim().length > 0;
+  dom.submitBtn.disabled = !canSubmit;
+  if (isRegisteringExistingProject) {
+    dom.submitBtn.textContent = state.isSubmitting ? '添加中…' : '添加';
+  } else {
+    dom.submitBtn.textContent = state.isSubmitting ? '启动中…' : '启动';
+  }
+}
+
+function bindComposerTarget(target) {
+  state.composerTarget = target;
+  renderComposer();
+  dom.intentInput?.focus();
+}
+
+function clearComposerTarget() {
+  state.composerTarget = null;
+  state.promptPreviewOpen = false;
+  renderComposer();
+}
+
+function recomputeLocalTreeStates() {
+  if (!state.tree) {
+    return;
+  }
+  const focused = state.focusedSessionId;
+  const updateSession = (s) => {
+    s.hasRedDot = deriveHasRedDot(s, focused);
+    s.visualState = deriveSessionVisualState(s, focused);
+  };
+  for (const project of state.tree.projects || []) {
+    for (const wt of project.worktrees || []) {
+      for (const s of wt.sessions || []) {
+        updateSession(s);
+      }
+    }
+  }
+  for (const s of state.tree.ungroupedSessions || []) {
+    updateSession(s);
+  }
+  state.tree.focusedSessionId = focused;
+  state.tree.counts = summarizeTreeCounts(
+    state.tree.projects,
+    focused,
+    state.tree.ungroupedSessions
+  );
+}
+
+function maybeInitializeDefaultFocus(tree) {
+  if (state.hasInitializedFocus || state.focusedSessionId) {
+    state.hasInitializedFocus = true;
+    return;
+  }
+  state.hasInitializedFocus = true;
+  for (const project of tree.projects || []) {
+    for (const wt of project.worktrees || []) {
+      for (const s of wt.sessions || []) {
+        if (!s.hasRedDot && s.visualState === 'idle') {
+          state.focusedSessionId = s.id;
+          return;
+        }
+      }
+    }
+  }
+}
+
+async function fetchTree({
+  endpoint = '/api/tree',
+  showSpinner = false,
+  showSyncToast = false,
+} = {}) {
+  if (state.inFlightTree) {
+    return;
+  }
+  state.inFlightTree = true;
+  if (showSpinner) {
+    state.isSyncing = true;
+    dom.syncBtn?.classList.add('is-syncing');
+  }
+  try {
+    const nextTree = await apiJson(endpoint, {
+      focusedSessionId: state.focusedSessionId,
+    });
+    state.tree = nextTree;
+    maybeInitializeDefaultFocus(nextTree);
+    recomputeLocalTreeStates();
+    renderStage();
+    renderComposer();
+    if (showSyncToast) {
+      const count = nextTree?.projects?.length ?? 0;
+      const ms = Number.isFinite(nextTree?.scanDurationMs) ? nextTree.scanDurationMs : 0;
+      showToast(`已同步 ${count} 个项目 · ${ms}ms`);
+    }
+  } catch (err) {
+    if (showSpinner || !state.tree) {
+      showToast(err.message || '加载失败', { error: true });
+    }
+  } finally {
+    state.inFlightTree = false;
+    if (showSpinner) {
+      state.isSyncing = false;
+      dom.syncBtn?.classList.remove('is-syncing');
+    }
+  }
+}
+
+async function handleRemoveProject(projectId) {
+  const project = (state.tree?.projects || []).find((p) => p.id === projectId);
+  if (!project) {
+    return;
+  }
+  try {
+    const res = await apiJson('/api/projects/remove', {
+      projectPath: project.path,
+      focusedSessionId: state.focusedSessionId,
+    });
+    if (res?.tree) {
+      state.tree = res.tree;
+      if (state.composerTarget?.projectId === project.id) {
+        state.composerTarget = null;
+        state.promptPreviewOpen = false;
+      }
+      recomputeLocalTreeStates();
+      renderStage();
+      renderComposer();
+    } else {
+      await fetchTree({ endpoint: '/api/tree' });
+    }
+    showToast(`已移出 ${project.name}（本地文件未删除）`);
+  } catch (err) {
+    showToast(err.message || '移出项目失败', { error: true });
+  }
+}
+
+async function handleSessionClick(sessionId) {
+  const found = findSessionById(state.tree, sessionId);
+  if (!found) {
+    return;
+  }
+  const nowIso = new Date().toISOString();
+  found.session.lastReadAt = nowIso;
+  state.focusedSessionId = sessionId;
+  recomputeLocalTreeStates();
+  renderStage();
+
+  try {
+    await apiJson('/api/sessions/read', {
+      conversationId: sessionId,
+      readAt: nowIso,
+    });
+  } catch (err) {
+    showToast(err.message || '标记已读失败', { error: true });
+  }
+
+  try {
+    window.sidecar?.ui?.toggleConversation?.(sessionId);
+  } catch {
+    // Ignore outside Antigravity Sidecar host.
+  }
+}
+
+function handleAddTriggerClick(btn) {
+  const kind = btn.dataset.addKind;
+  if (kind === 'project') {
+    bindComposerTarget(makeProjectTarget());
+    return;
+  }
+
+  const projectId = btn.dataset.projectId;
+  const project = (state.tree?.projects || []).find((p) => p.id === projectId);
+  if (!project) {
+    return;
+  }
+
+  if (kind === 'worktree') {
+    bindComposerTarget(makeWorktreeTarget(project));
+    return;
+  }
+
+  if (kind === 'session') {
+    const worktreeId = btn.dataset.worktreeId;
+    const wt = (project.worktrees || []).find((w) => w.id === worktreeId);
+    if (wt) {
+      bindComposerTarget(makeSessionTarget(project, wt));
+    }
+  }
+}
+
+async function handleSubmit() {
+  if (state.isSubmitting) {
+    return;
+  }
+  const intent = (dom.intentInput?.value || '').trim();
+  if (!intent) {
+    return;
+  }
+  const target = state.composerTarget || pickDefaultSessionTarget();
+  if (!target) {
+    showToast('请先选择一个目标位置', { error: true });
+    return;
+  }
+
+  state.isSubmitting = true;
+  renderComposer();
+
+  try {
+    const res = await apiJson('/api/actions', {
+      kind: target.kind,
+      target,
+      intent,
+      quickResearch: state.quickResearch,
+    });
+    const nextConversationId = res?.launch?.conversationId || res?.conversationId || null;
+
+    dom.intentInput.value = '';
+    autoResizeTextarea();
+    state.composerTarget = null;
+    state.promptPreviewOpen = false;
+    if (nextConversationId) {
+      state.focusedSessionId = nextConversationId;
+    }
+
+    await fetchTree({ endpoint: '/api/tree' });
+
+    if (nextConversationId) {
+      try {
+        window.sidecar?.ui?.toggleConversation?.(nextConversationId);
+      } catch {
+        // Ignore outside Antigravity host.
+      }
+    }
+
+    if (res?.mode === 'registered') {
+      showToast(`已添加项目 ${res?.generatedName || ''}`.trim());
+    } else {
+      showToast(`已启动 ${res?.generatedName || target.kind}`);
+    }
+  } catch (err) {
+    showToast(err.message || '操作失败', { error: true });
+  } finally {
+    state.isSubmitting = false;
+    renderComposer();
+  }
+}
+
+function isUserTypingInComposer() {
+  return (
+    document.activeElement === dom.intentInput &&
+    (dom.intentInput?.value?.trim().length || 0) > 0
+  );
+}
+
+function wireEvents() {
+  dom.canvasStage.addEventListener('click', (event) => {
+    const targetEl = event.target instanceof Element ? event.target : null;
+    if (!targetEl) {
+      return;
+    }
+
+    const removeBtn = targetEl.closest('[data-remove-project-id]');
+    if (removeBtn) {
+      event.stopPropagation();
+      handleRemoveProject(removeBtn.dataset.removeProjectId);
+      return;
+    }
+
+    const addBtn = targetEl.closest('[data-add-kind]');
+    if (addBtn) {
+      event.stopPropagation();
+      handleAddTriggerClick(addBtn);
+      return;
+    }
+
+    const sessionRow = targetEl.closest('[data-session-id]');
+    if (sessionRow) {
+      handleSessionClick(sessionRow.dataset.sessionId);
+    }
+  });
+
+  dom.syncBtn.addEventListener('click', () => {
+    fetchTree({ endpoint: '/api/sync', showSpinner: true, showSyncToast: true });
+  });
+
+  dom.themeToggle.addEventListener('click', () => {
+    const current = document.documentElement.getAttribute('data-theme');
+    applyTheme(current === 'dark' ? 'light' : 'dark');
+  });
+
+  dom.promptPreviewBtn.addEventListener('click', () => {
+    state.promptPreviewOpen = !state.promptPreviewOpen;
+    renderComposer();
+  });
+
+  dom.clearTargetBtn.addEventListener('click', () => {
+    clearComposerTarget();
+  });
+
+  dom.quickResearchToggle.addEventListener('click', () => {
+    state.quickResearch = !state.quickResearch;
+    renderComposer();
+  });
+
+  dom.intentInput.addEventListener('input', () => {
+    autoResizeTextarea();
+    renderComposer();
+  });
+
+  dom.intentInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      handleSubmit();
+    } else if (event.key === 'Escape') {
+      if (state.promptPreviewOpen) {
+        state.promptPreviewOpen = false;
+        renderComposer();
+      } else if (state.composerTarget) {
+        clearComposerTarget();
+      }
+    }
+  });
+
+  dom.submitBtn.addEventListener('click', () => {
+    handleSubmit();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !isUserTypingInComposer()) {
+      fetchTree({ endpoint: '/api/tree' });
+    }
+  });
+
+  setInterval(() => {
+    if (document.hidden || isUserTypingInComposer() || state.isSubmitting) {
+      return;
+    }
+    fetchTree({ endpoint: '/api/tree' });
+  }, REFRESH_INTERVAL_MS);
+}
+
+applyTheme(loadTheme());
+wireEvents();
+renderComposer();
+fetchTree({ endpoint: '/api/tree' });
