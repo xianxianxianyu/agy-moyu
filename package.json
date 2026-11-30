@@ -9,6 +9,8 @@
     "doctor": "node scripts/doctor.mjs",
     "install:plugins": "node scripts/install.mjs",
     "install:dry-run": "node scripts/install.mjs --dry-run",
+    "keys": "node scripts/setup-keys.mjs",
+    "keys:status": "node scripts/setup-keys.mjs --status",
     "update": "node scripts/update.mjs",
     "update:check": "node scripts/update.mjs --check",
     "sync": "node scripts/sync-upstream.mjs",

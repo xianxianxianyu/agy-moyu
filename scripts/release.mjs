@@ -62,6 +62,20 @@ function main() {
     process.exit(1);
   }
 
+  // Guard: ensure pre-bundled pele dist artifacts are not older than pele source commits
+  const peleSrcTime = Number(
+    run('git', ['log', '-1', '--format=%ct', '--', 'plugins/pele/app', 'plugins/pele/server'], true).trim() || 0
+  );
+  const peleDistTime = Number(
+    run('git', ['log', '-1', '--format=%ct', '--', 'plugins/pele/dist/server.mjs', 'plugins/pele/dist/app.html'], true).trim() || 0
+  );
+  if (peleSrcTime > peleDistTime) {
+    console.error(
+      '[release] plugins/pele source has newer commits than plugins/pele/dist/. Run `cd plugins/pele && npm ci && npm run build` and commit dist/ before releasing.'
+    );
+    process.exit(1);
+  }
+
   console.log('[release] Running doctor + full test suite...');
   run(process.execPath, [path.join(repoRoot, 'scripts', 'doctor.mjs'), '--test']);
 

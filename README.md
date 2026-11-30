@@ -1,57 +1,97 @@
 # agy-moyu
 
-Unified **Google Antigravity** plugin suite monorepo (`focus`, `pstack`, `pele`) with **zero runtime `npm install` dependencies**, a shared 6-hour update checker, safe fast-forward auto-updates, and one-command installation.
+Unified **Google Antigravity** plugin suite (`focus`, `pstack`, `pele`) — **one-line install, zero runtime `npm install` dependencies, shared 6-hour update checks, and safe fast-forward auto-updates**.
+
+---
+
+## One-Line Install (macOS / Linux)
+
+Requires `git` and `Node.js >= 20`. Running the same command again safely updates an existing install without touching your keys or plugin data.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | bash
+```
+
+Optional flags:
+
+```bash
+# Install only selected plugins
+curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | bash -s -- --only=pstack,pele
+
+# Install and immediately launch the interactive API key wizard (for topic-research)
+curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | bash -s -- --keys
+
+# Clone to a custom directory (default: ~/.local/share/agy-moyu)
+AGY_MOYU_DIR=/data/Project/agy-moyu curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | bash
+```
+
+`install.sh` automatically:
+1. Clones (or fast-forwards) `agy-moyu`;
+2. Links `plugins/*` into `~/.gemini/config/plugins/` (individually toggleable in Antigravity's Plugins Manager);
+3. Installs the lightweight `agy-moyu` CLI command at `~/.local/bin/agy-moyu`;
+4. Initializes `~/.config/secrets/keys.env` (`chmod 600`, never overwrites existing keys) and runs `doctor.mjs`.
+
+---
 
 ## Included Plugins
 
-Each plugin lives under `plugins/<id>/` with its own `plugin.json` so you can enable or disable each one independently in Antigravity's Plugins Manager:
+| Plugin | Install Dir | Kind | API Key Needed? | What It Does |
+| :--- | :--- | :--- | :--- | :--- |
+| **Focus Canvas** (`plugins/focus`) | `focus` | Sidecar UI + Hooks + Skill | **None (0 key)** | Multi-project git worktree canvas, `/project-manager` CRUD & routing, lock-free red-dot notifications |
+| **pstack** (`plugins/pstack`) | `pstack` | Sidecar Studio + 59 Skills + Agents | **Core: None** (`topic-research` optional) | Playbooks, engineering principles, arenas, adversarial reviews, Studio panel & double-diamond deep research |
+| **Pele Diagrams** (`plugins/pele`) | `agy-pele` | MCP App + Skill + Rule | **None (0 key)** | Millisecond `obsidianmd/pele` Mermaid architecture & pipeline viewer in Antigravity's side pane (`aux_pane` + `global`) |
 
-| Plugin | Path | Install Dir | Kind | Runtime Deps | Description |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Focus Canvas** | `plugins/focus` | `focus` | Sidecar UI + Hooks | Zero | Group Canvas + Zen Tree workspace, git worktree, and session manager |
-| **pstack** | `plugins/pstack` | `pstack` | Sidecar Studio + Skills + Agents | Zero | Rigorous engineering playbooks, principles, arenas, deep research & Studio panel |
-| **Pele Diagrams** | `plugins/pele` | `agy-pele` | MCP App + Skill + Rule | Zero (`dist/server.mjs` + `dist/app.html`) | Millisecond `obsidianmd/pele` Mermaid architecture & pipeline viewer in side pane |
+---
 
-## Quick Install (New Machine)
+## Optional API Keys (`topic-research` Only)
+
+**Focus Canvas**, **Pele Diagrams**, and **pstack Core** work with **zero API keys**.
+
+Only the deep-research skill (`topic-research`) optionally uses external search/paper keys stored outside git in **`~/.config/secrets/keys.env`** (`chmod 600`, environment variables take precedence, and keyless fallbacks exist if unset).
+
+Run the interactive wizard or check status anytime:
 
 ```bash
-git clone https://github.com/xianxianxianyu/agy-moyu.git
-cd agy-moyu
-node scripts/install.mjs
+agy-moyu keys           # Interactive wizard (Enter to skip/keep, "-" to clear)
+agy-moyu keys --status  # Masked status check
 ```
 
-- Preview without touching `~/.gemini/config/plugins/`: `node scripts/install.mjs --dry-run`
-- Switch existing legacy symlinks (`/data/Project/agy-*`) to `agy-moyu`: `node scripts/install.mjs --force`
-- Install only specific plugins: `node scripts/install.mjs --only=pstack,pele`
+| Tier | Key Name | Purpose & Free Quota | Where to Get |
+| :--- | :--- | :--- | :--- |
+| Recommended | `EXA_API_KEY` | Papers / GitHub / docs search (\$10/mo free credit) | https://dashboard.exa.ai/api-keys |
+| Recommended | `PARALLEL_API_KEY` | Web search + page extraction (free tier) | https://platform.parallel.ai |
+| Recommended | `ALPHAXIV_API_KEY` | arXiv search + page-cited PDF reading (free quota) | https://www.alphaxiv.org (Settings → API Keys) |
+| Recommended | `OPENALEX_API_KEY` | Academic paper recall (free key, \$1/day budget) | https://openalex.org/settings/api |
+| Optional | `DEEPSEEK_API_KEY` | Chinese source search & affordable backstop | https://platform.deepseek.com/api_keys |
+| Optional | `JINA_API_KEY` | High-rate web search/reader fallback | https://jina.ai/api-dashboard/key-manager |
+| Optional | `S2_API_KEY` | Semantic Scholar citations | https://www.semanticscholar.org/product/api |
+| Optional | `GITHUB_TOKEN` | GitHub code/repo search (auto-reuses `gh auth login`) | https://github.com/settings/tokens |
 
-## Unified Update & Release Workflow
+> Optional model-tier rule for pstack: run `/setup-pstack` inside Antigravity chat to generate `~/.gemini/config/rules/pstack-models.md`.
 
-### 1. Pull Updates (Client / Other Machines)
-- **Automatic in UI**: `pstack Studio` uses the shared `packages/agy-updater/index.mjs` engine pointing at the `agy-moyu` monorepo root (`~/.gemini/config/agy-moyu/update-cache.json`, 6-hour TTL, dirty-tree protection, safe `git pull --ff-only`, and per-plugin change detection).
+---
+
+## Unified Push & Update Workflow
+
+### Pull Updates (Users / Other Machines)
+- **Automatic in UI**: **pstack Studio** checks `origin/main` every 6 hours via the shared `packages/agy-updater` engine (`~/.gemini/config/agy-moyu/update-cache.json`), lists which plugins changed, and offers a one-click safe `git pull --ff-only` button.
 - **CLI**:
   ```bash
-  node scripts/update.mjs --check   # Check remote commits & affected plugins
-  node scripts/update.mjs           # Safe ff-only pull + auto-link any newly added plugins
+  agy-moyu check    # Check remote commits & affected plugins
+  agy-moyu update   # Safe ff-only pull + auto-link any newly added plugins
   ```
+- **Re-run `install.sh`**: Re-running the one-line `curl` installer also fast-forwards an existing clean clone without touching your `keys.env` or `plugin_data/`.
 
-### 2. Sync Changes from Legacy Standalone Repos (Transition Helper)
-When updates land on one of the original standalone repositories (e.g. `xianxianxianyu/agy-focus`), pull them cleanly with full history via `git subtree`:
-
+### Publish a Release (Maintainer Push Gate)
 ```bash
-node scripts/sync-upstream.mjs focus          # Pull agy-focus main & run all tests
-node scripts/sync-upstream.mjs focus --push   # Pull, verify, and push agy-moyu main
+agy-moyu doctor --test               # Run structural audit + all zero-dep tests
+agy-moyu release --dry-run           # Preview version bumps & checks
+agy-moyu release --bump=patch --push # Run tests, check pele dist freshness, bump versions, tag v* & push
 ```
 
-### 3. Publish a Release (Maintainer Push Gate)
-```bash
-node scripts/release.mjs --dry-run            # Verify tests & preview version bumps
-node scripts/release.mjs --bump=patch --push  # Run tests, bump changed plugins + registry, tag & push
-```
+Pushing a `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to verify all tests and automatically publish a GitHub Release with generated notes.
 
-## Verification & Health Check
-
-```bash
-node scripts/doctor.mjs --test
-```
-
-Runs structural & CSP checks plus all test suites (`packages/agy-updater`, `plugins/focus`, `plugins/pstack`, `plugins/pele`) using pure Node.js — zero `node_modules` required.
+> When modifying `plugins/pele/app/` or `plugins/pele/server/`, rebuild its zero-dep bundles before releasing:
+> ```bash
+> cd plugins/pele && npm ci && npm run build
+> ```

@@ -23,7 +23,10 @@ function main() {
   const pluginsDir = path.join(os.homedir(), '.gemini', 'config', 'plugins');
 
   let failures = 0;
-  const testFiles = ['packages/agy-updater/test/updater.test.mjs'];
+  const testFiles = [
+    'packages/agy-updater/test/updater.test.mjs',
+    'scripts/test/scripts.test.mjs',
+  ];
 
   console.log(`[agy-moyu doctor] Suite v${registry.version} (${registry.plugins.length} plugins)`);
 
