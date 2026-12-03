@@ -191,6 +191,45 @@ body {
   background: var(--ui-surface-hover);
 }
 
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn.has-update {
+  position: relative;
+  border-color: var(--ui-accent);
+  color: var(--ui-accent);
+  background: color-mix(in srgb, var(--ui-accent) 10%, var(--ui-bg));
+}
+
+.btn.has-update::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ui-accent);
+  flex-shrink: 0;
+}
+
+.icon-refresh {
+  display: block;
+  flex-shrink: 0;
+}
+
+.btn.spinning .icon-refresh {
+  animation: pele-spin 700ms linear infinite;
+}
+
+@keyframes pele-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .btn.active {
   border-color: var(--ui-accent);
   color: var(--ui-accent);
@@ -492,6 +531,7 @@ body {
   position: absolute;
   left: 12px;
   bottom: 12px;
+  max-width: calc(100% - 180px);
   padding: 5px 10px;
   border-radius: 7px;
   font-size: 12px;
@@ -499,6 +539,9 @@ body {
   color: var(--ui-bg);
   opacity: 0;
   pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transform: translateY(4px);
   transition: opacity 150ms ease, transform 150ms ease;
   z-index: 25;

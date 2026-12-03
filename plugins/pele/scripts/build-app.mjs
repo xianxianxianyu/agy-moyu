@@ -62,6 +62,7 @@ async function build() {
           <option value="obsidian">Theme: Obsidian</option>
           <option value="dark">Theme: Dark</option>
         </select>
+        <button id="btn-refresh" type="button" class="btn" title="Refresh latest diagram"><svg class="icon-refresh" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67L13.5 5.75"/><path d="M13.5 2.5v3.25h-3.25"/></svg><span>Refresh</span></button>
         <button id="btn-editor" type="button" class="btn" title="Toggle Mermaid source editor">Source</button>
         <button id="btn-history" type="button" class="btn" title="Toggle diagram history">History <span id="history-count" class="count-pill">0</span></button>
         <button id="btn-copy" type="button" class="btn" title="Copy Mermaid source">Copy</button>

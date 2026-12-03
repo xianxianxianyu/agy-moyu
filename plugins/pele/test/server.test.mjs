@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -14,8 +14,8 @@ const rootDir = path.resolve(__dirname, "..");
  * the bundled dist/server.mjs without requiring node_modules.
  */
 class StdioMcpClient {
-  constructor(command, args) {
-    this.proc = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+  constructor(command, args, options = {}) {
+    this.proc = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], ...options });
     this.nextId = 1;
     this.pending = new Map();
     this.buffer = "";
@@ -90,13 +90,16 @@ class StdioMcpClient {
 
 describe("agy-pele bundled MCP App server (zero runtime deps)", () => {
   let tmpDir;
+  let exportDir;
   let client;
 
   before(async () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), "agy-pele-test-"));
+    exportDir = path.join(tmpDir, "downloads");
     client = new StdioMcpClient(process.execPath, [
       path.join(rootDir, "dist", "server.mjs"),
       `--data-dir=${tmpDir}`,
+      `--export-dir=${exportDir}`,
     ]);
     await client.initialize();
   });
@@ -126,9 +129,11 @@ describe("agy-pele bundled MCP App server (zero runtime deps)", () => {
 
     for (const appToolName of [
       "app_list_diagrams",
+      "app_sync_state",
       "app_get_diagram",
       "app_save_diagram",
       "app_delete_diagram",
+      "app_export_diagram",
     ]) {
       const t = byName.get(appToolName);
       assert.ok(t, `${appToolName} must be registered`);
@@ -144,6 +149,7 @@ describe("agy-pele bundled MCP App server (zero runtime deps)", () => {
     assert.ok(typeof item.text === "string" && item.text.length > 10_000);
     assert.match(item.text, /^<!doctype html>/i);
     assert.match(item.text, /id="canvas-stage"/);
+    assert.match(item.text, /id="btn-refresh"/);
     assert.doesNotMatch(item.text, /<(?:script|link)[^>]+(?:src|href)\s*=\s*["']https?:/i);
   });
 
@@ -228,5 +234,164 @@ describe("agy-pele bundled MCP App server (zero runtime deps)", () => {
     assert.ok(!deleted.isError);
     assert.equal(deleted.structuredContent?.deleted, true);
     assert.equal(deleted.structuredContent?.totalCount, 1);
+  });
+
+  it("supports app_sync_state short-circuiting, live latest tracking, and history pinning", async () => {
+    const initial = await client.request("tools/call", {
+      name: "app_sync_state",
+      arguments: {},
+    });
+    assert.ok(!initial.isError);
+    assert.equal(initial.structuredContent?.changed, true);
+    const rev1 = initial.structuredContent?.revision;
+    const oldId = initial.structuredContent?.active?.id;
+    assert.ok(rev1 && rev1 !== "empty");
+    assert.ok(oldId);
+
+    // Same revision short-circuits without returning full diagram payload
+    const unchanged = await client.request("tools/call", {
+      name: "app_sync_state",
+      arguments: { knownRevision: rev1 },
+    });
+    assert.ok(!unchanged.isError);
+    assert.equal(unchanged.structuredContent?.changed, false);
+    assert.equal(unchanged.structuredContent?.revision, rev1);
+    assert.equal(unchanged.structuredContent?.active, undefined);
+
+    // Force refresh bypasses revision short-circuit
+    const forced = await client.request("tools/call", {
+      name: "app_sync_state",
+      arguments: { knownRevision: rev1, force: true },
+    });
+    assert.ok(!forced.isError);
+    assert.equal(forced.structuredContent?.changed, true);
+    assert.equal(forced.structuredContent?.active?.id, oldId);
+
+    // External render_mermaid creates a newer diagram
+    const newer = await client.request("tools/call", {
+      name: "render_mermaid",
+      arguments: {
+        title: "Live Synced Flow",
+        mermaid: "flowchart LR\n  A[Start] --> B[Synced]",
+      },
+    });
+    assert.ok(!newer.isError);
+    const newId = newer.structuredContent?.active?.id;
+    assert.ok(newId && newId !== oldId);
+
+    // followLatest=true returns the new diagram
+    const syncedLatest = await client.request("tools/call", {
+      name: "app_sync_state",
+      arguments: { knownRevision: rev1, activeId: oldId, followLatest: true },
+    });
+    assert.ok(!syncedLatest.isError);
+    assert.equal(syncedLatest.structuredContent?.changed, true);
+    assert.notEqual(syncedLatest.structuredContent?.revision, rev1);
+    assert.equal(syncedLatest.structuredContent?.active?.id, newId);
+    assert.equal(syncedLatest.structuredContent?.latestId, newId);
+
+    // followLatest=false keeps user's pinned older diagram while reporting latestId
+    const syncedPinned = await client.request("tools/call", {
+      name: "app_sync_state",
+      arguments: { knownRevision: rev1, activeId: oldId, followLatest: false },
+    });
+    assert.ok(!syncedPinned.isError);
+    assert.equal(syncedPinned.structuredContent?.changed, true);
+    assert.equal(syncedPinned.structuredContent?.active?.id, oldId);
+    assert.equal(syncedPinned.structuredContent?.latestId, newId);
+  });
+
+  it("exports SVG and PNG files to the configured download dir with collision safety", async () => {
+    const svgText = '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>';
+    const firstSvg = await client.request("tools/call", {
+      name: "app_export_diagram",
+      arguments: {
+        format: "svg",
+        filename: "../../系统架构图.svg",
+        data: svgText,
+      },
+    });
+    assert.ok(!firstSvg.isError, `Unexpected SVG export error: ${JSON.stringify(firstSvg)}`);
+    assert.equal(firstSvg.structuredContent?.filename, "系统架构图.svg");
+    assert.equal(firstSvg.structuredContent?.path, path.join(exportDir, "系统架构图.svg"));
+    assert.equal(await readFile(firstSvg.structuredContent.path, "utf8"), svgText);
+
+    const secondSvg = await client.request("tools/call", {
+      name: "app_export_diagram",
+      arguments: {
+        format: "svg",
+        filename: "系统架构图.svg",
+        data: svgText,
+      },
+    });
+    assert.ok(!secondSvg.isError);
+    assert.equal(secondSvg.structuredContent?.filename, "系统架构图-2.svg");
+    assert.equal(secondSvg.structuredContent?.path, path.join(exportDir, "系统架构图-2.svg"));
+
+    // 1x1 transparent PNG
+    const tinyPngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    const pngRes = await client.request("tools/call", {
+      name: "app_export_diagram",
+      arguments: {
+        format: "png",
+        filename: "architecture-view.png",
+        data: `data:image/png;base64,${tinyPngBase64}`,
+      },
+    });
+    assert.ok(!pngRes.isError, `Unexpected PNG export error: ${JSON.stringify(pngRes)}`);
+    assert.equal(pngRes.structuredContent?.filename, "architecture-view.png");
+    const writtenPng = await readFile(pngRes.structuredContent.path);
+    assert.deepEqual(writtenPng, Buffer.from(tinyPngBase64, "base64"));
+
+    const invalidPng = await client.request("tools/call", {
+      name: "app_export_diagram",
+      arguments: {
+        format: "png",
+        filename: "bad.png",
+        data: Buffer.from("not-a-png").toString("base64"),
+      },
+    });
+    assert.equal(invalidPng.isError, true);
+  });
+
+  it("resolves XDG_DOWNLOAD_DIR from user-dirs.dirs by default", async () => {
+    const xdgRoot = await mkdtemp(path.join(os.tmpdir(), "agy-pele-xdg-"));
+    const xdgConfig = path.join(xdgRoot, "config");
+    const customDownloads = path.join(xdgRoot, "自定义下载");
+    let xdgClient;
+    try {
+      await mkdir(xdgConfig, { recursive: true });
+      await writeFile(
+        path.join(xdgConfig, "user-dirs.dirs"),
+        `XDG_DOWNLOAD_DIR="${customDownloads}"\n`,
+        "utf8",
+      );
+      xdgClient = new StdioMcpClient(
+        process.execPath,
+        [path.join(rootDir, "dist", "server.mjs"), `--data-dir=${path.join(xdgRoot, "data")}`],
+        {
+          env: {
+            ...process.env,
+            XDG_CONFIG_HOME: xdgConfig,
+            PELE_EXPORT_DIR: "",
+          },
+        },
+      );
+      await xdgClient.initialize();
+      const exported = await xdgClient.request("tools/call", {
+        name: "app_export_diagram",
+        arguments: {
+          format: "svg",
+          filename: "xdg-check.svg",
+          data: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+        },
+      });
+      assert.ok(!exported.isError, `Unexpected error: ${JSON.stringify(exported)}`);
+      assert.equal(exported.structuredContent?.path, path.join(customDownloads, "xdg-check.svg"));
+    } finally {
+      await xdgClient?.close();
+      await rm(xdgRoot, { recursive: true, force: true });
+    }
   });
 });

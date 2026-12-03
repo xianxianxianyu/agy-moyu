@@ -36,6 +36,21 @@ interface ToolPayload {
   active?: DiagramRecord;
   history?: HistoryEntry[];
   totalCount?: number;
+  revision?: string;
+}
+
+interface SyncPayload extends ToolPayload {
+  changed?: boolean;
+  latestId?: string | null;
+}
+
+interface ExportResultPayload {
+  path?: string;
+  displayPath?: string;
+  filename?: string;
+  dir?: string;
+  format?: "svg" | "png";
+  bytes?: number;
 }
 
 const FALLBACK_MERMAID = `flowchart TB
@@ -60,6 +75,11 @@ const state = {
   connected: false,
   active: null as DiagramRecord | null,
   history: [] as HistoryEntry[],
+  revision: null as string | null,
+  followingLatest: true,
+  hasPendingUpdate: false,
+  syncInFlight: false,
+  toolInputPending: false,
   searchQuery: "",
   preset: "auto" as Preset,
   editorOpen: false,
@@ -76,6 +96,7 @@ const state = {
 const titleEl = document.getElementById("diagram-title") as HTMLElement;
 const typeBadgeEl = document.getElementById("diagram-type") as HTMLElement;
 const presetSelect = document.getElementById("preset-select") as HTMLSelectElement;
+const btnRefresh = document.getElementById("btn-refresh") as HTMLButtonElement;
 const btnEditor = document.getElementById("btn-editor") as HTMLButtonElement;
 const btnHistory = document.getElementById("btn-history") as HTMLButtonElement;
 const historyCountEl = document.getElementById("history-count") as HTMLElement;
@@ -112,13 +133,14 @@ let toastTimer: number | null = null;
 let renderDebounce: number | null = null;
 let saveDebounce: number | null = null;
 
-function showToast(msg: string): void {
+function showToast(msg: string, durationMs = 1800): void {
   toastEl.textContent = msg;
+  toastEl.title = msg;
   toastEl.classList.add("visible");
   if (toastTimer !== null) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
     toastEl.classList.remove("visible");
-  }, 1800);
+  }, durationMs);
 }
 
 function showBanner(msg: string | null, isError = false): void {
@@ -318,8 +340,29 @@ function renderHistoryList(): void {
   }
 }
 
+function setHasPendingUpdate(pending: boolean): void {
+  state.hasPendingUpdate = pending;
+  btnRefresh.classList.toggle("has-update", pending);
+  btnRefresh.title = pending
+    ? "New diagram available — click to refresh"
+    : "Refresh latest diagram";
+}
+
+function isSameDiagramContent(a: DiagramRecord | null, b: DiagramRecord | undefined): boolean {
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.mermaid === b.mermaid &&
+    a.title === b.title &&
+    a.preset === b.preset
+  );
+}
+
 function applyPayload(payload: ToolPayload | undefined, shouldFit = true): void {
   if (!payload) return;
+  if (typeof payload.revision === "string") {
+    state.revision = payload.revision;
+  }
   if (Array.isArray(payload.history)) {
     state.history = payload.history;
   }
@@ -331,6 +374,9 @@ function applyPayload(payload: ToolPayload | undefined, shouldFit = true): void 
     sourceTextarea.value = payload.active.mermaid;
     applyPreset(payload.active.preset || "auto");
     renderSource(payload.active.mermaid, shouldFit);
+    if (payload.active.isWelcome || payload.active.id === state.history[0]?.id) {
+      setHasPendingUpdate(false);
+    }
   }
   renderHistoryList();
 }
@@ -390,57 +436,115 @@ function downloadBlob(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function exportSvg(): void {
-  const built = buildStandaloneSvg();
-  if (!built) {
-    showToast("Nothing to export");
+async function saveExportViaServer(format: "svg" | "png", filename: string, data: string): Promise<void> {
+  const res = await app.callServerTool({
+    name: "app_export_diagram",
+    arguments: { format, filename, data },
+  });
+  if (res.isError) {
+    const errText = res.content?.find((c) => c.type === "text")?.text || "Export failed";
+    showToast(errText, 3200);
     return;
   }
-  const blob = new Blob([built.svgText], { type: "image/svg+xml;charset=utf-8" });
-  downloadBlob(blob, slugFilename(state.active?.title || "diagram", "svg"));
-  showToast("Exported SVG");
+  const payload = res.structuredContent as ExportResultPayload | undefined;
+  const savedTo = payload?.displayPath || payload?.path || payload?.filename || filename;
+  showToast(`Saved: ${savedTo}`, 3600);
 }
 
-function exportPng(): void {
+function loadSvgImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("SVG image load failed"));
+    img.src = src;
+  });
+}
+
+async function renderSvgToCanvas(
+  svgText: string,
+  width: number,
+  height: number,
+  scale: number,
+): Promise<HTMLCanvasElement> {
+  const svgBlob = new Blob([svgText], { type: "image/svg+xml;charset=utf-8" });
+  const blobUrl = URL.createObjectURL(svgBlob);
+  let img: HTMLImageElement;
+  try {
+    img = await loadSvgImage(blobUrl);
+  } catch {
+    const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgText)}`;
+    img = await loadSvgImage(dataUrl);
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Canvas export unavailable");
+  }
+  ctx.scale(scale, scale);
+  ctx.drawImage(img, 0, 0, width, height);
+  return canvas;
+}
+
+async function exportSvg(): Promise<void> {
   const built = buildStandaloneSvg();
   if (!built) {
     showToast("Nothing to export");
     return;
   }
-  const scale = 2;
-  const svgBlob = new Blob([built.svgText], { type: "image/svg+xml;charset=utf-8" });
-  const url = URL.createObjectURL(svgBlob);
-  const img = new Image();
-  img.onload = () => {
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(built.width * scale));
-    canvas.height = Math.max(1, Math.round(built.height * scale));
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      URL.revokeObjectURL(url);
-      showToast("Canvas export unavailable");
+  const filename = slugFilename(state.active?.title || "diagram", "svg");
+  if (!state.connected) {
+    const blob = new Blob([built.svgText], { type: "image/svg+xml;charset=utf-8" });
+    downloadBlob(blob, filename);
+    showToast("Exported SVG");
+    return;
+  }
+
+  btnSvg.disabled = true;
+  try {
+    await saveExportViaServer("svg", filename, built.svgText);
+  } catch (err) {
+    console.error("[agy-pele] SVG export failed:", err);
+    showToast("SVG export failed", 3000);
+  } finally {
+    btnSvg.disabled = false;
+  }
+}
+
+async function exportPng(): Promise<void> {
+  const built = buildStandaloneSvg();
+  if (!built) {
+    showToast("Nothing to export");
+    return;
+  }
+  const filename = slugFilename(state.active?.title || "diagram", "png");
+  btnPng.disabled = true;
+  try {
+    const canvas = await renderSvgToCanvas(built.svgText, built.width, built.height, 2);
+    if (!state.connected) {
+      const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+      if (!pngBlob) {
+        showToast("PNG export failed");
+        return;
+      }
+      downloadBlob(pngBlob, filename);
+      showToast("Exported 2× PNG");
       return;
     }
-    ctx.scale(scale, scale);
-    ctx.drawImage(img, 0, 0, built.width, built.height);
-    URL.revokeObjectURL(url);
-    canvas.toBlob(
-      (pngBlob) => {
-        if (!pngBlob) {
-          showToast("PNG export failed");
-          return;
-        }
-        downloadBlob(pngBlob, slugFilename(state.active?.title || "diagram", "png"));
-        showToast("Exported 2× PNG");
-      },
-      "image/png",
-    );
-  };
-  img.onerror = () => {
-    URL.revokeObjectURL(url);
-    showToast("PNG render failed");
-  };
-  img.src = url;
+
+    const dataUrl = canvas.toDataURL("image/png");
+    await saveExportViaServer("png", filename, dataUrl);
+  } catch (err) {
+    console.error("[agy-pele] PNG export failed:", err);
+    const msg = err instanceof Error ? err.message : "PNG export failed";
+    showToast(msg, 3000);
+  } finally {
+    btnPng.disabled = false;
+  }
 }
 
 async function copyMermaid(): Promise<void> {
@@ -526,9 +630,14 @@ async function persistActive(silent = false): Promise<void> {
       return;
     }
     const payload = res.structuredContent as ToolPayload | undefined;
+    if (typeof payload?.revision === "string") {
+      state.revision = payload.revision;
+    }
     if (payload?.active) {
       state.active = payload.active;
       state.isDirty = false;
+      state.followingLatest = true;
+      setHasPendingUpdate(false);
       titleEl.textContent = payload.active.title;
       titleInput.value = payload.active.title;
     }
@@ -550,7 +659,10 @@ async function selectHistoryDiagram(id: string): Promise<void> {
       arguments: { id },
     });
     if (!res.isError) {
-      applyPayload(res.structuredContent as ToolPayload | undefined, true);
+      const payload = res.structuredContent as ToolPayload | undefined;
+      const latestId = payload?.history?.[0]?.id ?? state.history[0]?.id;
+      state.followingLatest = !latestId || id === latestId;
+      applyPayload(payload, true);
     }
   } catch (err) {
     console.error("[agy-pele] Load failed:", err);
@@ -565,6 +677,9 @@ async function deleteDiagram(id: string): Promise<void> {
       arguments: { id },
     });
     if (!res.isError) {
+      if (state.active?.id === id) {
+        state.followingLatest = true;
+      }
       applyPayload(res.structuredContent as ToolPayload | undefined, state.active?.id === id);
       showToast("Deleted");
     }
@@ -573,12 +688,152 @@ async function deleteDiagram(id: string): Promise<void> {
   }
 }
 
+const LIVE_SYNC_INTERVAL_MS = 2000;
+let liveSyncTimer: number | null = null;
+
+async function syncWithServer(options: { manual?: boolean } = {}): Promise<void> {
+  const manual = Boolean(options.manual);
+  if (!state.connected) {
+    if (manual) showToast("Standalone preview");
+    return;
+  }
+  if (!manual && (document.visibilityState === "hidden" || state.toolInputPending)) {
+    return;
+  }
+  if (state.syncInFlight) return;
+
+  state.syncInFlight = true;
+  if (manual) {
+    btnRefresh.disabled = true;
+    btnRefresh.classList.add("spinning");
+  }
+
+  try {
+    const followLatest = manual ? true : state.followingLatest;
+    const res = await app.callServerTool({
+      name: "app_sync_state",
+      arguments: {
+        knownRevision: manual ? undefined : (state.revision ?? undefined),
+        activeId: state.active && !state.active.isWelcome ? state.active.id : undefined,
+        followLatest,
+        force: manual,
+      },
+    });
+    if (res.isError) {
+      if (manual) showToast("Refresh failed");
+      return;
+    }
+
+    const payload = res.structuredContent as SyncPayload | undefined;
+    if (!payload) return;
+    if (typeof payload.revision === "string") {
+      state.revision = payload.revision;
+    }
+    if (!payload.changed) {
+      if (manual) {
+        state.followingLatest = true;
+        setHasPendingUpdate(false);
+        showToast("Already up to date");
+      }
+      return;
+    }
+
+    if (Array.isArray(payload.history)) {
+      state.history = payload.history;
+      renderHistoryList();
+    }
+
+    const incoming = payload.active;
+    const sameContent = isSameDiagramContent(state.active, incoming);
+
+    if (manual) {
+      state.followingLatest = true;
+      setHasPendingUpdate(false);
+      if (incoming && (!sameContent || state.isDirty)) {
+        const idChanged = incoming.id !== state.active?.id;
+        applyPayload(payload, idChanged || !state.userTransformed);
+        showToast(incoming.isWelcome ? "Synced" : `Refreshed: ${incoming.title}`);
+      } else {
+        showToast("Already up to date");
+      }
+      return;
+    }
+
+    // Background auto-sync: never clobber unsaved local edits
+    if (state.isDirty) {
+      if (incoming && !sameContent) {
+        setHasPendingUpdate(true);
+      }
+      return;
+    }
+
+    if (!incoming) return;
+
+    if (state.followingLatest) {
+      if (!sameContent) {
+        const hadActive = Boolean(state.active && !state.active.isWelcome);
+        const idChanged = incoming.id !== state.active?.id;
+        applyPayload(payload, idChanged || !state.userTransformed);
+        setHasPendingUpdate(false);
+        if (hadActive && !incoming.isWelcome) {
+          showToast(`Updated: ${incoming.title}`, 2000);
+        }
+      }
+    } else {
+      // User is inspecting an older diagram from History
+      if (incoming.id === state.active?.id && !sameContent) {
+        applyPayload(payload, !state.userTransformed);
+      }
+      if (payload.latestId && payload.latestId !== state.active?.id) {
+        setHasPendingUpdate(true);
+      }
+    }
+  } catch (err) {
+    if (manual) {
+      console.error("[agy-pele] Manual refresh failed:", err);
+      showToast("Refresh failed");
+    }
+  } finally {
+    state.syncInFlight = false;
+    if (manual) {
+      btnRefresh.disabled = false;
+      btnRefresh.classList.remove("spinning");
+    }
+  }
+}
+
+function startLiveSync(): void {
+  if (liveSyncTimer !== null) window.clearInterval(liveSyncTimer);
+  liveSyncTimer = window.setInterval(() => {
+    void syncWithServer({ manual: false });
+  }, LIVE_SYNC_INTERVAL_MS);
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      void syncWithServer({ manual: false });
+    }
+  });
+  window.addEventListener("focus", () => {
+    void syncWithServer({ manual: false });
+  });
+
+  // Fallback initial sync if host opened the pane without pushing ontoolresult
+  window.setTimeout(() => {
+    if (!state.active && !state.toolInputPending) {
+      void syncWithServer({ manual: false });
+    }
+  }, 450);
+}
+
 // Register MCP App handlers BEFORE app.connect()
 app.onhostcontextchanged = (ctx) => {
   applyHostContext(ctx);
 };
 
 app.ontoolinput = (params) => {
+  state.toolInputPending = true;
+  state.followingLatest = true;
+  setHasPendingUpdate(false);
   const args = params.arguments as { mermaid?: string; title?: string; preset?: Preset } | undefined;
   if (args?.title) {
     titleEl.textContent = args.title;
@@ -594,15 +849,18 @@ app.ontoolinput = (params) => {
 };
 
 app.ontoolresult = (result) => {
+  state.toolInputPending = false;
   if (result.isError) {
     const text = result.content?.find((c) => c.type === "text")?.text || "Render error";
     showBanner(text, true);
     return;
   }
+  state.followingLatest = true;
   applyPayload(result.structuredContent as ToolPayload | undefined, true);
 };
 
 app.ontoolcancelled = () => {
+  state.toolInputPending = false;
   showBanner(null);
 };
 
@@ -618,13 +876,20 @@ presetSelect.addEventListener("change", () => {
   }
 });
 
+btnRefresh.addEventListener("click", () => void syncWithServer({ manual: true }));
 btnEditor.addEventListener("click", () => setEditorOpen(!state.editorOpen));
 btnCloseEditor.addEventListener("click", () => setEditorOpen(false));
-btnHistory.addEventListener("click", () => setHistoryOpen(!state.historyOpen));
+btnHistory.addEventListener("click", () => {
+  const nextOpen = !state.historyOpen;
+  setHistoryOpen(nextOpen);
+  if (nextOpen) {
+    void syncWithServer({ manual: false });
+  }
+});
 btnCloseHistory.addEventListener("click", () => setHistoryOpen(false));
 btnCopy.addEventListener("click", () => void copyMermaid());
-btnSvg.addEventListener("click", () => exportSvg());
-btnPng.addEventListener("click", () => exportPng());
+btnSvg.addEventListener("click", () => void exportSvg());
+btnPng.addEventListener("click", () => void exportPng());
 btnSave.addEventListener("click", () => void persistActive(false));
 titleEl.addEventListener("click", () => {
   setEditorOpen(true);
@@ -751,6 +1016,7 @@ async function boot(): Promise<void> {
     await app.connect();
     state.connected = true;
     applyHostContext(app.getHostContext());
+    startLiveSync();
   } catch {
     // Standalone browser preview fallback (no MCP host iframe)
     state.connected = false;
