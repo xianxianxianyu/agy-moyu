@@ -19,8 +19,8 @@ import re
 import sys
 import unicodedata
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import research  # noqa: E402  (shares URL identity and date normalization with the retrieval CLI)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ops"))
+import _core as core  # noqa: E402  (shares URL identity and date normalization with ops/*.py)
 
 SOURCES, EVIDENCE, BRIEF, OUTLINE, DRAFT, REPORT = "sources.jsonl", "evidence.jsonl", "brief.md", "outline.md", "draft.md", "report.md"
 KINDS = ("paper", "repo", "web", "docs", "post", "data", "other")
@@ -54,7 +54,7 @@ BRIEF_TEMPLATE = """# {topic}
 - Tier: {tier}
 - Scope: problem or task / technical object / hard constraints (environment, date window, license, language, scale) / exclusions
 - Budget: searches ≤ {searches}, reads ≤ {reads}
-- Started: {started} (this run's counts and estimated spend: `research.py ledger --since {started}`)
+- Started: {started} (this run's counts and estimated spend: `ops/doctor.py ledger --since {started}`)
 
 ## Questions the report must answer
 <!-- One line each, "- Q1: …". Write them before searching; add a Q when reading shows a question the user needs answered. -->
@@ -169,13 +169,13 @@ def cmd_init(a):
     for f in (SOURCES, EVIDENCE):
         open(os.path.join(path, f), "a").close()
     return {"dir": path, "tier": a.tier, "budget": {"searches": searches, "reads": reads}, "started": started,
-            "spend": f"research.py ledger --since {started}"}
+            "spend": f"ops/doctor.py ledger --since {started}"}
 
 
 def source_key(url: str) -> str:
     if not re.match(r"https?://", url):
         raise Fail(f"--url must be an http(s) URL: {url}", hint="use the canonical page: arXiv abs URL, repo URL, DOI URL")
-    return research.url_id(url)
+    return core.url_id(url)
 
 
 def default_family(key: str) -> str:
@@ -206,9 +206,9 @@ def add_sources(run: str, records: list, by: str | None = None) -> list:
             raw = rec.get("raw")
             if raw and not os.path.isabs(raw):   # relative: inside the run directory if it is there, else from cwd
                 raw = os.path.join(run, raw) if os.path.exists(os.path.join(run, raw)) else os.path.abspath(raw)
-            row = research.prune({
+            row = core.prune({
                 "id": f"S{len(rows) + len(new) + 1}", "key": key, "url": url, "title": title, "kind": kind,
-                "date": research.day(rec.get("date")), "family": rec.get("family") or default_family(key),
+                "date": core.day(rec.get("date")), "family": rec.get("family") or default_family(key),
                 "raw": os.path.relpath(raw, run) if raw else None, "by": rec.get("by") or by, "added": now()})
             new.append(row)
             by_key[key] = row
@@ -243,7 +243,7 @@ def add_evidence(run: str, records: list, by: str | None) -> list:
             stance = rec.get("stance") or "supports"
             if stance not in STANCES:
                 raise Fail(f"stance must be one of {', '.join(STANCES)}")
-            row = research.prune({
+            row = core.prune({
                 "id": f"E{count + len(new) + 1}", "source": src, "quote": quote, "locator": locator,
                 "claim": rec.get("claim"), "conditions": rec.get("conditions"), "question": rec.get("question"),
                 "stance": stance, "by": rec.get("by") or by, "added": now()})
@@ -673,7 +673,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--kind", choices=KINDS, default="web")
     s.add_argument("--date", help="first publication (arXiv v1) or first release, YYYY-MM-DD or YYYY; omit when unknown")
     s.add_argument("--family", help="independence group: sources of one project or one author count once")
-    s.add_argument("--raw", help="saved full text of the source (a research.py --save file); stored relative to the run directory")
+    s.add_argument("--raw", help="saved full text of the source (an ops/*.py --save file); stored relative to the run directory")
     s.add_argument("--by", help="worker name, when several agents share the run")
     s.add_argument("--from", dest="from_file", metavar="FILE", help="JSON Lines of {url,title,kind,date,family,raw}")
 

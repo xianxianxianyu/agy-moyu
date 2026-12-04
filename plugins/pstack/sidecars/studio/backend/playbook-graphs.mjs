@@ -558,7 +558,7 @@ export const PLAYBOOK_GRAPHS = {
   'quick-research': {
     topologyLabel: '两轮极简流水线 · 并行速搜 + 一手核实 → 对比表交付',
     rows: [
-      [{ id: 'search', type: 'step', label: '1. 并行调用 Parallel + Exa 摸底', sub: '复用 research.py（开源选型顺手并 repos / hn）', mounts: ['research.py'] }],
+      [{ id: 'search', type: 'step', label: '1. 前置检查 + 分簇并行摸底', sub: '核查 scientific-literature，并行 ops/web.py (Parallel/Exa) + ops/eng.py', mounts: ['ops/web.py', 'ops/eng.py'] }],
       [{ id: 'verify', type: 'step', label: '2. Top 3–5 候选一手核实', sub: '并行 repo 查真实活跃度/README 或 fetch 实测原文', mounts: ['prove-it-works'] }],
       [{ id: 'synthesize', type: 'step', label: '3. 汇总对比表、避坑点与推荐', sub: '直接聊天输出优劣表格与选型结论，不污染工作区', mounts: ['/unslop'] }],
       [{ id: 'escalate', type: 'decision', label: '4. 是否存在高风险分歧或需论文级溯源？' }],

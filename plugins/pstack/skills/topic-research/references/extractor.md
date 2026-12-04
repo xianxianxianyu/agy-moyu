@@ -12,8 +12,10 @@ Inputs:
   <LIST OF URLS / ARXIV IDS / REPOS / RAW JSON PATHS>
 
 Tools:
-- Retrieval CLI (only if target is not yet saved in raw/): `python3 "<SKILL_DIR>/scripts/research.py"`
-  - Always pass `--save <DIR>/raw/<file>.json` (and `--brief` for search calls).
+- Operator CLIs (only if target is not yet saved in raw/):
+  - Web pages: `python3 "<SKILL_DIR>/scripts/ops/web.py" fetch <url> --objective "<focus>" --save <DIR>/raw/<file>.json`
+  - GitHub repos: `python3 "<SKILL_DIR>/scripts/ops/eng.py" repo OWNER/NAME --save <DIR>/raw/<file>.json`
+  - arXiv PDFs (page-cited): `python3 "<SKILL_DIR>/scripts/ops/alphaxiv.py" pdf <arxiv_id> "<q1>" ... --save <DIR>/raw/<file>.json`
 - Evidence CLI: `python3 "<SKILL_DIR>/scripts/report.py"`
 
 Hard rules (single-document fidelity):

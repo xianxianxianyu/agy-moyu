@@ -39,7 +39,7 @@ Gate: confirmed date inside the window **and** novelty shown in the primary sour
 |---|---:|---|
 | Usable artifact | 0–35 | Code, weights, or package exists and matches the work. Empty repo, "coming soon", or README only = 0. A tagged release with examples scores higher. |
 | Deployability stated | 0–25 | License, dependencies, install and config, hardware/memory/quantization, data needs; checked against the user's environment. A GPU-cluster method is not "deployable on a VPS". |
-| Usage evidence | 0–25 | Independent downstream code that really calls it (`research.py usage`), or a checkable production write-up (scale, latency, cost). Stars and downloads give at most 5 of these points. |
+| Usage evidence | 0–25 | Independent downstream code that really calls it (`ops/eng.py usage`), or a checkable production write-up (scale, latency, cost). Stars and downloads give at most 5 of these points. |
 | Maintenance and reproducibility | 0–15 | Recent meaningful release, issue responses, pinned versions, runnable instructions, tests or eval scripts. |
 
 Gate: (a real implementation **and** checkable deployment instructions) **or** independent production evidence. If you did not run it, write "code and docs available, not run". Closed-source work with verifiable production use can pass.
@@ -76,7 +76,7 @@ These void the claim instead of costing points: a retraction, code that does not
 | Trap | Instead |
 |---|---|
 | Listicles, aggregators, vendor comparison pages | Follow through to the original paper, repo, or benchmark. |
-| omp `web_search` snippets (cut at 240 chars) | Use `research.py web` excerpts or `fetch` the page. |
+| omp `web_search` snippets (cut at 240 chars) | Use `ops/web.py search` excerpts or `ops/web.py fetch` the page. |
 | Open LLM Leaderboard (retired 2025-03-13) | Use the task's official leaderboard, Artificial Analysis, or the paper's table. |
 | paperswithcode.com links | The rebuilt site is paperswithcode.co. Verify every number against the original. |
 | Arena scores for objective tasks | Arena is human preference; use it only as a supplement. |

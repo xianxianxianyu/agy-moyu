@@ -76,6 +76,18 @@ function main() {
     }
   }
 
+  // Advisory prerequisite check: official scientific-literature plugin for pstack research playbooks
+  const sciLitManifest = path.join(pluginsDir, 'scientific-literature', 'plugin.json');
+  if (existsSync(sciLitManifest)) {
+    console.log(`  [OK]   scientific-literature (official prereq) — academic search cluster ready`);
+  } else {
+    console.log(
+      `  [WARN] scientific-literature (official prereq for pstack research) not installed.\n` +
+        `         CLI: agy plugin install scientific-literature@antigravity-plugins-official\n` +
+        `         App: Customizations -> Marketplace -> Scientific Literature`
+    );
+  }
+
   if (failures > 0) {
     console.error(`[agy-moyu doctor] Structural check failed with ${failures} error(s).`);
     process.exit(1);

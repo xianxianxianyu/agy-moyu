@@ -88,25 +88,26 @@ DEFAULT_VIEWS = [
         "id": "mechanism",
         "name": "前沿机制与核心路线",
         "angle": (
-            "三阶锚定主流路线：① 定向搜近 18–24 个月综述/分类学论文（survey/taxonomy/systematic review）定骨架；"
-            "② 若高质量综述 < 2 篇，回退 OpenAlex 带时间窗高引论文（--sort citations --after，优先近期引速 citations_this_year 并滤除仅顺带提及的老论文）与官方技术报告；"
-            "③ 必补 1 次近 6 个月前沿检索（alphaxiv/hf --sort date）对冲滞后。综述仅作寻路地图，线索须指向一手原论文。"
+            "三阶锚定主流路线：① 经学术搜索簇（scientific-literature: literature-search-arxiv / literature-search-openalex / 学科对应 pubmed·biorxiv·europepmc）"
+            "定向搜近 18–24 个月综述/分类学论文（survey/taxonomy/systematic review）定骨架；"
+            "② 若高质量综述 < 2 篇，回退 OpenAlex 带时间窗高引论文与官方技术报告（ops/web.py search --provider exa --category paper）；"
+            "③ 必补 1 次近 6 个月前沿检索（ops/alphaxiv.py search --sort date 或 ops/alphaxiv.py hf）对冲滞后。综述仅作寻路地图，线索须指向一手原论文。"
         ),
-        "channels": "papers (survey -> openalex citations -> alphaxiv/hf recent), web (--provider exa --category paper / parallel 官方技术报告)",
+        "channels": "academic cluster (scientific-literature: arxiv/openalex/pubmed/biorxiv/europepmc), ops/alphaxiv.py (search/hf), ops/web.py (--provider exa --category paper / parallel)",
         "seed_queries": [],
     },
     {
         "id": "engineering",
         "name": "工程实现与基准成本",
         "angle": "聚焦开源代码库、系统架构、可部署约束、延迟/成本与真实评测基准。",
-        "channels": "repos, web (--provider exa --category github / parallel 工程博客与基准页), papers",
+        "channels": "ops/eng.py (repos), ops/web.py (--provider exa --category github / parallel 工程博客与基准页), academic cluster",
         "seed_queries": [],
     },
     {
         "id": "counter",
         "name": "反证、失效边界与争议",
         "angle": "聚焦负面复现、已知失效模式、从业者批判、过时结论与竞争替代路线。",
-        "channels": "hn, web (批判与复盘), papers (消融与局限)",
+        "channels": "ops/eng.py (hn), ops/web.py (批判与复盘), academic cluster (消融与局限)",
         "seed_queries": [],
     },
 ]
@@ -211,9 +212,22 @@ _default_skill = (
     else os.path.expanduser("~/.gemini/config/skills/topic-research")
 )
 skill_dir = os.path.abspath(os.path.expanduser(args.get("skill_dir") or _default_skill))
-research_script = os.path.join(skill_dir, "scripts", "research.py")
+ops_dir = os.path.join(skill_dir, "scripts", "ops")
+web_op = os.path.join(ops_dir, "web.py")
+eng_op = os.path.join(ops_dir, "eng.py")
+ax_op = os.path.join(ops_dir, "alphaxiv.py")
 report_script = os.path.join(skill_dir, "scripts", "report.py")
 outline_spec_path = os.path.join(skill_dir, "references", "outline-spec.md")
+providers_doc_path = os.path.join(skill_dir, "references", "providers-and-keys.md")
+
+OPERATOR_BLOCK = (
+    f"- Academic Search Cluster (`scientific-literature` plugin skills): "
+    f"`literature-search-openalex`, `literature-search-arxiv` (+ `pubmed-database`, `literature-search-biorxiv`, `literature-search-europepmc` for biomedical topics)\n"
+    f"- Professional Web Cluster: `python3 \"{web_op}\" search|fetch`\n"
+    f"- Engineering & Community Operator: `python3 \"{eng_op}\" repos|repo|usage|hn`\n"
+    f"- AI Preprint & Page-Cited PDF Operator: `python3 \"{ax_op}\" search|pdf|hf|hf-paper`\n"
+    f"- Cluster routing reference: `{providers_doc_path}`"
+)
 
 brief_text = _read_text(brief_path)
 tier = (args.get("tier") or _detect_tier(brief_text)).lower()
@@ -276,7 +290,7 @@ Rules:
    - `"anchored"`: the request targets a SPECIFIC named algorithm, paper, optimization variant, or tightly scoped technical lineage where generic keyword search risks homonym drift (e.g., "a subspace optimization variant of RL quantization algorithm X"). Supply 1-2 `anchor_queries` to verify the exact object & predecessor first.
    - `"landscape"`: the request is a broad domain survey, architecture landscape, or multi-route selection study with no single narrow anchor object.
 2. Produce exactly {view_count} orthogonal perspectives so parallel explorers do NOT converge on the same search trajectory:
-   - Lens 1 (`mechanism`): Core mechanisms & taxonomy — MUST use a 3-step ladder: targeted survey/taxonomy search first -> if <2 strong surveys, fall back to time-windowed high-citation papers (`--source openalex --sort citations --after`) & flagship tech reports -> plus 1 recent-6-month recency check (`--source alphaxiv --sort date`).
+   - Lens 1 (`mechanism`): Core mechanisms & taxonomy — MUST use a 3-step ladder: targeted survey/taxonomy search via the Academic Search Cluster (`scientific-literature`: `literature-search-arxiv` / `literature-search-openalex`, plus `pubmed-database`/`biorxiv`/`europepmc` when biomedical) -> if <2 strong surveys, fall back to time-windowed high-citation OpenAlex papers & flagship tech reports (`ops/web.py search --provider exa --category paper`) -> plus 1 recent-6-month recency check (`ops/alphaxiv.py search --sort date` or `ops/alphaxiv.py hf`).
    - Lens 2 (`engineering`): Engineering implementation, code, benchmarks, deployment constraints & cost.
    - Lens 3 (`counter`, deep tier): Counter-evidence, failure modes, negative reproductions & competing paradigms.
    - For `quick` tier, keep 2 crisp orthogonal lenses (keeping the survey-first ladder in lens 1).
@@ -331,14 +345,14 @@ Before parallel explorers fan out, verify the EXACT target object, its domain co
 
 ## Inputs & Paths
 - Brief: `{brief_path}`
-- Retrieval CLI: `python3 "{research_script}"`
-- Save searches/reads to `{raw_dir}/explore-anchor-<n>.json` (`--brief` for searches)
+{OPERATOR_BLOCK}
+- Save operator searches/reads to `{raw_dir}/explore-anchor-<n>.json` (`--brief` for searches)
 - Write a concise Markdown anchor card to: `{anchor_path}`
 - Suggested anchor queries:
 {aq_lines}
 
 ## Budget & Rules
-1. Run at most **2** targeted searches (`papers`/`web`/`repos`) and at most **2** quick primary reads (`pdf` abstract/intro pages, `fetch`, or `repo` README) of the target work and/or its direct predecessor.
+1. Run at most **2** targeted searches (Academic Search Cluster / `ops/web.py search` / `ops/eng.py repos`) and at most **2** quick primary reads (`ops/alphaxiv.py pdf` abstract/intro pages, `ops/web.py fetch`, or `ops/eng.py repo` README) of the target work and/or its direct predecessor.
 2. In `{anchor_path}`, write 4 short sections:
    - `## 目标对象与精确术语` (canonical names, aliases, primary URL)
    - `## 所属问题域与硬约束` (exact domain/context from brief.md)
@@ -379,9 +393,9 @@ async def explore_one(view: dict) -> dict:
     )
     mech_ladder = (
         "\n## Survey-First Taxonomy Ladder (for this perspective)\n"
-        "- Step A (Map): Search recent surveys/taxonomies first (`papers \"<topic> survey, <topic> taxonomy, systematic review\" --source all --after <window>`).\n"
-        "- Step B (Consensus fallback): If `< 2` high-quality surveys exist, run `--source openalex --sort citations --after <window>` (prioritize `citations_this_year`; drop off-topic mega-cited classics that only mention the keyword in passing) plus flagship tech reports.\n"
-        "- Step C (Anti-lag patch): Always run 1 recency search (`--source alphaxiv --sort date --after <last 6 months>` or `--source hf`) to capture post-survey paradigms.\n"
+        "- Step A (Map): Search recent surveys/taxonomies first via the Academic Search Cluster (`scientific-literature` skills: `literature-search-arxiv` / `literature-search-openalex`, plus `pubmed-database` / `literature-search-biorxiv` / `literature-search-europepmc` for biomedical topics).\n"
+        "- Step B (Consensus fallback): If `< 2` high-quality surveys exist, filter time-windowed high-citation papers in `literature-search-openalex` (prioritize recent citation velocity; drop off-topic mega-cited classics) plus flagship tech reports via `ops/web.py search --provider exa --category paper`.\n"
+        "- Step C (Anti-lag patch): Always run 1 recency search (`ops/alphaxiv.py search --sort date --after <last 6 months>` or `ops/alphaxiv.py hf`) to capture post-survey paradigms.\n"
         "- Map != Evidence: Use surveys strictly to anchor taxonomy and census entities; put **primary paper / official tech-report URLs** in `来源线索 / Source Leads` so Diamond 2 reads originals rather than second-hand survey summaries.\n"
         if is_mech
         else ""
@@ -407,12 +421,12 @@ Do NOT assume any other explorer will cover your gaps — build a complete candi
 ## Inputs & Paths
 - Brief: `{brief_path}` (read it first)
 - Outline contract: `{outline_spec_path}` (follow the exact 4-block Markdown contract)
-- Retrieval CLI: `python3 "{research_script}"`
-- Save every search JSON to `{raw_dir}/explore-{vid}-<n>.json` with `--brief` (never dump raw JSON into context)
+{OPERATOR_BLOCK}
+- Save every search JSON to `{raw_dir}/explore-{vid}-<n>.json` (use `--save ... --brief` on `ops/*.py`; redirect `scientific-literature` CLI outputs to files and slim with `jq`)
 - Write your candidate blueprint Markdown to: `{out_file}`
 
 ## Light Exploration Budget & Rules
-1. Run **2–4** complementary searches via `research.py` (`web`, `papers`, `repos`, `hn` matching your channels). For paper-heavy or GitHub/docs-heavy `web` queries, route at least 1 call via `--provider exa --category paper` or `--provider exa --category github` (using Exa's free monthly index alongside default Parallel). Optional: at most **2** quick `pdf`/`fetch`/`repo` inspections if needed to confirm flagship entities or lineage.
+1. Run **2–4** complementary searches across the search clusters matching your channels (Academic Cluster `scientific-literature` + `ops/alphaxiv.py`, Professional Web Cluster `ops/web.py search`, Engineering Cluster `ops/eng.py repos|hn`). For paper-heavy or GitHub/docs-heavy web queries, route at least 1 call via `ops/web.py search --provider exa --category paper` or `--provider exa --category github`. Optional: at most **2** quick `ops/alphaxiv.py pdf` / `ops/web.py fetch` / `ops/eng.py repo` inspections if needed to confirm flagship entities or lineage.
 2. Perform an **entity / method / project census** for your angle so Diamond 2 deep retrieval does not miss central works.
 3. **Do NOT register `sources.jsonl` or `evidence.jsonl` yet**, and **NEVER place `[E#]` citations** in your outline. Diamond 1 URLs under `来源线索 / Source Leads` are fetch targets, not verified evidence.
 4. Your Markdown at `{out_file}` MUST:
@@ -468,7 +482,7 @@ Core rules:
    - **Vertical/Horizontal comparison bucket**: verified predecessors/evolution (vertical) and same-constraint alternative routes (horizontal) -> bounded contrast subsections without crowding out the core question.
    - **Homonym / out-of-scope noise bucket**: unrelated domains sharing keywords -> DROP from subsections AND explicitly list them under `## 全局研究边界` exclusions so Diamond 2 deep retrieval does not step into the same trap.
 2. **Verify lineage by reading originals (anti-hallucination)**:
-   - You have `python3 "{research_script}"` available (budget: up to **3** verification searches + **2** targeted primary reads via `pdf` abstract/intro/related-work pages, `fetch`, or `repo`, saved to `{raw_dir}/explore-judge-<n>.json`).
+   - You have the cluster operators available (budget: up to **3** verification searches + **2** targeted primary reads via `python3 "{ax_op}" pdf`, `python3 "{web_op}" fetch`, or `python3 "{eng_op}" repo`, saved to `{raw_dir}/explore-judge-<n>.json`).
    - Whenever candidates disagree OR a claimed vertical lineage ("A is the pre-optimization version of B") or domain boundary is ambiguous, READ the primary abstract/intro/README to verify. NEVER guess lineage from titles, 300-char snippets, or model memory.
    - Any plausible but unverified link MUST be explicitly labeled `待验证假设` rather than stated as established fact.
 3. **Markdown-first contract**:
@@ -495,7 +509,7 @@ try:
 {candidate_lines}
 
 Task:
-1. Perform 3-bucket triage (core main-line / vertical-horizontal comparison / homonym exclusions) and verify any ambiguous lineage or disagreement with targeted `research.py` searches/reads (`pdf`/`fetch`/`repo`, saved to `{raw_dir}/explore-judge-<n>.json`).
+1. Perform 3-bucket triage (core main-line / vertical-horizontal comparison / homonym exclusions) and verify any ambiguous lineage or disagreement with targeted operator searches/reads (`ops/alphaxiv.py pdf`, `ops/web.py fetch`, `ops/eng.py repo`, saved to `{raw_dir}/explore-judge-<n>.json`).
 2. Write the unified dynamic blueprint to `{outline_path}`:
    - Include `## 全局研究边界` explicitly recording time window, hard constraints, **excluded homonyms/out-of-scope domains**, and any unverified `待验证假设`.
    - Map every `Q1..Qn` from `brief.md` to at least one subsection's `研究问题` block.
@@ -561,7 +575,7 @@ Make **minimal, targeted edits** to `{outline_path}` to fix ONLY these errors.
 
 Task:
 1. Read `{brief_path}` and `{outline_path}` carefully (respecting all exclusions under `## 全局研究边界` — do NOT re-introduce excluded homonyms!).
-2. Run **1–3** targeted adversarial searches with `python3 "{research_script}"` (`--save {raw_dir}/explore-critic-<n>.json --brief`) to check if the outline missed any mainstream flagship method/system/benchmark, critical failure mode, or counter-evidence angle.
+2. Run **1–3** targeted adversarial searches across clusters (`python3 "{web_op}" search`, `python3 "{eng_op}" repos|hn`, `python3 "{ax_op}" search|hf`, or `scientific-literature` skills; save to `{raw_dir}/explore-critic-<n>.json` with `--brief`) to check if the outline missed any mainstream flagship method/system/benchmark, critical failure mode, or counter-evidence angle.
 3. Write a concise Markdown critique to `{critic_path}`.
    - Tag ONLY genuine high-priority gaps as `HP1`, `HP2`, ... (at most 5 `HP#` items).
    - For each `HP#`, state: target subsection (`S<k>.<m>`), missing entity/question, and concrete source URL or query evidence.

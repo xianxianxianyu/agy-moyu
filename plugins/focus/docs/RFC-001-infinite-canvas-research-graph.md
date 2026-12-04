@@ -128,7 +128,7 @@ export interface CanvasLayoutState {
 3. **Manual refinement**: Hovering a worktree row reveals tiny inline `#tag` chips and a `+ tag` trigger so the user can add precise search anchors (for example, `#tla-plus`, `#sqlite-wal`, `#mcp-apps`) or mute noisy auto-tags.
 
 ### Step 2: External Collection (Reusing `pstack` Research Tooling)
-Reuse the search backends already proven in `pstack`'s Quick research / Topic research workflow (`skills/topic-research/scripts/research.py` or direct provider adapters):
+Reuse the search backends already proven in `pstack`'s Quick research / Topic research workflow (`skills/topic-research/scripts/ops/*.py` + `scientific-literature` academic cluster):
 
 - **Blogs & engineering posts**: Query via `parallel` / `exa` filtered by recency and technical depth, plus `hn` signal when community discussion adds counter-evidence.
 - **Academic papers**: Query `arxiv` / `exa` for recent papers and surveys matching the tag set.

@@ -32,7 +32,8 @@
         "branch": "main"
       },
       "tests": [
-        "plugins/pstack/sidecars/studio/test/studio.test.mjs"
+        "plugins/pstack/sidecars/studio/test/studio.test.mjs",
+        "plugins/pstack/skills/topic-research/test/ops.test.mjs"
       ]
     },
     {

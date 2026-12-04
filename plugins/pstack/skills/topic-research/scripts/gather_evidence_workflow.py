@@ -171,7 +171,10 @@ _default_skill = (
     else os.path.expanduser("~/.gemini/config/skills/topic-research")
 )
 skill_dir = os.path.abspath(os.path.expanduser(args.get("skill_dir") or _default_skill))
-research_script = os.path.join(skill_dir, "scripts", "research.py")
+ops_dir = os.path.join(skill_dir, "scripts", "ops")
+web_op = os.path.join(ops_dir, "web.py")
+eng_op = os.path.join(ops_dir, "eng.py")
+ax_op = os.path.join(ops_dir, "alphaxiv.py")
 report_script = os.path.join(skill_dir, "scripts", "report.py")
 extractor_brief_path = os.path.join(skill_dir, "references", "extractor.md")
 rubric_path = os.path.join(skill_dir, "references", "rubric.md")
@@ -235,7 +238,10 @@ Follow `{extractor_brief_path}` strictly.
 - Brief: `{brief_path}`
 - Acceptance rubric: `{rubric_path}`
 - Extractor protocol: `{extractor_brief_path}`
-- Retrieval CLI: `python3 "{research_script}"` (24h local cache is active on `fetch`/`pdf`; always pass `--save {run_dir}/raw/read-{bid}-<n>.json`)
+- Operator CLIs (24h local cache is active on `fetch`/`pdf`; always pass `--save {run_dir}/raw/read-{bid}-<n>.json`):
+  - arXiv/alphaXiv PDF: `python3 "{ax_op}" pdf`
+  - GitHub repo: `python3 "{eng_op}" repo`
+  - Web/blog/docs/PDF page: `python3 "{web_op}" fetch`
 - Evidence CLI: `python3 "{report_script}"`
 
 ## Target Documents (process strictly ONE document at a time)
@@ -243,9 +249,9 @@ Follow `{extractor_brief_path}` strictly.
 
 ## Hard Rules
 1. Choose the right full-text reader per document:
-   - arXiv/alphaXiv paper URL -> `research.py pdf <arxiv_id> "<q1>" "<q2>" ... --save ...` (batch all questions about ONE paper in one call; falls back to `fetch` on arXiv HTML if needed).
-   - GitHub repo URL -> `research.py repo OWNER/NAME --save ...`
-   - Web/blog/docs/PDF URL -> `research.py fetch <url> --objective "<target focus>" --save ...`
+   - arXiv/alphaXiv paper URL -> `python3 "{ax_op}" pdf <arxiv_id> "<q1>" "<q2>" ... --save ...` (batch all questions about ONE paper in one call; falls back to `python3 "{web_op}" fetch` on arXiv HTML if needed).
+   - GitHub repo URL -> `python3 "{eng_op}" repo OWNER/NAME --save ...`
+   - Web/blog/docs/PDF URL -> `python3 "{web_op}" fetch <url> --objective "<target focus>" --save ...`
    - If a page returns mostly navigation / JS-blocked empty text, record its URL in `js_blocked_urls` instead of guessing its content.
 2. **Usefulness gate first**: drop off-topic, marketing-only, or `R <= 1` sources (list them in `dropped`).
 3. **ONE document at a time — NEVER merge or summarize across multiple documents.** Register each qualifying source via `report.py source "{run_dir}" ... --by "extract-{bid}"` (shared `--family` for multi-page works), then log verbatim quotes via `report.py evidence "{run_dir}" --source S# --quote ... --locator ... --claim ... --conditions ... --question Q# --stance supports|contradicts|context --by "extract-{bid}"`.
@@ -308,7 +314,12 @@ Your job is to close remaining evidence gaps, test `待验证假设` in `{outlin
 - JS-blocked URLs noticed during D1–D2: {js_blocked[:8]}
 
 ## Tools & Rules
-- Retrieval CLI: `python3 "{research_script}"` (use `--provider parallel --mode advanced`, `--provider exa --category paper|github`, `papers`, `hn`, and full-text `pdf`/`fetch`/`repo`; save outputs to `{run_dir}/raw/gap-<n>.json`).
+- Operator CLIs & Academic Cluster:
+  - Professional Web: `python3 "{web_op}" search --provider parallel --mode advanced` / `--provider exa --category paper|github` and `fetch`
+  - Engineering & HN: `python3 "{eng_op}" repos|repo|usage|hn`
+  - AI Papers & PDF: `python3 "{ax_op}" search|pdf|hf`
+  - Academic Search Cluster (`scientific-literature` skills): `literature-search-openalex`, `literature-search-arxiv`, `pubmed-database`, `literature-search-biorxiv`, `literature-search-europepmc`
+  - Save outputs to `{run_dir}/raw/gap-<n>.json`.
 - Evidence CLI: `python3 "{report_script}"` (append single-document verbatim quotes via `source` and `evidence --by gap-hunter`; mark counter-evidence with `--stance contradicts`).
 - Budget: keep this round targeted (at most 6 searches and 6 full reads). Respect ALL exclusions in `## 全局研究边界`.
 - **Single-document red line**: NEVER merge quotes across multiple documents.

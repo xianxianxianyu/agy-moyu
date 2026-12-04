@@ -821,7 +821,7 @@ export const PLAYBOOK_META = {
     vsHint: { text: '若需论文精读、多源冲突核证或落盘带引用报告：', targetType: 'playbook', targetId: 'topic-research', targetLabel: '升级为 深度主题调研 (Topic Research)' },
     deliverable: '带原链接的横向对比表、2–3 条避坑/权衡点与明确推荐方案',
     stepsZh: [
-      { title: '并行多引擎摸底检索', detail: '同回合并行调用 research.py 的 Parallel 与 Exa（开源选型顺手补 GitHub Repos / HN）', mounts: ['research.py'] },
+      { title: '前置检查与分簇并行检索', detail: '先核查 scientific-literature 学术簇，再并行调用 ops/web.py (Parallel/Exa) 与 ops/eng.py (GitHub/HN)', mounts: ['ops/web.py', 'ops/eng.py'] },
       { title: 'Top 候选轻量一手核实', detail: '对前 3–5 个候选并行核查 repo 活跃度/README 或抓取 1–2 篇实测对比原文防幻觉', mounts: ['prove-it-works'] },
       { title: '汇总对比表与优劣建议', detail: '直接聊天输出结构化对比表、避坑点与落地建议；遇复杂冲突再建议升级双钻深挖', mounts: ['/unslop'] },
     ],

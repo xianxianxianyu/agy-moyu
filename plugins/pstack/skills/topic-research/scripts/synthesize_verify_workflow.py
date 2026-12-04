@@ -157,7 +157,7 @@ _default_skill = (
     else os.path.expanduser("~/.gemini/config/skills/topic-research")
 )
 skill_dir = os.path.abspath(os.path.expanduser(args.get("skill_dir") or _default_skill))
-research_script = os.path.join(skill_dir, "scripts", "research.py")
+doctor_op = os.path.join(skill_dir, "scripts", "ops", "doctor.py")
 report_script = os.path.join(skill_dir, "scripts", "report.py")
 writer_brief_path = os.path.join(skill_dir, "references", "writer.md")
 reviewer_brief_path = os.path.join(skill_dir, "references", "reviewer.md")
@@ -227,7 +227,7 @@ if tier == "quick" or len(sections) <= 1:
     quick_prompt = f"""Write the complete `quick`-tier report draft to `{draft_path}`.
 Read `{brief_path}`, `{analysis_path}`, `{outline_path}`, `{sources_path}`, `{evidence_path}`, `{template_path}`, and `{writer_brief_path}`.
 Follow ALL accuracy, citation (`[E#]`), readability (conclusion-first, <=250-char paragraphs, <=90-char table cells, `<details>` for dense tables, section ownership), and no-references-list rules.
-Include real ledger counts (`python3 "{research_script}" ledger --since "{started}"`) in `## Method and cost` / `## 方法与花费`.
+Include real ledger counts (`python3 "{doctor_op}" ledger --since "{started}"`) in `## Method and cost` / `## 方法与花费`.
 Return summary via `finish`.
 """
     await agent(quick_prompt, schema=DRAFT_SCHEMA, role="Quick Report Writer", type_name="self", model=model)
@@ -280,7 +280,7 @@ Follow `{writer_brief_path}` strictly.
 - `{brief_path}`, `{analysis_path}`, `{outline_path}`, `{template_path}`, `{writer_brief_path}`
 - Finished section files (join in exact outline order, preserving their `[E#]` citations intact):
 {sec_list_str}
-- Run `python3 "{research_script}" ledger --since "{started}"` to get exact call counts & estimated spend for the Method section.
+- Run `python3 "{doctor_op}" ledger --since "{started}"` to get exact call counts & estimated spend for the Method section.
 
 ## Tasks
 1. Write `{draft_path}` following `{template_path}`:

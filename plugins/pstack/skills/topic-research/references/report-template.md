@@ -46,7 +46,7 @@ limits and failure modes · relation to the other routes. Cite each claim. Prose
 - Rejected but notable: <work and the reason: off-topic, marketing-only benchmark, empty repo, duplicate of #3>
 
 ## Method and cost
-<Questions from brief.md, sources searched (providers), counts and spend from `research.py ledger`, what was read in full vs from excerpts,
+<Questions from brief.md, sources searched (academic cluster + web/engineering operators), counts and spend from `ops/doctor.py ledger`, what was read in full vs from excerpts,
 the review done (how many claims checked, how many sampled, outcomes from audit.md), and anything not run. The run directory path.>
 ```
 
@@ -58,5 +58,5 @@ Rules:
 - Every work has a date, and the text says whether it is first release or last update; "date unknown" when it is.
 - High readability without losing information entropy: conclusion first per section, short paragraphs (≤ 250 Chinese chars / ~3–4 lines), compact table cells (≤ 90 chars), Mermaid diagrams for complex architectures/flows, and `<details>` collapsible blocks for dense ablation or raw parameter breakdowns (with all `[E#]` citations intact).
 - Section ownership: explain each flagship method/system once in its primary section; cross-reference elsewhere instead of repeating.
-- Counts and spend come from `research.py ledger --since <started>` (the time in brief.md); call the spend estimated (list prices).
+- Counts and spend come from `ops/doctor.py ledger --since <started>` (the time in brief.md); call the spend estimated (list prices).
 - The run's own counts may appear only in the title block (the scope line) and in sections headed Method, Cost, or Appendix (方法 / 花费 / 附录); those are exempt from the uncited-number check.
