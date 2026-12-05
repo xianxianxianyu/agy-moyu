@@ -38,7 +38,7 @@ AGY_MOYU_DIR=/data/Project/agy-moyu curl -fsSL https://raw.githubusercontent.com
 | Plugin | Install Dir | Kind | API Key Needed? | What It Does |
 | :--- | :--- | :--- | :--- | :--- |
 | **Focus Canvas** (`plugins/focus`) | `focus` | Sidecar UI + Hooks + Skill | **None (0 key)** | Multi-project git worktree canvas, `/project-manager` CRUD & routing, lock-free red-dot notifications |
-| **pstack** (`plugins/pstack`) | `pstack` | Sidecar Studio + 59 Skills + Agents | **Core: None** (`topic-research` optional) | Playbooks, engineering principles, arenas, adversarial reviews, Studio panel & double-diamond deep research |
+| **pstack** (`plugins/pstack`) | `pstack` | Sidecar Studio + 60 Skills + Agents | **Core: None** (`topic-research` optional) | Playbooks, engineering principles, arenas, adversarial reviews, Studio panel & double-diamond deep research |
 | **Pele Diagrams** (`plugins/pele`) | `agy-pele` | MCP App + Skill + Rule | **None (0 key)** | Millisecond `obsidianmd/pele` Mermaid architecture & pipeline viewer in Antigravity's side pane (`aux_pane` + `global`) |
 
 ---

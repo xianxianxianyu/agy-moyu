@@ -6,7 +6,7 @@
  *   and dignified software-engineering Chinese — zero colloquial slang and
  *   zero marketing buzzwords.
  * - Preserves canonical English titles (`titleEn`) and slash/slug identifiers
- *   across all 22 Playbooks, 33 Skills, 24 Principles, and 12 Presets.
+ *   across all 24 Playbooks, 36 Skills, 24 Principles, and 12 Presets.
  */
 
 export const SCENARIOS = [

@@ -1961,7 +1961,7 @@ function renderSettingsSkillsTab() {
     <div class="settings-header">
       <div>
         <h1 class="settings-title">技能管理（Skills）</h1>
-        <p class="settings-desc">内置 ${cat.counts.builtinSkills ?? 33} 个技能保持只读以持续接收上游更新。插件会自动发现全局与当前工作区默认加载的技能，也支持按路径挂载外部目录；有 <code>author</code> 的按作者分组，未署名的自动归入 <code>Other</code>。</p>
+        <p class="settings-desc">内置 ${cat.counts.builtinSkills ?? 36} 个技能保持只读以持续接收上游更新。插件会自动发现全局与当前工作区默认加载的技能，也支持按路径挂载外部目录；有 <code>author</code> 的按作者分组，未署名的自动归入 <code>Other</code>。</p>
       </div>
       <button type="button" class="btn btn-secondary" data-action="refresh-catalog">刷新扫描</button>
     </div>
@@ -2084,7 +2084,7 @@ function renderSettingsSkillsTab() {
     <section class="settings-card">
       <div class="settings-card-head">
         <h2 class="settings-card-title">已扩展的技能（${customSkills.length}）</h2>
-        <span class="settings-card-sub">内置只读：${cat.counts.builtinSkills ?? 33} 个</span>
+        <span class="settings-card-sub">内置只读：${cat.counts.builtinSkills ?? 36} 个</span>
       </div>
       ${
         customSkills.length === 0
