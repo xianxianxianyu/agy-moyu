@@ -93,7 +93,7 @@ New here? Open **`pstack Studio`** in the Auxiliary Side Pane (`sidecars/studio/
 
 </details>
 
-### 33 Workflow Skills + 24 Principle Skills
+### 34 Workflow Skills + 24 Principle Skills
 
 <details>
 <summary>All workflow skills</summary>
@@ -126,13 +126,14 @@ New here? Open **`pstack Studio`** in the Auxiliary Side Pane (`sidecars/studio/
 | [`/maintain-verification-skill`](./skills/maintain-verification-skill/SKILL.md) | Keep a project's verification skill and feature map synced via parallel source reads + live pass. |
 | [`/create-formal-verification-skill`](./skills/create-formal-verification-skill/SKILL.md) | Formally verify a race, retry, state machine, or parser invariant (TLA+, model checking, etc.). |
 | [`/maintain-formal-verification-skill`](./skills/maintain-formal-verification-skill/SKILL.md) | Re-sync a formal verification skill after code changes. |
-| [`/statechart`](./skills/statechart/SKILL.md) | Check a TLA+ model and draw a Mermaid statechart with shortest paths to invariant violations. |
+| [`/statechart`](./skills/statechart/SKILL.md) | Check a TLA+ model with TLC or a Lean 4 proof and draw it as Mermaid (bug paths for TLA+; lemma graphs, proof trees, gaps, and axioms for Lean 4). |
 | [`/unslop`](./skills/unslop/SKILL.md) | Strip AI writing tells from prose. |
 | [`/bro`](./skills/bro/SKILL.md) | Restate the last message in plain human language. |
 | [`/technical-writing`](./skills/technical-writing/SKILL.md) | Layered doc standard (Diátaxis + Google developer style + STE + Global English). |
 | [`/automate-me`](./skills/automate-me/SKILL.md) | Mine your Antigravity transcripts to draft a personal `<name>-mode` skill. |
 | [`/reflect`](./skills/reflect/SKILL.md) | Mine the current conversation for durable skill edits (pairs with native `/learn`). |
 | [`/correct`](./skills/correct/SKILL.md) | Eliminate recurring agent mistake classes via architecture, types, lints, and tests. |
+| [`/no-prose`](./skills/no-prose/SKILL.md) | Audit agent-facing markdown bloat, encode enforceable rules in code/types/lints/tests, and prune surviving prose by blinded ablation. |
 
 </details>
 

@@ -23,7 +23,7 @@ import {
 } from '../shared/markdown-wysiwyg.mjs';
 import { createStandaloneStudioServer } from '../standalone.mjs';
 
-test('buildCatalog discovers all 24 playbooks, 35 workflow skills, 24 principles, and 2 agents with 100% metadata alignment', () => {
+test('buildCatalog discovers all 24 playbooks, 36 workflow skills, 24 principles, and 2 agents with 100% metadata alignment', () => {
   const emptyUserDir = mkdtempSync(join(tmpdir(), 'pstack-studio-clean-'));
   const emptyGeminiDir = join(emptyUserDir, 'gemini-cfg');
   let catalog;
@@ -37,8 +37,8 @@ test('buildCatalog discovers all 24 playbooks, 35 workflow skills, 24 principles
   }
 
   assert.equal(catalog.counts.playbooks, 24);
-  assert.equal(catalog.counts.skills, 35);
-  assert.equal(catalog.skills.filter((s) => !s.inAnyPlaybook).length, 21);
+  assert.equal(catalog.counts.skills, 36);
+  assert.equal(catalog.skills.filter((s) => !s.inAnyPlaybook).length, 22);
   assert.equal(catalog.skills.filter((s) => s.inAnyPlaybook).length, 14);
   assert.equal(catalog.skillLines.length, 4);
   const validLineIds = new Set(catalog.skillLines.map((l) => l.id));
@@ -52,7 +52,7 @@ test('buildCatalog discovers all 24 playbooks, 35 workflow skills, 24 principles
   assert.deepEqual(standaloneLineCounts, {
     verify: 6,
     understand: 6,
-    retro: 5,
+    retro: 6,
     engineering: 4,
   });
   assert.equal(catalog.counts.principles, 24);
@@ -591,7 +591,7 @@ test('user-space settings, external skill folder mounting, custom playbook/princ
     const catRes = await fetch(`${info.url}/api/catalog`);
     const cat = await catRes.json();
     assert.equal(cat.counts.playbooks, 25);
-    assert.equal(cat.counts.skills, 39);
+    assert.equal(cat.counts.skills, 40);
     assert.equal(cat.counts.principles, 25);
 
     const builtinSk = cat.skills.find((s) => s.id === 'interrogate');

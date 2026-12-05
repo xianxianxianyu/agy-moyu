@@ -1254,6 +1254,7 @@ function renderCustomizeShelfHtml() {
     'reframe',
     'reflect',
     'correct',
+    'no-prose',
     'statechart',
     'typescript-best-practices',
   ];

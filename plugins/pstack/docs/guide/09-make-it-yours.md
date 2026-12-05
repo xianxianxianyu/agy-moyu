@@ -1,6 +1,6 @@
 # Make it yours
 
-`poteto-mode` is one person's style. The playbooks, routing, and role configs underneath it work just as well with yours. This page covers generating a personal mode, capturing lessons from a session, fixing the repo so agents stop repeating mistakes, authoring a focused skill, and testing a skill change before you trust it.
+`poteto-mode` is one person's style. The playbooks, routing, and role configs underneath it work just as well with yours. This page covers generating a personal mode, capturing lessons from a session, fixing the repo so agents stop repeating mistakes, pruning agent-facing prose, authoring a focused skill, and testing a skill change before you trust it.
 
 Start smaller than you think. You don't need many skills on day one, or even this whole plugin. Prompt plainly, watch where agents fail, and add a skill or a check when the same failure shows up twice.
 
@@ -50,6 +50,16 @@ Human review isn't on the list. A reviewer who must catch the same mistake on ev
 It reads recent commits, reverts, review comments, and comments that explain workarounds, then groups the mistakes into classes. A class counts once it has happened twice. It fixes the most frequent classes one commit each, at the highest level that works, and proves each new check fails on a real past mistake.
 
 Run it with no argument and it finds the classes from history on its own. `/reflect` improves skills from one session; `/correct` changes the repo so a mistake class can't come back.
+
+## Prune agent-facing prose with `/no-prose`
+
+```text
+/no-prose
+```
+
+[`/no-prose`](../../skills/no-prose/SKILL.md) audits unstructured agent-facing markdown in scope (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `.agents/rules/**`, `.agents/skills/**`, `.cursor/rules/**`, `.cursor/skills/**`, and architecture docs), encodes mechanically enforceable claims as code, types, lints, or tests, and deletes claims that code or existing checks already enforce. If prose survives, it runs a 3-arm blinded ablation following the [Eval playbook](../../skills/poteto-mode/playbooks/eval.md) and deletes any text that misses the pre-registered prune bar.
+
+`/correct` and `/no-prose` split the work. `/correct` starts from recurring agent mistakes and encodes fixes. `/no-prose` audits existing docs, rules, and skills top-down and deletes prose that fails blinded ablation.
 
 ## Author a focused skill
 

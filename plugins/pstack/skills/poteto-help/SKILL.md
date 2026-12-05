@@ -78,7 +78,7 @@ The default answer is `/poteto-mode`, which runs most of the others when its ste
 | Audit and update a project verification skill and feature map | [`/maintain-verification-skill`](../maintain-verification-skill/SKILL.md) |
 | Formally verify a race, invariant, or property tests rarely reach | [`/create-formal-verification-skill`](../create-formal-verification-skill/SKILL.md) |
 | Re-sync a formal verification after code changes | [`/maintain-formal-verification-skill`](../maintain-formal-verification-skill/SKILL.md) |
-| Check a TLA+ model and draw a Mermaid statechart with bug paths | [`/statechart`](../statechart/SKILL.md) |
+| Check a TLA+ model or a Lean 4 proof and draw it as Mermaid | [`/statechart`](../statechart/SKILL.md) |
 | Vet a performance number before reporting or acting on it | [`/benchmark-checklist`](../benchmark-checklist/SKILL.md) |
 | Design a custom auditable playbook for a large/cross-cutting task | [`/figure-it-out`](../figure-it-out/SKILL.md) |
 | Keep and audit a TSV decision trail for long/unattended work | [`/show-me-your-work`](../show-me-your-work/SKILL.md) |
@@ -86,6 +86,7 @@ The default answer is `/poteto-mode`, which runs most of the others when its ste
 | Turn working habits from transcripts into a personal `-mode` skill | [`/automate-me`](../automate-me/SKILL.md) |
 | Turn what a finished task taught into skill edits | [`/reflect`](../reflect/SKILL.md) (pairs with native **`/learn`**) |
 | Stop agents from repeating the same mistakes in this repo | [`/correct`](../correct/SKILL.md) |
+| Audit agent-facing markdown, encode enforceable rules in code/lints, and prune the rest by blinded ablation | [`/no-prose`](../no-prose/SKILL.md) |
 | Run an autonomous long-running task until a predicate holds | Antigravity native **`/goal`** + `/poteto-mode` |
 | Schedule a recurring background cron job or timer | Antigravity native **`/automation`** or **`/schedule`** |
 | Plan upfront or interview through design tradeoffs | Antigravity native **`/plan`** or **`/grill-me`** |
@@ -100,6 +101,7 @@ Close calls:
 - `/interrogate` adversarially reviews a diff. `/blast-radius` checks breakage outside the diff and proves the one fact that makes it safe.
 - `/recall` rebuilds context across recent conversations. `/ketchup` covers only this chat since the user's last message. Resuming one specific conversation or branch is the Session pickup playbook.
 - `/figure-it-out` designs one rigorous run. The Autonomous run playbook (paired with `/goal`) drives a task to a checkable finish condition.
+- `/correct` starts from recurring agent mistakes and encodes fixes. `/no-prose` audits existing docs, rules, and skills top-down and deletes prose that fails blinded ablation.
 
 ## Playbooks and principles
 

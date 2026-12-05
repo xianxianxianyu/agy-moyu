@@ -508,21 +508,21 @@ export const PLAYBOOK_GRAPHS = {
   },
 
   'eval': {
-    topologyLabel: '双盲隔离扇出 · 盲评与轨迹审计',
+    topologyLabel: '预注册对照消融 · 双向盲评与防污染审计',
     rows: [
-      [{ id: 'frame', type: 'step', label: '1. 编写仅裁判可见的评分量表与自然提示词', sub: '严格防泄密：隔离目录禁止出现 eval/judge 等暗示词' }],
+      [{ id: 'frame', type: 'step', label: '1. 预注册对照/负对照、消融臂与判定阈值', sub: '确定性检查优先，剔除暗示词并先做基线 pilot' }],
       [
-        { id: 'c1', type: 'step', label: '盲测候选 1 (独立分支)', mounts: ['/swarm'] },
-        { id: 'cn', type: 'step', label: '盲测候选 N (独立分支)', mounts: ['run_workflow'] },
+        { id: 'c1', type: 'step', label: '对照/变体臂 1 (k≥2 独立分支)', mounts: ['/swarm'] },
+        { id: 'cn', type: 'step', label: '对照/变体臂 N (k≥2 独立分支)', mounts: ['run_workflow'] },
       ],
       [
-        { id: 'judge', type: 'step', label: '3A. 匿名标签交叉盲评', mounts: ['/arena'] },
-        { id: 'audit', type: 'step', label: '3B. 核查 transcript 真实读取链', sub: '拒绝候选自报，按真实打开的文件评分' },
+        { id: 'judge', type: 'step', label: '3A. 确定性校验 + 跨厂商双向换序盲评', mounts: ['/arena'], sub: '检查位置偏置与冗长偏置' },
+        { id: 'audit', type: 'step', label: '3B. 核查 transcript 依从性与零污染', sub: '验证真实读取链并按 intention-to-treat 汇总' },
       ],
-      [{ id: 'synth', type: 'step', label: '4. 人工通读全部产物并综合裁决晋级与否' }],
+      [{ id: 'synth', type: 'step', label: '4. 人工通读 + 盲评配对，裁决晋级/裁剪/驳回' }],
     ],
     subgraphs: [
-      { id: 'sg_eval', label: '双盲并行扇出 · 候选互不知情', fromRow: 1, toRow: 1 },
+      { id: 'sg_eval', label: '双盲隔离并行扇出 · 候选互不知情', fromRow: 1, toRow: 1 },
     ],
     edges: [
       { from: 'frame', to: 'c1' },
