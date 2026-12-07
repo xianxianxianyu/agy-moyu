@@ -23,7 +23,7 @@ Rather than wrapping Cursor instructions in a compatibility shim, every workflow
 | Conversation history, recall & eval verification | Native transcripts (`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`) & `conversation://` links |
 | Capturing learnings & managing context | `/reflect` + `/correct` paired with native **`/learn`** and **`/compact`** |
 | Model & tier configuration | `/setup-pstack` → `~/.gemini/config/rules/pstack-models.md` (`inherit` / `pro` / `flash` / `flash_lite` + live `swarm{action:"models"}`) |
-| Visual Playbook & Skill Composer UI | **`pstack Studio`** Aux Pane sidecar (`sidecars/studio/`): interactive clickable Mermaid flowcharts for all 22 playbooks, WYSIWYG Markdown composer, usage-frequency ranking, and a zero-conflict Settings center (`~/.gemini/config/pstack-studio/`) for custom playbooks, external skill folders, and principles |
+| Visual Playbook & Skill Composer UI | **`pstack Studio`** Aux Pane sidecar (`sidecars/studio/`): interactive clickable Mermaid flowcharts for all 25 playbooks, WYSIWYG Markdown composer, usage-frequency ranking, and a zero-conflict Settings center (`~/.gemini/config/pstack-studio/`) for custom playbooks, external skill folders, and principles |
 | Scripts & PR watcher | **Bun**-native (`watch-pr`, `statechart`, `worktree-audit.sh`) |
 
 ## Install
@@ -61,14 +61,17 @@ New here? Open **`pstack Studio`** in the Auxiliary Side Pane (`sidecars/studio/
 
 ## What's inside
 
-### 22 Playbooks (routed automatically by `/poteto-mode`)
+### 25 Playbooks (routed automatically by `/poteto-mode`)
 
 <details>
-<summary>All 22 playbooks</summary>
+<summary>All 25 playbooks</summary>
 
 | Playbook | Purpose |
 |---|---|
 | [investigation](./skills/poteto-mode/playbooks/investigation.md) | Read-only subsystem or root-cause questions. |
+| [quick research](./skills/poteto-mode/playbooks/quick-research.md) | Fast parallel web/repo lookup with one-hop primary checks and an in-chat comparison table. |
+| [topic research](./skills/poteto-mode/playbooks/topic-research.md) | Double-diamond deep research with single-document evidence extraction and dual-track audit (`report.md`). |
+| [html brief](./skills/poteto-mode/playbooks/html-brief.md) | Turn heavy PRDs, feasibility reports, deep research, or option comparisons into a plain-language, zero-dependency interactive HTML decision brief. |
 | [bug fix](./skills/poteto-mode/playbooks/bug-fix.md) | Reproduce a defect on the real surface, binary-search root cause, fix with runtime evidence. |
 | [perf issue](./skills/poteto-mode/playbooks/perf-issue.md) | Measure a baseline trace, vet with `/benchmark-checklist`, optimize against real numbers. |
 | [hillclimb](./skills/poteto-mode/playbooks/hillclimb.md) | Sustained scientific loop improving one metric against a target with a frozen harness and one commit per win. |

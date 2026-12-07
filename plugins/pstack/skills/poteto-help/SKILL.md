@@ -113,6 +113,7 @@ Playbooks are step lists inside `/poteto-mode`, not standalone slash commands. I
 - "pause safely" → **Pause safely**.
 - "full autopilot on this queue" → **Autopilot-full**. "autopilot, don't merge" → **Autopilot-stack**.
 - "run the eval playbook" → **Eval**.
+- "turn this PRD / feasibility report / deep research into a readable HTML brief" → **HTML brief**.
 
 For upfront planning, Antigravity's native **`/plan`** and **`/grill-me`** work alongside pstack. For phased or stacked PRs, asking `/poteto-mode` for a plan runs the [Multi-phase plan playbook](../poteto-mode/playbooks/multi-phase-plan.md).
 

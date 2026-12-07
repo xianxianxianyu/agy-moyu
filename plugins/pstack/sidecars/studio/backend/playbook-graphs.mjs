@@ -1,5 +1,5 @@
 /**
- * @fileoverview Source-faithful control-flow graphs for all 22 pstack Playbooks.
+ * @fileoverview Source-faithful control-flow graphs for all 25 pstack Playbooks.
  *
  * Every branch, decision diamond, feedback loop, parallel Swarm subgraph,
  * mounted skill/principle/subagent, and cross-Playbook handoff maps 1:1 to
@@ -608,6 +608,34 @@ export const PLAYBOOK_GRAPHS = {
       { from: 'audit', to: 'audit_gate' },
       { from: 'audit_gate', to: 'synthesize', label: '否 · 防回归局部补丁', style: 'loop' },
       { from: 'audit_gate', to: 'render', label: '是 · 渲染交付' },
+    ],
+  },
+
+  'html-brief': {
+    topologyLabel: '零温差解压 · 正交裁决 · 人话门禁闭环',
+    rows: [
+      [{ id: 'intake', type: 'step', label: '1. 盘点源材料与拍板问题', sub: '明确受众与核心冲突；缺证据先补调研或 /grill-me', mounts: ['/grill-me'] }],
+      [{ id: 'ramp', type: 'step', label: '2. 编写「零温差」首屏导读', sub: '30 秒讲清：卡在哪 / 为何两难 / 建议选谁及最硬理由', mounts: ['minimize-reader-load', 'experience-first'] }],
+      [{ id: 'matrix', type: 'step', label: '3. 构建人话正交裁决矩阵', sub: '同维度写清具体后果，禁空洞形容词，标推荐与劝退红线' }],
+      [{ id: 'story', type: 'step', label: '4. 模块拆解与因果故事线解压', sub: '干嘛的+亮点+短板；如果X就会Y因果句；原位 details 挂依据' }],
+      [{ id: 'build', type: 'step', label: '5. 装配单文件零依赖交互 HTML', sub: '内联 CSS/JS/SVG · 深浅色自适应 · 仅 data-* 藏关联键' }],
+      [{ id: 'audit', type: 'step', label: '6. 人话门禁与实机渲染验收', sub: '查零机器符号/谓词/空洞格，验证脚本与实机交互', mounts: ['/unslop', '/bro', '/browser', 'prove-it-works'] }],
+      [{ id: 'gate', type: 'decision', label: '人话门禁与交互实测 0 违规？' }],
+      [{ id: 'deliver', type: 'step', label: '交付 .html 路径与 3 句人话结论', sub: '需版本对比或续读时与 .md 双产物并存' }],
+    ],
+    subgraphs: [
+      { id: 'sg_depack', label: 'CoT 温差解压与结构化表达', fromRow: 1, toRow: 3 },
+      { id: 'sg_gate', label: '单文件装配与人话门禁返修环', fromRow: 4, toRow: 6 },
+    ],
+    edges: [
+      { from: 'intake', to: 'ramp' },
+      { from: 'ramp', to: 'matrix' },
+      { from: 'matrix', to: 'story' },
+      { from: 'story', to: 'build' },
+      { from: 'build', to: 'audit' },
+      { from: 'audit', to: 'gate' },
+      { from: 'gate', to: 'build', label: '否 · 清符号/补因果/修交互', style: 'loop' },
+      { from: 'gate', to: 'deliver', label: '是 · 0 违规放行' },
     ],
   },
 };

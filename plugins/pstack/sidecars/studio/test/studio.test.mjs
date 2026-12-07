@@ -23,7 +23,7 @@ import {
 } from '../shared/markdown-wysiwyg.mjs';
 import { createStandaloneStudioServer } from '../standalone.mjs';
 
-test('buildCatalog discovers all 24 playbooks, 36 workflow skills, 24 principles, and 2 agents with 100% metadata alignment', () => {
+test('buildCatalog discovers all 25 playbooks, 36 workflow skills, 24 principles, and 2 agents with 100% metadata alignment', () => {
   const emptyUserDir = mkdtempSync(join(tmpdir(), 'pstack-studio-clean-'));
   const emptyGeminiDir = join(emptyUserDir, 'gemini-cfg');
   let catalog;
@@ -36,10 +36,10 @@ test('buildCatalog discovers all 24 playbooks, 36 workflow skills, 24 principles
     rmSync(emptyUserDir, { recursive: true, force: true });
   }
 
-  assert.equal(catalog.counts.playbooks, 24);
+  assert.equal(catalog.counts.playbooks, 25);
   assert.equal(catalog.counts.skills, 36);
-  assert.equal(catalog.skills.filter((s) => !s.inAnyPlaybook).length, 22);
-  assert.equal(catalog.skills.filter((s) => s.inAnyPlaybook).length, 14);
+  assert.equal(catalog.skills.filter((s) => !s.inAnyPlaybook).length, 21);
+  assert.equal(catalog.skills.filter((s) => s.inAnyPlaybook).length, 15);
   assert.equal(catalog.skillLines.length, 4);
   const validLineIds = new Set(catalog.skillLines.map((l) => l.id));
   const standaloneLineCounts = {};
@@ -51,7 +51,7 @@ test('buildCatalog discovers all 24 playbooks, 36 workflow skills, 24 principles
   }
   assert.deepEqual(standaloneLineCounts, {
     verify: 6,
-    understand: 6,
+    understand: 5,
     retro: 6,
     engineering: 4,
   });
@@ -95,8 +95,8 @@ test('buildCatalog discovers all 24 playbooks, 36 workflow skills, 24 principles
     }
   }
 
-  // Verify built-in research playbooks & dual skills credit @xianxianxianyu rather than @poteto
-  for (const pbId of ['quick-research', 'topic-research']) {
+  // Verify built-in research & HTML brief playbooks + dual skills credit @xianxianxianyu rather than @poteto
+  for (const pbId of ['quick-research', 'topic-research', 'html-brief']) {
     const pb = catalog.playbooks.find((p) => p.id === pbId);
     assert.ok(pb, `Missing playbook ${pbId}`);
     assert.equal(pb.author, 'xianxianxianyu');
@@ -108,6 +108,15 @@ test('buildCatalog discovers all 24 playbooks, 36 workflow skills, 24 principles
     assert.equal(pb.attribution.quote, undefined);
     assert.equal(pb.attribution.repoUrl, 'https://github.com/xianxianxianyu/agy-moyu');
   }
+  const htmlBriefPb = catalog.playbooks.find((p) => p.id === 'html-brief');
+  assert.equal(htmlBriefPb.titleZh, 'HTML 决策简报');
+  assert.equal(htmlBriefPb.rawStepCount, 6);
+  assert.equal(htmlBriefPb.steps.length, 6);
+  assert.ok(htmlBriefPb.builtinSkills.includes('unslop'));
+  assert.ok(htmlBriefPb.builtinSkills.includes('bro'));
+  assert.ok(htmlBriefPb.builtinPrinciples.includes('principle-minimize-reader-load'));
+  assert.ok(htmlBriefPb.builtinPrinciples.includes('principle-experience-first'));
+  assert.ok(htmlBriefPb.builtinPrinciples.includes('principle-prove-it-works'));
   for (const skId of ['topic-research-plan', 'topic-research']) {
     const sk = catalog.skills.find((s) => s.id === skId);
     assert.ok(sk, `Missing skill ${skId}`);
@@ -254,7 +263,7 @@ test('standalone server serves catalog, health, source, and dispatch preview end
     const catRes = await fetch(`${info.url}/api/catalog`);
     assert.equal(catRes.status, 200);
     const catJson = await catRes.json();
-    assert.equal(catJson.counts.playbooks, 24);
+    assert.equal(catJson.counts.playbooks, 25);
 
     for (const assetPath of ['/', '/styles.css', '/app.js', '/avatars/poteto.svg', '/avatars/xianxianxianyu.svg', '/shared/prompt-composer.mjs', '/shared/flowchart-svg.mjs', '/shared/markdown-wysiwyg.mjs', '/preload.js']) {
       const assetRes = await fetch(`${info.url}${assetPath}`);
@@ -329,7 +338,7 @@ test('anti-slop structural gate: zero decorative emojis, concise shortDesc, vali
   assert.equal(emojiRegex.test(metaSource), false, 'metadata-zh.mjs must not contain decorative emojis');
 });
 
-test('all 24 playbooks have valid source-faithful control-flow graphs, SVG rendering, and Mermaid export', () => {
+test('all 25 playbooks have valid source-faithful control-flow graphs, SVG rendering, and Mermaid export', () => {
   const catalog = buildCatalog(DEFAULT_PLUGIN_ROOT);
   const pbIds = new Set(catalog.playbooks.map((p) => p.id));
 
@@ -590,7 +599,7 @@ test('user-space settings, external skill folder mounting, custom playbook/princ
     // 4. Verify merged catalog includes custom playbook, external skills, auto-discovered default skills, and author tags
     const catRes = await fetch(`${info.url}/api/catalog`);
     const cat = await catRes.json();
-    assert.equal(cat.counts.playbooks, 25);
+    assert.equal(cat.counts.playbooks, 26);
     assert.equal(cat.counts.skills, 40);
     assert.equal(cat.counts.principles, 25);
 

@@ -6,7 +6,7 @@
  *   and dignified software-engineering Chinese — zero colloquial slang and
  *   zero marketing buzzwords.
  * - Preserves canonical English titles (`titleEn`) and slash/slug identifiers
- *   across all 24 Playbooks, 36 Skills, 24 Principles, and 12 Presets.
+ *   across all 25 Playbooks, 36 Skills, 24 Principles, and 12 Presets.
  */
 
 export const SCENARIOS = [
@@ -364,6 +364,16 @@ export const CLOSE_CALLS = [
     items: [
       { ref: '/correct', diff: '从高频重复失误出发，优先用架构、类型、Lint 或测试从结构上拦截。' },
       { ref: '/no-prose', diff: '自上而下审计现有 Agent 文档与技能，将可检查规则编码化并盲测消融删冗。' },
+    ],
+  },
+  {
+    id: 'research-brief-trio',
+    title: 'quick-research · topic-research · html-brief',
+    scenario: 'understand',
+    items: [
+      { ref: 'quick-research', diff: '1 分钟并行速查，直接在聊天内给出带链接的对比表与选型建议。' },
+      { ref: 'topic-research', diff: '双钻深度调研，单文档原文取证与独立审校后落盘 report.md。' },
+      { ref: 'html-brief', diff: '将长 PRD、可行性或深度调研转化为零温差、人话正交裁决的单文件交互 HTML 简报。' },
     ],
   },
 ];
@@ -859,6 +869,30 @@ export const PLAYBOOK_META = {
     builtinPrinciples: ['principle-prove-it-works', 'principle-guard-the-context-window', 'principle-build-the-lever'],
     subagents: ['self'],
     nativeTools: ['/run-workflow', '/grill-me', '/browser', '/compact', '/goal'],
+  },
+  'html-brief': {
+    titleZh: 'HTML 决策简报',
+    titleEn: 'HTML Brief',
+    author: 'xianxianxianyu',
+    scenario: 'understand',
+    intensity: 'standard',
+    intensityLabel: '交互简报',
+    shortDesc: '长文档转零温差、人话正交裁决的交互式 HTML 简报',
+    whenToUse: '将 PRD、技术可行性报告、深度调研或复杂多方案架构对比转化为面向人类拍板的单文件交互 HTML：首屏 30 秒补齐上下文，用具体后果正交裁决，严禁内部机器符号与 AI 腔，原位折叠证据与反转前提。',
+    vsHint: { text: '若一手证据尚未收集或仍需多源论文级深挖：', targetType: 'playbook', targetId: 'topic-research', targetLabel: '先运行 深度主题调研 (Topic Research)' },
+    deliverable: '单文件零依赖交互 .html 决策简报（按需与 .md 双产物并存）、3 句大白话结论与人话门禁核验结果',
+    stepsZh: [
+      { title: '盘点源材料与拍板问题', detail: '明确读者角色、要拍的板与备选方案；缺证据先补调研，问题模糊先 /grill-me 对齐冲突', mounts: ['/grill-me'] },
+      { title: '编写「零温差」首屏导读', detail: '30 秒大白话讲清三件事：现在卡在哪、为何没法既要又要、最终建议选谁及最硬的一个理由', mounts: ['minimize-reader-load', 'experience-first'] },
+      { title: '构建人话正交裁决矩阵', detail: '统一 4–5 个人话评估维度，逐格写清具体后果，禁用高/中/低空洞格，标出推荐与劝退红线', mounts: [] },
+      { title: '模块拆解与因果故事线解压', detail: '模块卡只留干嘛的+亮点+短板；跨模块耦合写成“如果选了X就会迫使Y做Z”因果句，原位 details 挂证据与反转前提', mounts: [] },
+      { title: '装配单文件零依赖交互 HTML', detail: '内联 CSS/JS/SVG、深浅色自适应；关联键仅藏在 data-* 属性，自然母语提示联动高亮，按需保留 .md 双产物', mounts: [] },
+      { title: '人话门禁与实机渲染验收', detail: '按 /unslop 与 /bro 清洗 AI 腔，逐项排查零机器符号/英文谓词/空洞格，脚本验真并按需用 /browser 实机核验', mounts: ['/unslop', '/bro', '/browser', 'prove-it-works'] },
+    ],
+    builtinSkills: ['unslop', 'bro', 'topic-research'],
+    builtinPrinciples: ['principle-minimize-reader-load', 'principle-experience-first', 'principle-prove-it-works'],
+    subagents: [],
+    nativeTools: ['/browser'],
   },
 };
 

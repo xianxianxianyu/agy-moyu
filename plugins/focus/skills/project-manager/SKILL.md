@@ -57,6 +57,7 @@ After ensuring the target Project / Worktree is ready (or if the request is pure
 | Understand repo / "how does X work" / "where should this live" | `how` (`skills/how/SKILL.md`) or `why` (`skills/why/SKILL.md`) | Codebase walkthrough, onboarding, or design rationale. |
 | Quick codebase/web exploration or feasibility check | `poteto-mode` -> `playbooks/quick-research.md` | Explicitly researching options, APIs, or quick unknowns. |
 | Deep multi-source survey / literature & repo review | `topic-research-plan` -> `topic-research` | Explicit 调研 / 综述 / benchmark survey requests. |
+| Turn long PRD, feasibility report, deep research, or option comparison into an interactive HTML decision brief ("HTML 报告 / 可视化决策简报 / 方案对比简报") | `poteto-mode` -> `playbooks/html-brief.md` | High-reading-burden documents or multi-option tradeoffs meant for human sign-off. |
 | Bug fix / crash / error / regression | `poteto-mode` -> `playbooks/bug-fix.md` (+ `tdd` when a cheap local test exists) | Fixing broken behavior or tracing root causes. |
 | New feature / UI or API enhancement | `poteto-mode` -> `playbooks/feature.md` | Scoped implementation inside an existing or newly created worktree. |
 | Refactoring / code cleanup / simplification | `poteto-mode` -> `playbooks/refactoring.md` (or `no-comments`) | Restructuring without changing external behavior. |
