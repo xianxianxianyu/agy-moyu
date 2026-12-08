@@ -35,6 +35,15 @@ Readability & ownership rules:
     `<details><summary>...</summary>...</details>` blocks without dropping any [E#] citations or conditions.
 11. Section ownership (anti-duplication): explain each system, paper, or mechanism in full ONLY in its designated owner section
     per outline.md; other sections cite it in one short cross-reference phrase rather than re-explaining it.
+12. Implicit WWHR prose flow (no explicit 4-bullet labels): when explaining a flagship route, core mechanism, or key paper in depth,
+    use `What (object & scope) -> Why (motivation & trade-off) -> How (core mechanism) -> Result (measured effect, gain & cost)`
+    only as an implicit mental flow to keep the narrative complete. NEVER emit explicit `- **What**: / - **Why**: / - **How**: / - **Result**:`
+    (or `是什么 / 为什么 / 怎么做 / 结果`) labelled bullets, and never force all four beats onto minor items; put words where real
+    information gain lives.
+13. Dynamic comparison tables (no fixed WWHR columns): NEVER lock comparison table headers to `What | Why | How | Result` (or generic
+    boilerplate columns). Design columns dynamically for this topic to highlight (a) high-differentiation features where candidates
+    diverge sharply (problem premise, core mechanism split, engineering/compute cost, boundary conditions, deal-breakers) and
+    (b) standout strengths or breakthroughs that define each candidate's edge. Cut any column where rows read nearly the same.
 
 Reply with the output path and one line per gap or problem you hit; nothing else.
 ```

@@ -170,6 +170,110 @@ test('report.py works end-to-end with ops/_core.py (init -> source -> evidence)'
   }
 });
 
+test('report.py check flags rigid What/Why/How/Result tables and explicit bullet templates without false positives', () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'tr-report-wwhr-'));
+  try {
+    const initRes = runPy(path.join(scriptsDir, 'report.py'), [
+      'init',
+      'WWHR Anti-Template Gate',
+      '--base',
+      tmp,
+      '--tier',
+      'quick',
+    ]);
+    assert.equal(initRes.status, 0, initRes.stderr);
+    const runDir = JSON.parse(initRes.stdout).dir;
+
+    writeFileSync(
+      path.join(runDir, 'brief.md'),
+      '# WWHR Anti-Template Gate\n\n- Tier: quick\n\n## Questions the report must answer\n- Q1: Which cache policy wins under 128K context?\n'
+    );
+    const srcRes = runPy(path.join(scriptsDir, 'report.py'), [
+      'source',
+      runDir,
+      '--url',
+      'https://arxiv.org/abs/2501.00001',
+      '--title',
+      'Cache Study',
+      '--kind',
+      'paper',
+      '--date',
+      '2025-01-10',
+    ]);
+    assert.equal(srcRes.status, 0, srcRes.stderr);
+    const evRes = runPy(path.join(scriptsDir, 'report.py'), [
+      'evidence',
+      runDir,
+      '--source',
+      'S1',
+      '--quote',
+      'Method A cuts KV memory by 48% at 128K context on Llama-3-8B.',
+      '--locator',
+      'Table 2, p.6',
+      '--question',
+      'Q1',
+    ]);
+    assert.equal(evRes.status, 0, evRes.stderr);
+
+    // 1. Rigid WWHR table header + explicit EN & ZH WWHR bullet checklists trigger warnings
+    const rigidDraft = [
+      '# WWHR Anti-Template Gate',
+      '',
+      '## Route A',
+      '- **What**: KV eviction method [E1]',
+      '- **Why**: HBM bandwidth saturates at 128K [E1]',
+      '- **How**: Drops low-attention heads dynamically [E1]',
+      '- **Result**: Cuts KV memory by 48% [E1]',
+      '',
+      '## 路线 B',
+      '- **是什么**：稀疏注意缓存 [E1]',
+      '- **为什么**：降低显存占用 [E1]',
+      '- **怎么做**：按块淘汰冷 token [E1]',
+      '- **结果**：显存下降 48% [E1]',
+      '',
+      '## Comparison',
+      '| Route | What | Why | How | Result |',
+      '|---|---|---|---|---|',
+      '| A | Eviction [E1] | HBM [E1] | Score drop [E1] | -48% KV [E1] |',
+      '',
+      '| 方案 | 是什么 | 为什么 | 怎么做 | 效果 |',
+      '|---|---|---|---|---|',
+      '| B | 稀疏缓存 [E1] | 显存瓶颈 [E1] | 块淘汰 [E1] | -48% [E1] |',
+      '',
+    ].join('\n');
+    writeFileSync(path.join(runDir, 'draft.md'), rigidDraft);
+    const badChk = runPy(path.join(scriptsDir, 'report.py'), ['check', runDir]);
+    assert.equal(badChk.status, 0, badChk.stderr);
+    const badJson = JSON.parse(badChk.stdout);
+    const tableWarns = badJson.warnings.filter((w) => w.includes('rigid What/Why/How/Result table header'));
+    const bulletWarns = badJson.warnings.filter((w) => w.includes('explicit What/Why/How/Result bullet template'));
+    assert.equal(tableWarns.length, 2, `Expected 2 table warnings, got: ${JSON.stringify(badJson.warnings)}`);
+    assert.equal(bulletWarns.length, 2, `Expected 2 bullet warnings, got: ${JSON.stringify(badJson.warnings)}`);
+
+    // 2. Cohesive prose (implicit WWHR flow) + dynamic differentiating comparison table passes with 0 warnings
+    const cleanDraft = [
+      '# WWHR Anti-Template Gate',
+      '',
+      '## Route A',
+      'At 128K context, HBM bandwidth becomes the primary decoding bottleneck, so Route A evicts low-attention heads dynamically and cuts KV memory by 48% on Llama-3-8B [E1].',
+      '',
+      '## Comparison',
+      '| Route | Memory Bottleneck Strategy | 128K KV Savings | Standout Edge | Failure Boundary |',
+      '|---|---|---|---|---|',
+      '| Route A | Dynamic head eviction [E1] | -48% on Llama-3-8B [E1] | Zero retraining [E1] | Needle recall drops on multi-hop [E1] |',
+      '',
+    ].join('\n');
+    writeFileSync(path.join(runDir, 'draft.md'), cleanDraft);
+    const goodChk = runPy(path.join(scriptsDir, 'report.py'), ['check', runDir]);
+    assert.equal(goodChk.status, 0, goodChk.stderr);
+    const goodJson = JSON.parse(goodChk.stdout);
+    assert.deepEqual(goodJson.errors, []);
+    assert.deepEqual(goodJson.warnings, []);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('research playbooks and skills enforce scientific-literature prerequisite and drop legacy research.py', () => {
   const docs = [
     path.join(pstackDir, 'skills', 'poteto-mode', 'playbooks', 'quick-research.md'),
@@ -182,5 +286,27 @@ test('research playbooks and skills enforce scientific-literature prerequisite a
     assert.match(content, /antigravity-plugins-official\/plugin\/scientific-literature/, `missing catalog-id in ${file}`);
     assert.match(content, /agy plugin install scientific-literature@antigravity-plugins-official/, `missing CLI install cmd in ${file}`);
     assert.doesNotMatch(content, /research\.py/, `stale research.py reference in ${file}`);
+  }
+});
+
+test('research skills, playbooks, and unslop enforce implicit WWHR prose flow and dynamic comparison columns', () => {
+  const checkedFiles = [
+    path.join(skillDir, 'SKILL.md'),
+    path.join(skillDir, 'references', 'writer.md'),
+    path.join(skillDir, 'references', 'report-template.md'),
+    path.join(skillDir, 'references', 'reviewer.md'),
+    path.join(scriptsDir, 'synthesize_verify_workflow.py'),
+    path.join(pstackDir, 'skills', 'unslop', 'SKILL.md'),
+    path.join(pstackDir, 'skills', 'poteto-mode', 'playbooks', 'topic-research.md'),
+    path.join(pstackDir, 'skills', 'poteto-mode', 'playbooks', 'quick-research.md'),
+    path.join(pstackDir, 'skills', 'poteto-mode', 'playbooks', 'html-brief.md'),
+  ];
+  for (const file of checkedFiles) {
+    const content = readFileSync(file, 'utf8');
+    assert.match(
+      content,
+      /What\s*\/\s*Why\s*\/\s*How\s*\/\s*Result|What\s*\|\s*Why\s*\|\s*How\s*\|\s*Result|What, Why, How, and Result/i,
+      `missing WWHR relaxation guidance in ${file}`
+    );
   }
 });

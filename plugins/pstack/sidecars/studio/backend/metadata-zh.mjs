@@ -842,7 +842,7 @@ export const PLAYBOOK_META = {
     stepsZh: [
       { title: '前置检查与分簇并行检索', detail: '先核查 scientific-literature 学术簇，再并行调用 ops/web.py (Parallel/Exa) 与 ops/eng.py (GitHub/HN)', mounts: ['ops/web.py', 'ops/eng.py'] },
       { title: 'Top 候选轻量一手核实', detail: '对前 3–5 个候选并行核查 repo 活跃度/README 或抓取 1–2 篇实测对比原文防幻觉', mounts: ['prove-it-works'] },
-      { title: '汇总对比表与优劣建议', detail: '直接聊天输出结构化对比表、避坑点与落地建议；遇复杂冲突再建议升级双钻深挖', mounts: ['/unslop'] },
+      { title: '汇总对比表与优劣建议', detail: '按高差异特征与闪光点动态设列（禁固定 What/Why/How/Result 列头），直接聊天输出对比表、避坑点与落地建议', mounts: ['/unslop'] },
     ],
     builtinSkills: ['topic-research', 'unslop'],
     builtinPrinciples: ['principle-prove-it-works', 'principle-guard-the-context-window'],
@@ -884,7 +884,7 @@ export const PLAYBOOK_META = {
     stepsZh: [
       { title: '盘点源材料与拍板问题', detail: '明确读者角色、要拍的板与备选方案；缺证据先补调研，问题模糊先 /grill-me 对齐冲突', mounts: ['/grill-me'] },
       { title: '编写「零温差」首屏导读', detail: '30 秒大白话讲清三件事：现在卡在哪、为何没法既要又要、最终建议选谁及最硬的一个理由', mounts: ['minimize-reader-load', 'experience-first'] },
-      { title: '构建人话正交裁决矩阵', detail: '统一 4–5 个人话评估维度，逐格写清具体后果，禁用高/中/低空洞格，标出推荐与劝退红线', mounts: [] },
+      { title: '构建人话正交裁决矩阵', detail: '动态挑选高差异与闪光点维度（禁固定 What/Why/How/Result 列头），逐格写清具体后果，禁用高/中/低空洞格，标出推荐与劝退红线', mounts: [] },
       { title: '模块拆解与因果故事线解压', detail: '模块卡只留干嘛的+亮点+短板；跨模块耦合写成“如果选了X就会迫使Y做Z”因果句，原位 details 挂证据与反转前提', mounts: [] },
       { title: '装配单文件零依赖交互 HTML', detail: '内联 CSS/JS/SVG、深浅色自适应；关联键仅藏在 data-* 属性，自然母语提示联动高亮，按需保留 .md 双产物', mounts: [] },
       { title: '人话门禁与实机渲染验收', detail: '按 /unslop 与 /bro 清洗 AI 腔，逐项排查零机器符号/英文谓词/空洞格，脚本验真并按需用 /browser 实机核验', mounts: ['/unslop', '/bro', '/browser', 'prove-it-works'] },

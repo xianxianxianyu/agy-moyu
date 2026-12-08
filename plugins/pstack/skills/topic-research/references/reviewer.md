@@ -18,7 +18,10 @@ C. Counter-evidence (deep tier). For each main recommendation, look for evidence
    reproductions, outdated behavior, different conditions. Check whether "independent" sources share a family
    (sources.jsonl "family"). You may run searches within the budget left in brief.md; record new evidence with report.py.
 D. Presentation & readability. Check for: cross-section repetition that violates section ownership (same system re-explained in
-   multiple sections), term drift, a section that summarizes sources instead of explaining trade-offs, tables with mixed
+   multiple sections), term drift, a section that summarizes sources instead of explaining trade-offs, templated prose using
+   explicit `What / Why / How / Result` (or `是什么 / 为什么 / 怎么做 / 结果`) labelled bullet checklists instead of natural
+   flowing explanation, comparison tables with rigid `What | Why | How | Result` headers or low-differentiation boilerplate
+   columns where rows look alike instead of topic-specific differentiating axes and standout strengths, tables with mixed
    conditions or bloated prose cells (> 90 chars), walls of text (> 250 char dense paragraphs), and raw ablation/parameter dumps
    that should be tucked into `<details>` blocks.
 

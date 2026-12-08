@@ -201,6 +201,7 @@ Prevent the "locally accurate, globally incoherent" failure mode by establishing
    - Cross-source conflicts and WHY they occur (different conditions/benchmarks vs real contradiction; sources sharing a `family` count once)
    - Explicit conditions, remaining unknowns, and your own inferences clearly marked `[推断]` / `[inference]`
    - **Section ownership map**: each flagship system/method owned by exactly ONE primary section (cross-referenced elsewhere to prevent duplication)
+   - **Differentiating comparison axes**: identify the 3–6 sharpest axes where candidates actually diverge (e.g., problem premise, core mechanism split, cost/hardware bottleneck, failure boundary) and each candidate's standout breakthrough — never default to fixed `What | Why | How | Result` columns.
 2. Update `{outline_path}` in place (keep top-level `## S1..Sn` intact; bounded local subsection edits allowed):
    - Under every section/subsection, attach its one-sentence argument, the exact verified `[E#]` IDs it will cite, remaining gaps, and target length range.
    - Only reference `[E#]` IDs that ACTUALLY exist in `{evidence_path}`.
@@ -227,6 +228,7 @@ if tier == "quick" or len(sections) <= 1:
     quick_prompt = f"""Write the complete `quick`-tier report draft to `{draft_path}`.
 Read `{brief_path}`, `{analysis_path}`, `{outline_path}`, `{sources_path}`, `{evidence_path}`, `{template_path}`, and `{writer_brief_path}`.
 Follow ALL accuracy, citation (`[E#]`), readability (conclusion-first, <=250-char paragraphs, <=90-char table cells, `<details>` for dense tables, section ownership), and no-references-list rules.
+Use What/Why/How/Result strictly as an implicit prose flow in deep explanations (NEVER explicit `- **What**: / - **Why**: / - **How**: / - **Result**:` or `是什么/为什么/怎么做/结果` labelled bullets). In comparison tables, pick dynamic columns highlighting high-differentiation axes and standout strengths — NEVER fixed `What | Why | How | Result` headers; drop any column where rows barely differ.
 Include real ledger counts (`python3 "{doctor_op}" ledger --since "{started}"`) in `## Method and cost` / `## 方法与花费`.
 Return summary via `finish`.
 """
@@ -248,6 +250,7 @@ Follow `{writer_brief_path}` strictly.
 ## Hard Rules
 - Start `{out_file}` directly with `{sec['heading']}`.
 - Lead with a 1–2 sentence takeaway; keep prose paragraphs `<= 250` Chinese chars (~3–4 lines) and table cells `<= 90` chars; move dense ablation/parameter breakdowns into `<details><summary>...</summary>...</details>` keeping every `[E#]` citation intact.
+- Implicit WWHR flow & dynamic tables: weave What/Why/How/Result invisibly into natural paragraphs when explaining core mechanisms (NEVER emit explicit `What/Why/How/Result` or `是什么/为什么/怎么做/结果` bullet labels, and never pad minor items); any comparison table MUST use topic-specific high-differentiation and standout columns (NEVER fixed `What | Why | How | Result` headers; cut undifferentiated columns).
 - Enforce section ownership: explain systems owned by `{sid}` in full; cross-reference other sections in one phrase.
 - Put `[E#]` right after each claim; every number keeps its conditions; no references list, no whole-report summary.
 - Return output path and any `<!-- gaps: ... -->` via `finish`.
@@ -288,6 +291,7 @@ Follow `{writer_brief_path}` strictly.
    - `## Conclusions` / `## 核心结论` (3–6 highest-impact takeaways with `[E#]`, recommendation, main open risk)
    - `## Background and map` / `## 背景与架构全景` (concise map/Mermaid if helpful, no duplication of S1..Sn)
    - Join all `notes/section-S*.md` verbatim in order (fix only obvious heading-level mismatches; do NOT compress or drop `[E#]` citations!)
+   - Any synthesis/comparison table you write MUST dynamically choose columns where candidates sharply diverge or stand out (per `analysis.md`) — NEVER fixed `What | Why | How | Result` or boilerplate columns; never wrap explanations in explicit `What/Why/How/Result` bullet labels.
    - `## Recommendations` / `## 建议与选型`, `## Materials to read first` / `## 优先精读材料`, `## Open questions and gaps` / `## 开放问题与空白`, `## Method and cost` / `## 方法与花费` (including `run_dir` path and ledger spend).
 2. Do NOT write a `## References` / `## 参考文献` section (`report.py render` generates it).
 3. Return summary via `finish`.
@@ -340,7 +344,7 @@ try:
 ## Anti Evidence-View Gaming Rule
 - Read `{brief_path}`, `{draft_path}`, `{evidence_path}`, and `{sources_path}`.
 - For EVERY key number, EVERY main recommendation, and a stated sample of other claims, read the **actual `raw/` source passage** (NOT only the stored quote!) to prevent Evidence-View Gaming.
-- Check A. Citation review (supports/partial/contradicts/unsupported/unavailable), B. Coverage (every Q#), C. Counter-evidence (`deep` tier), and D. Presentation & readability (ownership duplication, walls of text >250 chars, bloated cells >90 chars, uncollapsed detail dumps).
+- Check A. Citation review (supports/partial/contradicts/unsupported/unavailable), B. Coverage (every Q#), C. Counter-evidence (`deep` tier), and D. Presentation & readability (ownership duplication, explicit `What/Why/How/Result` or `是什么/为什么/怎么做/结果` labelled bullet templates in prose, rigid `What | Why | How | Result` or low-differentiation boilerplate comparison table headers, walls of text >250 chars, bloated cells >90 chars, uncollapsed detail dumps).
 - Write `{audit_path}` with a numbered `## Fix list` (`location | problem | exact fix`). Do NOT edit `{draft_path}` yourself.
 - Return exact counts via `finish`.
 """

@@ -31,6 +31,20 @@ LOOSE_CITE = re.compile(r"\[[^\]\n]*\bE\d+[^\]\n]*\]")
 NO_CITE_HEADING = re.compile(r"方法|花费|附录|method|cost|appendix", re.I)
 NUMBER = re.compile(r"\d+(?:\.\d+)?\s*%|\b\d+\.\d+\b|\b\d{2,}\b")
 PLACEHOLDER = re.compile(r"\bTODO\b|\bTBD\b|待补|待定|\?\?\?|<!--\s*gaps:")
+TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
+WWHR_SLOT_PATTERNS = (
+    ("what", re.compile(r"^(?:what|是什么)(?:\s*[\(（][^\)）]{1,24}[\)）])?$", re.I)),
+    ("why", re.compile(r"^(?:why|为什么)(?:\s*[\(（][^\)）]{1,24}[\)）])?$", re.I)),
+    ("how", re.compile(r"^(?:how|怎么做|如何做|如何实现)(?:\s*[\(（][^\)）]{1,24}[\)）])?$", re.I)),
+    ("result", re.compile(r"^(?:results?|结果|效果)(?:\s*[\(（][^\)）]{1,24}[\)）])?$", re.I)),
+)
+WWHR_BULLET_RE = re.compile(
+    r"^\s*(?:[-*+]|\d+[.)])\s*(?:\*\*|__)?\s*"
+    r"(what|why|how|results?|是什么|为什么|怎么做|如何做|如何实现|结果|效果)"
+    r"(?:\s*[\(（][^\)）]{1,20}[\)）])?"
+    r"\s*(?:[:：]\s*(?:\*\*|__)?|(?:\*\*|__)?\s*[:：])",
+    re.I,
+)
 OUTLINE_H2 = re.compile(r"^##\s+S(\d+)\s*(?:[｜|:：]|\s+)(.+?)\s*$")
 OUTLINE_H3 = re.compile(r"^###\s+S(\d+)\.(\d+)\s*(?:[｜|:：]|\s+)(.+?)\s*$")
 OUTLINE_EXEMPT_H2 = re.compile(
@@ -510,6 +524,73 @@ def cmd_check_outline(a):
     return check_outline(run, outline_path, critique_path, baseline_path, a.min_subsections)
 
 
+def _wwhr_slot(label: str) -> str | None:
+    cleaned = re.sub(r"[*_`]", "", (label or "")).strip()
+    for slot, pat in WWHR_SLOT_PATTERNS:
+        if pat.match(cleaned):
+            return slot
+    return None
+
+
+def _check_wwhr_templates(lines: list) -> list:
+    """Flag rigid What/Why/How/Result comparison table headers and explicit 4-bullet checklists."""
+    warns = []
+    # 1. Rigid comparison table headers (e.g. | Route | What | Why | How | Result |)
+    for idx, (line_no, line, _, _, code) in enumerate(lines):
+        if code or "|" not in line or idx + 1 >= len(lines):
+            continue
+        next_line, next_code = lines[idx + 1][1], lines[idx + 1][4]
+        if next_code or not TABLE_SEP_RE.match(next_line):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        slots = {s for c in cells if (s := _wwhr_slot(c))}
+        if len(slots) >= 3:
+            warns.append(
+                f"line {line_no}: rigid What/Why/How/Result table header ({line.strip()[:100]}); "
+                "pick dynamic high-differentiation and standout columns instead"
+            )
+
+    # 2. Explicit labelled What/Why/How/Result bullet checklists in prose
+    run_start = None
+    run_slots = set()
+    run_reported = False
+
+    def reset_run():
+        nonlocal run_start, run_slots, run_reported
+        run_start, run_slots, run_reported = None, set(), False
+
+    for line_no, line, _, _, code in lines:
+        if code:
+            reset_run()
+            continue
+        stripped = line.strip()
+        if not stripped:
+            continue
+        m = WWHR_BULLET_RE.match(line)
+        if m:
+            slot = _wwhr_slot(m.group(1))
+            if slot:
+                if run_start is None:
+                    run_start = line_no
+                run_slots.add(slot)
+                if len(run_slots) >= 3 and not run_reported:
+                    ordered = [s for s in ("what", "why", "how", "result") if s in run_slots]
+                    warns.append(
+                        f"line {run_start}: explicit What/Why/How/Result bullet template ({'/'.join(ordered)}); "
+                        "use WWHR only as an implicit narrative flow inside cohesive prose"
+                    )
+                    run_reported = True
+                continue
+        # Indented continuation line inside a bullet list keeps the current run alive
+        if line.startswith(("  ", "\t")) and run_start is not None:
+            continue
+        # Any other bullet item inside the same list does not immediately break unless prose/heading starts
+        if re.match(r"^\s*(?:[-*+]|\d+[.)])\s+", line):
+            continue
+        reset_run()
+    return warns
+
+
 def scan_draft(text: str):
     """Yield (line_no, line, cites, in_no_cite_section, in_code) for every line of the draft."""
     no_cite = code = False
@@ -575,6 +656,7 @@ def check(run: str, draft: str) -> dict:
     if uncited_numbers:
         warnings.append(f"{len(uncited_numbers)} paragraph(s) or table row(s) state numbers with no citation; "
                         "cite them or mark them as your own inference")
+    warnings.extend(_check_wwhr_templates(lines))
     qs = questions(run)
     if not qs:
         warnings.append("brief.md lists no questions (- Q1: …)")

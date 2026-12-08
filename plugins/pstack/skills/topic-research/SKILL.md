@@ -58,7 +58,7 @@ stateDiagram-v2
 | **`D1 · RETRIEVE`**<br>划范围多跳检索与精读（发散 2） | 严格按 `outline.md` 的 `必需实体`、`来源线索` 与 `全局研究边界`（排除项），分簇检索（学术簇 `scientific-literature` / `$W search` / `$E repos,hn` / `$A search,hf`），按 [`rubric.md`](./references/rubric.md) 淘汰 `R <= 1`，对高价值候选做**整文/按页精读**（`$A pdf` / `$W fetch` / `$E repo`；遇重度 JS 渲染或防爬抓空页时，Antigravity 下可用 `/browser` 实机精读兜底）。 | `raw/*.json` | 高价值候选原文已落盘 `raw/` → 进 **`D2`**。 |
 | **`D2 · EXTRACT`**<br>单文档有用性清洗落盘 | 逐篇读 `raw/`（或派轻量模型按 [`extractor.md`](./references/extractor.md) 执行），筛掉噪声后立即调用 `$P source`（同项目共用 `--family`）与 `$P evidence`（原句、精确 `--locator`、数字 `--conditions`、`--question Q#`、反证 `--stance contradicts`）。**严禁跨文档合并压缩。** | `sources.jsonl`<br>`evidence.jsonl`<br>`notes/<id>.md` | 本轮精读文档全部完成落盘 → 进 **`D3`**。 |
 | **`D3 · GAP_GATE`**<br>覆盖度与反证判断门 | 对照 `brief.md` 的 `Q1..Qn` 与 [`rubric.md`](./references/rubric.md) 评分（`tentative` 归入“待验证”），检查是否仍有必答 `Q#` 缺合格证据或主推荐缺反证/负面复现。 | 缺口清单 | • 有缺口/无反证，且预算有余且未跑过 Gap Round → 回 **`D1`** 跑 **1 轮定向 Gap Round**（可加 `--mode advanced` / `--difficulty`）<br>• 否则 → 进 **`D4`**（补不到的如实写“未知及已尝试路径”，绝不硬凑）。 |
-| **`D4 · SYNTHESIZE`**<br>强模型分析、动态调纲与写作（收束 2） | ① 基于落盘文件写 `analysis.md`（每题答案、`[E#]`、冲突原因、条件、未知，自推断标 `[推断]`）；<br>② 动态微调并将核实 `[E#]` 回填至 `outline.md`（最多调纲 2 次），贴合 [`report-template.md`](./references/report-template.md)；<br>③ 写 `draft.md`：`quick` 单次通写，`deep` 按 [`writer.md`](./references/writer.md) 分节新上下文写（结论先行、短段 ≤250 字、紧凑表格、`<details>` 折叠明细、章节归属防重复，最后写总结论）。 | `analysis.md`<br>`outline.md`（绑定 `[E#]`）<br>`draft.md` | `draft.md` 全部章节就绪（不含自写参考文献节）→ 进 **`D5`**。 |
+| **`D4 · SYNTHESIZE`**<br>强模型分析、动态调纲与写作（收束 2） | ① 基于落盘文件写 `analysis.md`（每题答案、`[E#]`、冲突原因、条件、未知，自推断标 `[推断]`，并提炼候选间高差异对比轴与闪光点）；<br>② 动态微调并将核实 `[E#]` 回填至 `outline.md`（最多调纲 2 次），贴合 [`report-template.md`](./references/report-template.md)；<br>③ 写 `draft.md`：`quick` 单次通写，`deep` 按 [`writer.md`](./references/writer.md) 分节新上下文写（结论先行、短段 ≤250 字、详述段仅以 What/Why/How/Result 作隐式行文脉络而禁显式分点、对比表按高差异特征与闪光点动态设列、`<details>` 折叠明细、章节归属防重复，最后写总结论）。 | `analysis.md`<br>`outline.md`（绑定 `[E#]`）<br>`draft.md` | `draft.md` 全部章节就绪（不含自写参考文献节）→ 进 **`D5`**。 |
 | **`D5 · AUDIT_GATE`**<br>双轨审校门禁 | ① 跑 `$P check $D` 查未知 `[E#]`、格式错、无引数字、漏 `Q#`；<br>② 独立子代理按 [`reviewer.md`](./references/reviewer.md) 对照 `raw/` 核查全部关键数字、主推荐与抽样声明（含 `deep` 档反证复核与可读性/归属权审查），写入 `audit.md`。 | `audit.md` | • `$P check` 报错或 `audit.md` 存在必改项 → 回 **`D4`** 修订（补证/收窄/标未知/删改，禁硬挂不相关引用）并重过 **`D5`**<br>• `$P check` **0 错** 且 `audit.md` 修订全闭环 → 进 **`D6`**。 |
 | **`D6 · DELIVER`**<br>渲染与精简交付 | 跑 `$P render $D` 生成 `report.md`（`[E#]` 转编号并生成参考文献表）；方法节填入 `$DOC ledger --since <started>` 计数与估算花费。 | `report.md` | **`DONE`**：聊天只回报告路径、3–6 条核心结论与主要局限/空白。 |
 
@@ -125,4 +125,6 @@ stateDiagram-v2
 - 在弱子代理中做多文档联合压缩（单文档抽取极稳，多文档压缩错误率飙升至 62%–70%）；
 - 把综述、榜单、厂商对比页当最终证据而不追查一手原文；把同一项目的论文+博客+仓库算成多个独立来源；
 - 隐瞒未知项、未实测运行却暗示已部署、或用退场来源（Open LLM Leaderboard / paperswithcode.com / Bing Search API）；
+- 在正文里机械套用显式 `What / Why / How / Result`（或「是什么 / 为什么 / 怎么做 / 结果」）标签分点填空，或对次要对象硬凑四段（`What/Why/How/Result` 仅作为详细阐述段落的隐式行文思路参考）；
+- 把对比表的列头固定死为 `What | Why | How | Result` 或各行大同小异的套话列，而不是围绕具体议题动态挑选高差异特征与闪光点维度；
 - 首轮烧光检索预算，不给 `D3` 留 Gap Round。

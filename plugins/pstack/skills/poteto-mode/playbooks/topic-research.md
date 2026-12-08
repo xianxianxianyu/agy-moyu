@@ -48,7 +48,7 @@ flowchart TD
 - **第一钻自适应入口，三桶收束防幻觉**：具体对象题先 1 步轻锚定防同名漂移，宽域题直接 2–3 正交视角分簇轻搜（机制路走“综述→带窗高引→近半年”，论文/代码 web 检索分流 Exa）；查证式 Judge 按「主线 / 对照 / 同名排除」三桶裁决、核原文血缘并标 `[核心必读]`，**线索≠证据**，默认关 Critic。
 - **限定范围，本地缓存免重复抓**：按大纲排除项锁定高信噪比渠道，`ops/web.py fetch` 与 `ops/alphaxiv.py pdf` 内置 24h 本地缓存保护配额；JS 抓空页用 `/browser` 兜底。
 - **有用性筛选，单文档原文落盘**：轻量 `flash` 代理按 `extractor.md` 逐篇去噪落盘原句、条件与定位符，**严禁跨文档二手压缩**（避开 62%–70% 错率悬崖与论断平滑）。
-- **强模型定调，双轨审校防回归**：`synthesize_verify_workflow.py` 先写宏观 `analysis.md` 与归属权，再按节定点取 `[E#]` 并行写作（`writer.md`：结论先行、短段 ≤250 字、`<details>` 折叠），经 `report.py check` + 独立直读 `raw/` Reviewer 审校（防 Evidence-View Gaming）+ 防回归局部补丁后 `render`。
+- **强模型定调，双轨审校防回归**：`synthesize_verify_workflow.py` 先写宏观 `analysis.md`（含归属权与高差异对比轴），再按节定点取 `[E#]` 并行写作（`writer.md`：结论先行、短段 ≤250 字、详述段仅以 What / Why / How / Result 作隐式思路参考而禁显式分点、对比表按差异大与闪光点特征动态设列、`<details>` 折叠），经 `report.py check` + 独立直读 `raw/` Reviewer 审校（防 Evidence-View Gaming）+ 防回归局部补丁后 `render`。
 
 ## 执行步骤与原生联动
 

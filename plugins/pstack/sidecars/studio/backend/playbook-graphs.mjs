@@ -560,7 +560,7 @@ export const PLAYBOOK_GRAPHS = {
     rows: [
       [{ id: 'search', type: 'step', label: '1. 前置检查 + 分簇并行摸底', sub: '核查 scientific-literature，并行 ops/web.py (Parallel/Exa) + ops/eng.py', mounts: ['ops/web.py', 'ops/eng.py'] }],
       [{ id: 'verify', type: 'step', label: '2. Top 3–5 候选一手核实', sub: '并行 repo 查真实活跃度/README 或 fetch 实测原文', mounts: ['prove-it-works'] }],
-      [{ id: 'synthesize', type: 'step', label: '3. 汇总对比表、避坑点与推荐', sub: '直接聊天输出优劣表格与选型结论，不污染工作区', mounts: ['/unslop'] }],
+      [{ id: 'synthesize', type: 'step', label: '3. 汇总对比表、避坑点与推荐', sub: '按高差异与闪光点动态设列输出对比表与推荐，不污染工作区', mounts: ['/unslop'] }],
       [{ id: 'escalate', type: 'decision', label: '4. 是否存在高风险分歧或需论文级溯源？' }],
       [
         { id: 'done', type: 'step', label: '直接结束并交付聊天结论', sub: '覆盖 80% 日常选型与速查' },
@@ -616,7 +616,7 @@ export const PLAYBOOK_GRAPHS = {
     rows: [
       [{ id: 'intake', type: 'step', label: '1. 盘点源材料与拍板问题', sub: '明确受众与核心冲突；缺证据先补调研或 /grill-me', mounts: ['/grill-me'] }],
       [{ id: 'ramp', type: 'step', label: '2. 编写「零温差」首屏导读', sub: '30 秒讲清：卡在哪 / 为何两难 / 建议选谁及最硬理由', mounts: ['minimize-reader-load', 'experience-first'] }],
-      [{ id: 'matrix', type: 'step', label: '3. 构建人话正交裁决矩阵', sub: '同维度写清具体后果，禁空洞形容词，标推荐与劝退红线' }],
+      [{ id: 'matrix', type: 'step', label: '3. 构建人话正交裁决矩阵', sub: '动态选高差异与闪光点维度写具体后果，禁固定四列与空洞词，标推荐与红线' }],
       [{ id: 'story', type: 'step', label: '4. 模块拆解与因果故事线解压', sub: '干嘛的+亮点+短板；如果X就会Y因果句；原位 details 挂依据' }],
       [{ id: 'build', type: 'step', label: '5. 装配单文件零依赖交互 HTML', sub: '内联 CSS/JS/SVG · 深浅色自适应 · 仅 data-* 藏关联键' }],
       [{ id: 'audit', type: 'step', label: '6. 人话门禁与实机渲染验收', sub: '查零机器符号/谓词/空洞格，验证脚本与实机交互', mounts: ['/unslop', '/bro', '/browser', 'prove-it-works'] }],
