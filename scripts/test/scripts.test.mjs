@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const cliPath = path.resolve(__dirname, '..', 'agy-moyu.mjs');
 
 import {
   initKeysFile,
@@ -72,5 +77,53 @@ describe('agy-moyu setup-keys helper', () => {
     assert.equal(exa.source, 'env');
     assert.equal(exa.masked, 'exa-***99');
     assert.ok(readFileSync(keysPath, 'utf8').includes('EXA_API_KEY='));
+  });
+});
+
+describe('agy-moyu search CLI entrypoint', () => {
+  it('advertises search in help and forwards args to ops/quick.py including zero-network read', () => {
+    const help = spawnSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /\bsearch\b/);
+
+    const searchHelp = spawnSync(process.execPath, [cliPath, 'search', '--help'], { encoding: 'utf8' });
+    assert.equal(searchHelp.status, 0, searchHelp.stderr);
+    assert.match(searchHelp.stdout, /ops\/quick\.py/);
+    assert.match(searchHelp.stdout, /drill-down/);
+
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'agy-moyu-search-cli-'));
+    try {
+      const evPath = path.join(tmp, 'evidence.jsonl');
+      writeFileSync(
+        evPath,
+        JSON.stringify({
+          evidence_id: 'E01',
+          key: 'url:https://example.dev/perf',
+          canonical_url: 'https://example.dev/perf',
+          url: 'https://example.dev/perf',
+          kind: 'web',
+          title: 'Perf Study',
+          sources: ['parallel', 'exa'],
+          multi_source_hits: 2,
+          question_ids: ['Q2'],
+          raw_text: 'Setup notes. Throughput rose by 2.8x with speculative decoding enabled. Summary line.',
+        }) + '\n',
+        'utf8'
+      );
+
+      const readRes = spawnSync(
+        process.execPath,
+        [cliPath, 'search', 'read', '--store', tmp, '--id', 'E01', '--goal', 'speculative decoding throughput'],
+        { encoding: 'utf8' }
+      );
+      assert.equal(readRes.status, 0, readRes.stderr);
+      const parsed = JSON.parse(readRes.stdout);
+      assert.equal(parsed.command, 'read');
+      assert.equal(parsed.matched, 1);
+      assert.equal(parsed.items[0].evidence_id, 'E01');
+      assert.match(parsed.items[0].snippet, /2\.8x with speculative decoding/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

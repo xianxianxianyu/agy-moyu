@@ -23,7 +23,7 @@ import {
 } from '../shared/markdown-wysiwyg.mjs';
 import { createStandaloneStudioServer } from '../standalone.mjs';
 
-test('buildCatalog discovers all 25 playbooks, 36 workflow skills, 24 principles, and 2 agents with 100% metadata alignment', () => {
+test('buildCatalog discovers all 25 playbooks, 37 workflow skills, 24 principles, and 2 agents with 100% metadata alignment', () => {
   const emptyUserDir = mkdtempSync(join(tmpdir(), 'pstack-studio-clean-'));
   const emptyGeminiDir = join(emptyUserDir, 'gemini-cfg');
   let catalog;
@@ -37,9 +37,9 @@ test('buildCatalog discovers all 25 playbooks, 36 workflow skills, 24 principles
   }
 
   assert.equal(catalog.counts.playbooks, 25);
-  assert.equal(catalog.counts.skills, 36);
+  assert.equal(catalog.counts.skills, 37);
   assert.equal(catalog.skills.filter((s) => !s.inAnyPlaybook).length, 21);
-  assert.equal(catalog.skills.filter((s) => s.inAnyPlaybook).length, 15);
+  assert.equal(catalog.skills.filter((s) => s.inAnyPlaybook).length, 16);
   assert.equal(catalog.skillLines.length, 4);
   const validLineIds = new Set(catalog.skillLines.map((l) => l.id));
   const standaloneLineCounts = {};
@@ -117,7 +117,7 @@ test('buildCatalog discovers all 25 playbooks, 36 workflow skills, 24 principles
   assert.ok(htmlBriefPb.builtinPrinciples.includes('principle-minimize-reader-load'));
   assert.ok(htmlBriefPb.builtinPrinciples.includes('principle-experience-first'));
   assert.ok(htmlBriefPb.builtinPrinciples.includes('principle-prove-it-works'));
-  for (const skId of ['topic-research-plan', 'topic-research']) {
+  for (const skId of ['quick-research', 'topic-research-plan', 'topic-research']) {
     const sk = catalog.skills.find((s) => s.id === skId);
     assert.ok(sk, `Missing skill ${skId}`);
     assert.equal(sk.author, 'xianxianxianyu');
@@ -600,7 +600,7 @@ test('user-space settings, external skill folder mounting, custom playbook/princ
     const catRes = await fetch(`${info.url}/api/catalog`);
     const cat = await catRes.json();
     assert.equal(cat.counts.playbooks, 26);
-    assert.equal(cat.counts.skills, 40);
+    assert.equal(cat.counts.skills, 41);
     assert.equal(cat.counts.principles, 25);
 
     const builtinSk = cat.skills.find((s) => s.id === 'interrogate');

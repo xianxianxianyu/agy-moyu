@@ -54,6 +54,8 @@ The default answer is `/poteto-mode`, which runs most of the others when its ste
 | The user wants to | Skill or native command |
 |---|---|
 | Do any non-trivial task with rigor | [`/poteto-mode`](../poteto-mode/SKILL.md) |
+| Run a fast multi-source web/GitHub/HN/arXiv lookup and get a dynamic comparison table in chat | [`/quick-research`](../quick-research/SKILL.md) |
+| Plan or run a full double-diamond deep research survey with cited `report.md` | [`/topic-research-plan`](../topic-research-plan/SKILL.md) / [`/topic-research`](../topic-research/SKILL.md) |
 | Check that the agent understood their goal and problem first | [`/in-your-own-words`](../in-your-own-words/SKILL.md) |
 | Rewrite a prompt deeper before sending it (doesn't run the task) | [`/sharpen`](../sharpen/SKILL.md) |
 | Learn the expert words for what they're building (borrowing from neighboring fields, checking cited links) and rewrite their description | [`/reframe`](../reframe/SKILL.md) |
@@ -102,6 +104,7 @@ Close calls:
 - `/recall` rebuilds context across recent conversations. `/ketchup` covers only this chat since the user's last message. Resuming one specific conversation or branch is the Session pickup playbook.
 - `/figure-it-out` designs one rigorous run. The Autonomous run playbook (paired with `/goal`) drives a task to a checkable finish condition.
 - `/correct` starts from recurring agent mistakes and encodes fixes. `/no-prose` audits existing docs, rules, and skills top-down and deletes prose that fails blinded ablation.
+- `/quick-research` runs a single-command hourglass search (`ops/quick.py` / `agy-moyu search`) and replies in chat with a dynamic comparison table. `/topic-research-plan` + `/topic-research` runs the full double-diamond survey with disk-persisted single-document quotes, audit, and `report.md`.
 
 ## Playbooks and principles
 

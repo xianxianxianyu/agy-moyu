@@ -38,22 +38,24 @@ AGY_MOYU_DIR=/data/Project/agy-moyu curl -fsSL https://raw.githubusercontent.com
 | Plugin | Install Dir | Kind | API Key Needed? | What It Does |
 | :--- | :--- | :--- | :--- | :--- |
 | **Focus Canvas** (`plugins/focus`) | `focus` | Sidecar UI + Hooks + Skill | **None (0 key)** | Multi-project git worktree canvas, `/project-manager` CRUD & routing, lock-free red-dot notifications |
-| **pstack** (`plugins/pstack`) | `pstack` | Sidecar Studio + 60 Skills + Agents | **Core: None** (`topic-research` optional) | Playbooks, engineering principles, arenas, adversarial reviews, Studio panel & double-diamond deep research |
+| **pstack** (`plugins/pstack`) | `pstack` | Sidecar Studio + 61 Skills + Agents | **Core: None** (`quick-research` / `topic-research` optional) | Playbooks, engineering principles, arenas, adversarial reviews, Studio panel, `/quick-research` & double-diamond deep research |
 | **Pele Diagrams** (`plugins/pele`) | `agy-pele` | MCP App + Skill + Rule | **None (0 key)** | Millisecond `obsidianmd/pele` Mermaid architecture & pipeline viewer in Antigravity's side pane (`aux_pane` + `global`) |
 
 ---
 
-## Optional API Keys (`topic-research` Only)
+## Optional API Keys (`quick-research` / `topic-research` Only)
 
 **Focus Canvas**, **Pele Diagrams**, and **pstack Core** work with **zero API keys**.
 
-Only the deep-research skill (`topic-research`) optionally uses external search/paper keys stored outside git in **`~/.config/secrets/keys.env`** (`chmod 600`, environment variables take precedence, and keyless fallbacks exist if unset).
+Only the research skills (`quick-research` / `topic-research` and `agy-moyu search`) optionally use external search/paper keys stored outside git in **`~/.config/secrets/keys.env`** (`chmod 600`, environment variables take precedence, and keyless fallbacks exist if unset).
 
-Run the interactive wizard or check status anytime:
+Run fast multi-source search or inspect/configure keys anytime:
 
 ```bash
-agy-moyu keys           # Interactive wizard (Enter to skip/keep, "-" to clear)
-agy-moyu keys --status  # Masked status check
+agy-moyu search "vllm vs sglang latency"                    # Fast hourglass search across Parallel/Exa/GitHub/HN
+agy-moyu search read --store ./ev --id E01 --goal "memory"  # Zero-network verbatim drill-down from saved evidence
+agy-moyu keys                                               # Interactive wizard (Enter to skip/keep, "-" to clear)
+agy-moyu keys --status                                      # Masked status check
 ```
 
 | Tier | Key Name | Purpose & Free Quota | Where to Get |
