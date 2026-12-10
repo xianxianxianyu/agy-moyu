@@ -16,6 +16,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { PeleError, render as peleRender } from "pele";
 import { z } from "zod";
 
+import { getPivotNode } from "../shared/flowchart-editor.mjs";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RESOURCE_URI = "ui://pele/app.html";
 const MAX_HISTORY = 50;
@@ -232,6 +234,14 @@ function makeWelcomeDiagram() {
   };
 }
 
+function withPivot(entry) {
+  if (!entry) return entry;
+  return {
+    ...entry,
+    pivot: getPivotNode(entry.mermaid),
+  };
+}
+
 function summarizeHistory(items) {
   return items.map((item) => ({
     id: item.id,
@@ -240,6 +250,7 @@ function summarizeHistory(items) {
     preset: item.preset,
     width: item.width,
     height: item.height,
+    pivot: getPivotNode(item.mermaid),
     updatedAt: item.updatedAt,
   }));
 }
@@ -461,7 +472,7 @@ registerAppTool(
           },
         ],
         structuredContent: {
-          active: entry,
+          active: withPivot(entry),
           history: summarizeHistory(diagrams),
           totalCount: diagrams.length,
           revision,
@@ -489,7 +500,7 @@ registerAppTool(
         },
       ],
       structuredContent: {
-        active,
+        active: withPivot(active),
         history: summarizeHistory(diagrams),
         totalCount: diagrams.length,
         revision,
@@ -512,13 +523,73 @@ server.registerTool(
     const diagrams = await store.list();
     const summary = summarizeHistory(diagrams.slice(0, limit));
     const lines = summary.length
-      ? summary.map((d, idx) => `${idx + 1}. [${d.id}] ${d.title} (${d.diagramType}, updated ${d.updatedAt})`).join("\n")
+      ? summary
+          .map((d, idx) => {
+            const pivotTag = d.pivot ? `, pivot: ${d.pivot}` : "";
+            return `${idx + 1}. [${d.id}] ${d.title} (${d.diagramType}${pivotTag}, updated ${d.updatedAt})`;
+          })
+          .join("\n")
       : "No saved diagrams yet.";
     return {
       content: [{ type: "text", text: lines }],
       structuredContent: {
         history: summary,
         totalCount: diagrams.length,
+      },
+    };
+  },
+);
+
+server.registerTool(
+  "get_diagram",
+  {
+    title: "Get Saved Pele Diagram",
+    description:
+      "Read back the full latest Mermaid source, revision, and parsed %% PIVOT marker for a saved Pele diagram (by ID, or the most recently edited diagram when id is omitted). Use after a user interactively edits a diagram in the Pele Diagrams side pane.",
+    inputSchema: z.object({
+      id: z
+        .string()
+        .optional()
+        .describe("Saved diagram ID. Omit to read the latest saved/edited diagram."),
+    }),
+  },
+  async (args = {}) => {
+    const id = typeof args?.id === "string" && args.id.trim() ? args.id.trim() : null;
+    let found = null;
+    if (id) {
+      const res = await store.getById(id);
+      found = res.found;
+      if (!found) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Diagram "${id}" not found.` }],
+        };
+      }
+    } else {
+      const diagrams = await store.list();
+      found = diagrams[0] || null;
+      if (!found) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "No saved diagrams yet." }],
+        };
+      }
+    }
+
+    const revision = await store.getRevision();
+    const diagram = withPivot(found);
+    const header = `Diagram: "${diagram.title}" (id: ${diagram.id}, type: ${diagram.diagramType}, revision: ${revision}, pivot: ${diagram.pivot ?? "none"})`;
+    return {
+      content: [
+        {
+          type: "text",
+          text: `${header}\n\n\`\`\`mermaid\n${diagram.mermaid}\n\`\`\``,
+        },
+      ],
+      structuredContent: {
+        diagram,
+        pivot: diagram.pivot,
+        revision,
       },
     };
   },
@@ -604,7 +675,7 @@ registerAppTool(
         changed: true,
         revision,
         latestId,
-        active,
+        active: withPivot(active),
         history: summarizeHistory(diagrams),
         totalCount: diagrams.length,
       },
@@ -640,7 +711,7 @@ registerAppTool(
     return {
       content: [{ type: "text", text: `Loaded "${found.title}".` }],
       structuredContent: {
-        active: found,
+        active: withPivot(found),
         history: summarizeHistory(diagrams),
         totalCount: diagrams.length,
         revision,
@@ -689,7 +760,7 @@ registerAppTool(
     return {
       content: [{ type: "text", text: `Saved "${entry.title}".` }],
       structuredContent: {
-        active: entry,
+        active: withPivot(entry),
         history: summarizeHistory(diagrams),
         totalCount: diagrams.length,
         revision,
@@ -723,7 +794,7 @@ registerAppTool(
       structuredContent: {
         deleted,
         deletedId: id,
-        active,
+        active: withPivot(active),
         history: summarizeHistory(diagrams),
         totalCount: diagrams.length,
         revision,

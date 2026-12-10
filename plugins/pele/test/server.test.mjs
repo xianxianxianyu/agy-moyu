@@ -6,6 +6,15 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import {
+  addDownstreamNode,
+  addUpstreamNode,
+  deleteNode,
+  getPivotNode,
+  setPivotNode,
+  updateNodeLabel,
+} from "../shared/flowchart-editor.mjs";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 
@@ -122,6 +131,10 @@ describe("agy-pele bundled MCP App server (zero runtime deps)", () => {
     assert.ok(renderTool, "render_mermaid must be registered");
     assert.equal(renderTool._meta?.ui?.resourceUri, "ui://pele/app.html");
 
+    const getTool = byName.get("get_diagram");
+    assert.ok(getTool, "agent-facing get_diagram must be registered");
+    assert.equal(getTool._meta?.ui?.visibility, undefined, "get_diagram must be visible to agents");
+
     const entrypoints = renderTool._meta?.["com.google.antigravity/ui"]?.entrypoints;
     assert.ok(Array.isArray(entrypoints), "entrypoints must be an array");
     const types = entrypoints.map((e) => e.type).sort();
@@ -150,6 +163,9 @@ describe("agy-pele bundled MCP App server (zero runtime deps)", () => {
     assert.match(item.text, /^<!doctype html>/i);
     assert.match(item.text, /id="canvas-stage"/);
     assert.match(item.text, /id="btn-refresh"/);
+    assert.match(item.text, /id="node-popover"/);
+    assert.match(item.text, /id="pivot-chip"/);
+    assert.match(item.text, /id="btn-undo"/);
     assert.doesNotMatch(item.text, /<(?:script|link)[^>]+(?:src|href)\s*=\s*["']https?:/i);
   });
 
@@ -393,5 +409,118 @@ describe("agy-pele bundled MCP App server (zero runtime deps)", () => {
       await xdgClient?.close();
       await rm(xdgRoot, { recursive: true, force: true });
     }
+  });
+
+  it("validates mutated flowchart-editor outputs via obsidianmd/pele and supports agent get_diagram read-back with %% PIVOT", async () => {
+    const initialMermaid = [
+      "flowchart TD",
+      '  subgraph Core["核心问题域"]',
+      '    Q0(("核心问题：如何设计系统？<br/>(v1)"))',
+      "  end",
+      '  Q1["前置约束：延迟预算 [p99<50ms]"] -->|"约束"| Q0',
+      '  Q0 -.->|"假设"| Q2{"验证路径"}',
+    ].join("\n");
+
+    const rendered = await client.request("tools/call", {
+      name: "render_mermaid",
+      arguments: {
+        title: "问题图谱工作流",
+        mermaid: initialMermaid,
+        preset: "obsidian",
+      },
+    });
+    assert.ok(!rendered.isError, `Initial render failed: ${JSON.stringify(rendered)}`);
+    const diagramId = rendered.structuredContent?.active?.id;
+    assert.ok(diagramId);
+    assert.equal(rendered.structuredContent?.active?.pivot, null);
+
+    // Run every core flowchart-editor mutation and verify every stage passes server-side Pele validation
+    const steps = [
+      (s) => updateNodeLabel(s, "Q0", '核心问题："为什么" (v2): [关键]<br/>第二行'),
+      (s) => addUpstreamNode(s, "Q0", "前置问题：数据一致性边界 (强/弱)", "前置依赖", false),
+      (s) => addDownstreamNode(s, "Q0", "衍生问题：缓存穿透与降级策略", "待探索", true),
+      (s) => setPivotNode(s, "Q4"),
+      (s) => deleteNode(s, "Q2"),
+    ];
+
+    let current = initialMermaid;
+    let lastRevision = rendered.structuredContent?.revision;
+    for (const mutate of steps) {
+      current = mutate(current);
+      const saved = await client.request("tools/call", {
+        name: "app_save_diagram",
+        arguments: {
+          id: diagramId,
+          title: "问题图谱工作流",
+          mermaid: current,
+          preset: "obsidian",
+        },
+      });
+      assert.ok(!saved.isError, `Pele validation failed for mutated source:\n${current}\nError: ${JSON.stringify(saved)}`);
+      assert.equal(saved.structuredContent?.active?.id, diagramId);
+      assert.ok(saved.structuredContent?.active?.width > 0);
+      assert.ok(saved.structuredContent?.active?.height > 0);
+      lastRevision = saved.structuredContent?.revision;
+    }
+
+    assert.equal(getPivotNode(current), "Q4");
+
+    // Agent read-back by explicit ID
+    const readById = await client.request("tools/call", {
+      name: "get_diagram",
+      arguments: { id: diagramId },
+    });
+    assert.ok(!readById.isError, `get_diagram(id) failed: ${JSON.stringify(readById)}`);
+    assert.equal(readById.structuredContent?.diagram?.id, diagramId);
+    assert.equal(readById.structuredContent?.diagram?.mermaid, current);
+    assert.equal(readById.structuredContent?.diagram?.pivot, "Q4");
+    assert.equal(readById.structuredContent?.pivot, "Q4");
+    assert.equal(readById.structuredContent?.revision, lastRevision);
+    const textContent = readById.content?.[0]?.text || "";
+    assert.match(textContent, /pivot:\s*Q4/);
+    assert.ok(textContent.includes("%% PIVOT: Q4"));
+    assert.ok(textContent.includes('Q0(("核心问题：#quot;为什么#quot; (v2): [关键]<br/>第二行"))'));
+    assert.ok(textContent.includes('Q4["衍生问题：缓存穿透与降级策略"]'));
+    assert.doesNotMatch(textContent, /\bQ2\b/);
+
+    // Agent read-back of latest diagram (empty arguments)
+    const readLatest = await client.request("tools/call", {
+      name: "get_diagram",
+      arguments: {},
+    });
+    assert.ok(!readLatest.isError);
+    assert.equal(readLatest.structuredContent?.diagram?.id, diagramId);
+    assert.equal(readLatest.structuredContent?.pivot, "Q4");
+
+    // list_diagrams also surfaces active pivot
+    const listed = await client.request("tools/call", {
+      name: "list_diagrams",
+      arguments: { limit: 5 },
+    });
+    assert.ok(!listed.isError);
+    assert.equal(listed.structuredContent?.history?.[0]?.pivot, "Q4");
+    assert.match(listed.content?.[0]?.text || "", /pivot:\s*Q4/);
+
+    // Clearing pivot propagates cleanly to get_diagram
+    const cleared = setPivotNode(current, null);
+    const savedCleared = await client.request("tools/call", {
+      name: "app_save_diagram",
+      arguments: { id: diagramId, mermaid: cleared },
+    });
+    assert.ok(!savedCleared.isError);
+    const readCleared = await client.request("tools/call", {
+      name: "get_diagram",
+      arguments: { id: diagramId },
+    });
+    assert.ok(!readCleared.isError);
+    assert.equal(readCleared.structuredContent?.pivot, null);
+    assert.equal(readCleared.structuredContent?.diagram?.pivot, null);
+
+    // Missing diagram ID returns clean error
+    const missing = await client.request("tools/call", {
+      name: "get_diagram",
+      arguments: { id: "d_does_not_exist" },
+    });
+    assert.equal(missing.isError, true);
   });
 });

@@ -45,3 +45,29 @@ Before calling `render_mermaid`, design the Mermaid source cleanly:
 
 - `preset`: `"auto"` (matches Antigravity light/dark theme, default), `"paper"` (clean academic light), `"obsidian"` (Obsidian purple/slate), or `"dark"` (high-contrast dark).
 - Calling `render_mermaid` again in the same conversation updates the open side pane in place and appends to history.
+
+## Interactive Flowchart Editing & Pivot Read-Back
+
+When `render_mermaid` renders a `flowchart` / `graph`, users can click any rendered SVG node directly in the Pele Diagrams side pane to:
+
+- **Edit node label** inline (preserves the node's exact shape, including `Q0(("..."))` center nodes).
+- **Add upstream (`+ 前置问题`) or downstream (`+ 衍生问题`) linked nodes** with optional edge labels and solid (`-->`) or dashed (`-.->`) arrows (`Q<n>` auto-increments to `Q<max+1>`; otherwise `N<max+1>`).
+- **Mark or clear a Pivot center** (`★ 设为 Pivot 中心`), written to the Mermaid source as a single canonical comment line:
+  ```mermaid
+  %% PIVOT: Q2
+  ```
+- **Delete nodes** (pruning incident edges cleanly) with **Undo** (`↩ Undo` / `Ctrl/Cmd+Z`).
+
+Every confirmed edit re-renders immediately and persists via `app_save_diagram`.
+
+### Reading Back User Edits (`get_diagram`)
+
+To inspect user edits or read the active Pivot marker without re-triggering the side pane UI, call **`get_diagram`**:
+
+```json
+{ "id": "d_..." }
+```
+
+- Omit `id` (`{}`) to read the most recently saved/edited diagram.
+- Returns the full latest `mermaid` source, file `revision`, and parsed `pivot` (`string | null` from `%% PIVOT: <nodeId>`) in both `content` text and `structuredContent.diagram`.
+- `list_diagrams` also surfaces `pivot` in each saved diagram summary.
