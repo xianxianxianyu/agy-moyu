@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import { existsSync, watch as fsWatch } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import http from "node:http";
@@ -409,13 +410,26 @@ export async function createConsoleServer(options = {}) {
   };
 }
 
+function openUrlInBrowser(url) {
+  const platform = process.platform;
+  const cmd = platform === "darwin" ? "open" : platform === "win32" ? "cmd" : "xdg-open";
+  const args = platform === "win32" ? ["/c", "start", "", url] : [url];
+  try {
+    const child = spawn(cmd, args, { stdio: "ignore", detached: true });
+    child.unref();
+  } catch {
+    // ignore browser launch errors on headless environments
+  }
+}
+
 function parseCliArgs(argv) {
   const opts = {
-    vaultRoot: path.join(os.homedir(), ".moyu", "vault"),
+    vaultRoot: process.env.MOYU_VAULT_ROOT || path.join(os.homedir(), ".moyu", "vault"),
     extraRoots: [],
     port: 3847,
     host: "127.0.0.1",
     repoRoot: DEFAULT_REPO_ROOT,
+    open: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -439,10 +453,13 @@ function parseCliArgs(argv) {
       opts.host = arg.slice("--host=".length);
     } else if (arg === "--repo-root" && argv[i + 1]) {
       opts.repoRoot = argv[++i];
+    } else if (arg === "--open") {
+      opts.open = true;
     } else if (arg === "--help" || arg === "-h") {
-      console.log(`moyu-console — Local Knowledge Vault & Plugin Governance Console
+      console.log(`moyu ui — Local Knowledge Vault & Plugin Governance Console
 
 Usage:
+  moyu ui [options]
   node packages/moyu-console/server.mjs [options]
 
 Options:
@@ -450,6 +467,7 @@ Options:
   --extra-roots <dirs>   Comma-separated extra vault roots (e.g. .research)
   --port <num>           HTTP port (default: 3847)
   --host <addr>          Bind address (default: 127.0.0.1)
+  --open                 Automatically open the console URL in your browser
   --repo-root <dir>      agy-moyu monorepo root
 `);
       process.exit(0);
@@ -467,6 +485,9 @@ if (isMain) {
       console.log(`[moyu-console] vault root: ${inst.vaultRoot}`);
       if (inst.extraRoots.length > 0) {
         console.log(`[moyu-console] extra roots: ${inst.extraRoots.join(", ")}`);
+      }
+      if (opts.open) {
+        openUrlInBrowser(inst.url);
       }
       const shutdown = async () => {
         await inst.close();

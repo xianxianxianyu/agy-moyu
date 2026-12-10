@@ -25,6 +25,7 @@ function main() {
   let failures = 0;
   const testFiles = [
     'packages/agy-updater/test/updater.test.mjs',
+    'packages/moyu-console/test/console.test.mjs',
     'scripts/test/scripts.test.mjs',
   ];
 

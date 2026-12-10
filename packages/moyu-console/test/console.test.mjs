@@ -377,7 +377,7 @@ describe("packages/moyu-console local server & API", () => {
     const seed = await res.json();
     assert.equal(seed.focal_node.id, "Q5");
     assert.ok(Array.isArray(seed.bridge_edges) && seed.bridge_edges.length >= 3);
-    assert.match(seed.cliCommand, /qgraph\.py pivot/);
+    assert.match(seed.cliCommand, /qgraph(?:\.py)? pivot/);
     assert.match(seed.promptTemplate, /Q5/);
   });
 
@@ -458,5 +458,59 @@ describe("packages/moyu-console local server & API", () => {
     await readUntil((buf) => buf.includes('"type":"vault-changed"'));
     assert.ok(buffer.includes('"type":"vault-changed"'));
     controller.abort();
+  });
+
+  it("reads qgraph meta.json pivot_history and quick.py reused_from_vault fields", async () => {
+    const v3 = path.join(vaultRoot, "pivot-history-reuse");
+    await mkdir(v3, { recursive: true });
+    await writeFile(
+      path.join(v3, "graph.mmd"),
+      `flowchart TD\n  Q0(("跨库复用验证"))\n  Q1["复用证据核对"] --> Q0\n`,
+      "utf8",
+    );
+    await writeFile(
+      path.join(v3, "meta.json"),
+      JSON.stringify(
+        {
+          pivot_history: [
+            { pivot_node: "Q1", merged_at: "2026-12-10T01:00:00Z", added_nodes: ["Q2", "Q3"], view_path: "views/Q1.md" },
+            { pivot_node: "Q2", merged_at: "2026-12-10T02:00:00Z", added_nodes: ["Q4"], view_path: "views/Q2.md" },
+          ],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    await writeFile(
+      path.join(v3, "evidence.jsonl"),
+      `${JSON.stringify({
+        evidence_id: "E01",
+        title: "Prior Evidence",
+        url: "https://example.com/prior",
+        sources: ["web"],
+        question_ids: ["Q1"],
+        reused_from_vault: "kv-cache-serving",
+      })}\n`,
+      "utf8",
+    );
+
+    const listRes = await fetch(`${instance.url}/api/vaults`);
+    assert.equal(listRes.status, 200);
+    const listData = await listRes.json();
+    const item = listData.vaults.find((v) => v.slug === "pivot-history-reuse");
+    assert.ok(item);
+    assert.equal(item.pivotCount, 2);
+    assert.equal(item.pivotHistoryCount, 2);
+    assert.equal(item.reusedCount, 1);
+    assert.equal(item.reused_count, 1);
+
+    const detailRes = await fetch(`${instance.url}/api/vaults/pivot-history-reuse`);
+    assert.equal(detailRes.status, 200);
+    const detail = await detailRes.json();
+    assert.equal(detail.pivotHistory.length, 2);
+    assert.equal(detail.reusedCount, 1);
+    assert.equal(detail.evidence[0].reused_from_vault, "kv-cache-serving");
+    assert.equal(detail.evidence[0].reused_from, "kv-cache-serving");
   });
 });

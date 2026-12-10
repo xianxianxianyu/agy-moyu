@@ -198,9 +198,10 @@ describe('moyu bin alias & capabilities manifest', () => {
       assert.deepEqual(cap.aliases, ['moyu', 'agy-moyu']);
       assert.equal(cap.default_vault_root, customVaultRoot);
       assert.equal(cap.vault_root_source, 'env');
-      for (const cmd of ['search', 'qgraph', 'pele', 'brief', 'orca', 'capabilities', 'doctor', 'install']) {
+      for (const cmd of ['ui', 'search', 'qgraph', 'pele', 'brief', 'orca', 'capabilities', 'doctor', 'install']) {
         assert.ok(cap.commands[cmd], `capabilities.commands missing ${cmd}`);
       }
+      assert.equal(cap.runtime.web_console, true);
       assert.equal(typeof cap.providers.exa.ready, 'boolean');
       assert.equal(cap.providers.exa.key_configured, true);
       assert.equal(cap.providers.exa.source, 'env');
@@ -208,6 +209,15 @@ describe('moyu bin alias & capabilities manifest', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('routes moyu ui --help cleanly to packages/moyu-console/server.mjs', () => {
+    const res = spawnSync(process.execPath, [cliPath, 'ui', '--help'], {
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /--vault-root/);
+    assert.match(res.stdout, /--open/);
   });
 });
 

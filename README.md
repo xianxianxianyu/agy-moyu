@@ -49,14 +49,18 @@ AGY_MOYU_DIR=/data/Project/agy-moyu curl -fsSL https://raw.githubusercontent.com
 
 Only the research skills (`quick-research` / `topic-research` and `agy-moyu search`) optionally use external search/paper keys stored outside git in **`~/.config/secrets/keys.env`** (`chmod 600`, environment variables take precedence, and keyless fallbacks exist if unset).
 
-Run fast multi-source search or inspect/configure keys anytime:
+Run fast multi-source search, manage question-graph vaults, render Pele diagrams, or launch the local Web Console anytime:
 
 ```bash
-agy-moyu search "vllm vs sglang latency"                    # Fast hourglass search across Parallel/Exa/GitHub/HN
-agy-moyu search read --store ./ev --id E01 --goal "memory"  # Zero-network verbatim drill-down from saved evidence
-agy-moyu qgraph index --store .research/kv-cache            # Compact long-term question-graph vault index (~1k tokens)
-agy-moyu keys                                               # Interactive wizard (Enter to skip/keep, "-" to clear)
-agy-moyu keys --status                                      # Masked status check
+moyu ui --open                                              # Launch local Knowledge Vault & Plugin Governance Web Console (:3847)
+moyu search "vllm vs sglang latency"                        # Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv
+moyu search read --store ~/.moyu/vault/demo --id E01        # Zero-network verbatim drill-down from saved evidence
+moyu qgraph vaults --vault-root ~/.moyu/vault               # List persistent problem vaults with Pivot & cross-vault reuse stats
+moyu qgraph index --store ~/.moyu/vault/demo                # Compact long-term question-graph vault index (~1k tokens)
+moyu pele render --file graph.mmd --format svg              # Headless obsidianmd/pele SVG / PNG / Orca-HTML rendering
+moyu brief render --input ~/.moyu/vault/demo/report.md --store ~/.moyu/vault/demo --target orca-visual
+moyu capabilities --json                                    # Machine-readable CLI manifest & provider readiness
+moyu keys [--status]                                        # Interactive key wizard or masked status check
 ```
 
 | Tier | Key Name | Purpose & Free Quota | Where to Get |

@@ -121,8 +121,15 @@ export function renderMarkdown(source) {
         i += 1;
       }
       if (i < lines.length) i += 1;
-      const langAttr = lang ? ` data-lang="${escapeHtml(lang)}"` : "";
-      out.push(`<pre class="md-pre"${langAttr}><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
+      if (lang.toLowerCase() === "mermaid") {
+        const lineCount = codeLines.filter((l) => l.trim()).length;
+        out.push(
+          `<details class="md-mermaid-folded"><summary><span class="md-mermaid-badge">Mermaid</span><span>问题图谱已在左侧画布渲染（${lineCount} 行源码）</span></summary><pre class="md-pre" data-lang="mermaid"><code>${escapeHtml(codeLines.join("\n"))}</code></pre></details>`,
+        );
+      } else {
+        const langAttr = lang ? ` data-lang="${escapeHtml(lang)}"` : "";
+        out.push(`<pre class="md-pre"${langAttr}><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
+      }
       continue;
     }
 

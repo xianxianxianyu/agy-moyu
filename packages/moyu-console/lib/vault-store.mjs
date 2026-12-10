@@ -82,16 +82,32 @@ async function readJsonlIfExists(filePath) {
 function extractReusedFrom(ev) {
   if (!ev || typeof ev !== "object") return null;
   const direct =
+    ev.reused_from_vault ||
     ev.reused_from ||
     ev.reusedFrom ||
-    ev.reused_from_vault ||
     ev.source_vault ||
+    ev.extra?.reused_from_vault ||
     ev.extra?.reused_from ||
     ev.extra?.reusedFrom ||
     ev.extra?.source_vault;
   if (typeof direct === "string" && direct.trim()) return direct.trim();
   if (ev.reused === true || ev.extra?.reused === true) return "vault";
   return null;
+}
+
+function extractPivotHistory(meta) {
+  if (!meta || typeof meta !== "object") return [];
+  if (Array.isArray(meta.pivot_history)) {
+    return meta.pivot_history.filter((entry) => entry && typeof entry === "object");
+  }
+  return [];
+}
+
+function countMetaPivots(meta) {
+  const historyLen = extractPivotHistory(meta).length;
+  const legacyLen = Array.isArray(meta?.pivots) ? meta.pivots.length : 0;
+  const numericCount = Number(meta?.pivotCount || 0);
+  return Math.max(historyLen, legacyLen, Number.isFinite(numericCount) ? numericCount : 0);
 }
 
 function extractTitleFromReport(reportMd) {
@@ -274,7 +290,8 @@ export class VaultManager {
     const draftCount = activeNodes.filter((n) => n.status === "draft" || !n.status).length;
     const fringeCount = activeNodes.filter((n) => n.role === "fringe").length;
     const reusedCount = evidenceRows.filter((ev) => Boolean(extractReusedFrom(ev))).length;
-    const metaPivots = Array.isArray(meta?.pivots) ? meta.pivots.length : Number(meta?.pivotCount || 0);
+    const pivotHistory = extractPivotHistory(meta);
+    const metaPivots = countMetaPivots(meta);
     const pivotCount = Math.max(views.length, metaPivots, parsed.pivotNode ? 1 : 0);
     const title = inferVaultTitle(slug, meta, reportMd, parsed);
     const updatedAt = await computeLatestMtime(vaultPath, views);
@@ -289,7 +306,9 @@ export class VaultManager {
       fringeCount,
       evidenceCount: evidenceRows.length,
       reusedCount,
+      reused_count: reusedCount,
       pivotCount,
+      pivotHistoryCount: pivotHistory.length,
       pivotNode: parsed.pivotNode,
       updatedAt,
     };
@@ -320,11 +339,18 @@ export class VaultManager {
     const rawMmd = graphMmd || "";
     const parsed = parseQuestionGraph(rawMmd);
     const nodes = mergeNodesWithRecords(parsed, nodeRows);
-    const evidence = evidenceRows.map((ev) => ({
-      ...ev,
-      evidence_id: ev.evidence_id || ev.id || "",
-      reused_from: extractReusedFrom(ev),
-    }));
+    const evidence = evidenceRows.map((ev) => {
+      const reusedFrom = extractReusedFrom(ev);
+      return {
+        ...ev,
+        evidence_id: ev.evidence_id || ev.id || "",
+        reused_from: reusedFrom,
+        reused_from_vault: reusedFrom,
+      };
+    });
+    const reusedCount = evidence.filter((ev) => Boolean(ev.reused_from_vault)).length;
+    const pivotHistory = extractPivotHistory(meta);
+    const pivotCount = Math.max(views.length, countMetaPivots(meta), parsed.pivotNode ? 1 : 0);
 
     const focusNodeId = options.focus ? String(options.focus).trim() : null;
     const depth = Number(options.depth) === 2 ? 2 : 1;
@@ -366,6 +392,10 @@ export class VaultManager {
       nodes,
       edges: parsed.edges,
       pivotNode: parsed.pivotNode,
+      pivotCount,
+      pivotHistory,
+      reusedCount,
+      reused_count: reusedCount,
       evidence,
       reportMd: reportMd || "",
       views,
@@ -554,7 +584,7 @@ export class VaultManager {
     if (nodeId) args.push("--node", String(nodeId));
     const seed = await this.runQgraph(args);
     const focal = seed.focal_node?.id || nodeId || "";
-    const cliCommand = `python3 plugins/pstack/skills/topic-research/scripts/ops/qgraph.py pivot --store "${vaultPath}"${focal ? ` --node ${focal}` : ""}`;
+    const cliCommand = `moyu qgraph pivot --store "${vaultPath}"${focal ? ` --node ${focal}` : ""}`;
     const promptTemplate = focal
       ? `请以知识库 "${slug}" 中的节点 ${focal}（${seed.focal_node?.question || ""}）作为 Pivot 中心展开下一轮研究，先读取 1-hop seed，再围绕该问题生成聚焦子图并合并回主图。`
       : "";
@@ -619,8 +649,9 @@ export class VaultManager {
         "--question-id",
         target.id,
       ];
-      if (supportsReuse && existsSync(this.vaultRoot)) {
-        args.push("--reuse-from", this.vaultRoot);
+      const reuseRoots = this.getAllRoots().filter((root) => existsSync(root));
+      if (supportsReuse && reuseRoots.length > 0) {
+        args.push("--reuse-from", reuseRoots.join(","));
       }
 
       let quickPayload = null;
@@ -682,6 +713,7 @@ export class VaultManager {
       hydrated.push({
         nodeId: target.id,
         itemsCount: items.length,
+        reusedCount: Number(quickPayload?.reuse?.reused_count || 0),
         evidenceIds,
         error: runError,
       });

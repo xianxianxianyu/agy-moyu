@@ -557,7 +557,7 @@ function renderActiveVault({ fit = true } = {}) {
 
   // Inspector counters
   el.tabEvidenceCount.textContent = String(vault.evidence.length);
-  el.tabPivotsCount.textContent = String(vault.views.length);
+  el.tabPivotsCount.textContent = String(Math.max(vault.views.length, (vault.pivotHistory || []).length));
 
   // Report tab
   el.reportMarkdown.innerHTML = renderMarkdown(vault.reportMd);
@@ -890,9 +890,11 @@ function renderNodeAndEvidencePanel() {
   // Evidence cards
   const linkedEv = getNodeEvidence(vault, node);
   const itemsToShow = state.showAllEvidence ? vault.evidence : linkedEv;
+  const reusedShown = itemsToShow.filter((ev) => Boolean(ev.reused_from_vault || ev.reused_from)).length;
+  const reuseSuffix = reusedShown > 0 ? ` · 复用 ${reusedShown}` : "";
   el.evidenceSectionTitle.textContent = state.showAllEvidence
-    ? `全部知识库证据 (${vault.evidence.length})`
-    : `${node.id} 关联证据 (${linkedEv.length})`;
+    ? `全部知识库证据 (${vault.evidence.length}${reuseSuffix})`
+    : `${node.id} 关联证据 (${linkedEv.length}${reuseSuffix})`;
   el.btnToggleAllEvidence.textContent = state.showAllEvidence
     ? `仅看 ${node.id} 证据 (${linkedEv.length})`
     : `查看全部证据 (${vault.evidence.length})`;
@@ -907,7 +909,11 @@ function renderNodeAndEvidencePanel() {
   el.evidenceList.innerHTML = itemsToShow
     .map((ev, idx) => {
       const sources = Array.isArray(ev.sources) ? ev.sources : ev.source ? [ev.source] : [];
-      const snippetText = ev.snippet || ev.raw_text || ev.readme || "";
+      const rawSnippet = String(ev.snippet || ev.raw_text || ev.readme || "")
+        .replace(/^#{1,6}\s+/gm, "")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+      const snippetText = rawSnippet;
       const safeUrl = ev.url || ev.canonical_url || "";
       const metricsParts = [];
       if (ev.metrics?.stars != null) metricsParts.push(`★ ${ev.metrics.stars}`);
@@ -927,15 +933,15 @@ function renderNodeAndEvidencePanel() {
           <div class="evidence-meta-row">
             ${sources.map((s) => `<span class="source-tag">${escapeHtml(s)}</span>`).join("")}
             ${
-              ev.reused_from
-                ? `<span class="badge-chip emerald">复用自 ${escapeHtml(ev.reused_from)}</span>`
+              ev.reused_from_vault || ev.reused_from
+                ? `<span class="badge-chip emerald">复用自 ${escapeHtml(ev.reused_from_vault || ev.reused_from)}</span>`
                 : ""
             }
             ${metricsParts.map((m) => `<span class="muted-pill">${escapeHtml(m)}</span>`).join("")}
           </div>
           ${
             snippetText
-              ? `<div class="evidence-snippet clamped" data-snippet>${escapeHtml(snippetText)}</div>
+              ? `<div class="evidence-snippet"><div class="evidence-snippet-text clamped" data-snippet>${escapeHtml(snippetText)}</div></div>
                  ${
                    snippetText.length > 210
                      ? '<button class="link-btn" type="button" data-expand-snippet style="align-self:flex-start;">展开原文摘录</button>'
@@ -977,6 +983,24 @@ function renderPivotsPanel() {
   const vault = state.activeVault;
   if (!vault) return;
 
+  const pivotHistory = Array.isArray(vault.pivotHistory) ? vault.pivotHistory : [];
+  const historyHtml =
+    pivotHistory.length > 0
+      ? `<div class="pivot-history-strip">
+          <div class="muted-text" style="font-size:11.5px;margin-bottom:6px;">已归档 Pivot 历史（${pivotHistory.length} 次）</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+            ${pivotHistory
+              .map((ph) => {
+                const pid = ph.pivot_node || "Pivot";
+                const added = Array.isArray(ph.added_nodes) ? ph.added_nodes.length : 0;
+                const dateStr = ph.merged_at ? String(ph.merged_at).slice(0, 10) : "";
+                return `<span class="badge-chip violet">${escapeHtml(pid)}${added > 0 ? ` +${added}节点` : ""}${dateStr ? ` · ${escapeHtml(dateStr)}` : ""}</span>`;
+              })
+              .join("")}
+          </div>
+        </div>`
+      : "";
+
   if (state.pivotSeed && state.pivotSeed.focal_node) {
     const focal = state.pivotSeed.focal_node;
     const bridges = state.pivotSeed.bridge_edges || [];
@@ -997,6 +1021,7 @@ function renderPivotsPanel() {
       <div class="seed-cmd-box">
         <code class="seed-cmd-code">${escapeHtml(state.pivotSeed.cliCommand || "")}</code>
       </div>
+      ${historyHtml}
     `;
     el.pivotSeedBox.querySelector("#btn-copy-pivot-cmd")?.addEventListener("click", () => {
       void copyText(state.pivotSeed.cliCommand || "", "已复制 Pivot CLI 命令");
@@ -1008,7 +1033,8 @@ function renderPivotsPanel() {
     el.pivotSeedBox.innerHTML = `
       <div class="muted-text">
         尚未激活 <code>%% PIVOT</code> 中心节点。点击画布任意节点并选择 <strong>★ 设为 Pivot 新中心</strong>，即可生成 O(1) 1-hop Seed 上下文。
-      </div>`;
+      </div>
+      ${historyHtml}`;
   }
 
   const views = vault.views || [];

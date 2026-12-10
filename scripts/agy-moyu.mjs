@@ -3,6 +3,8 @@
  * Unified CLI entrypoint for `moyu` / `agy-moyu`.
  *
  * Subcommands:
+ *   moyu ui [--port 3847] [--vault-root ~/.moyu/vault] [--open]
+ *                                                  Launch local web knowledge vault & plugin governance console
  *   moyu search <query|--objective ...|read ...>   Fast multi-source hourglass search & evidence drill-down
  *   moyu qgraph <sync|plan|record|index|pivot|merge-pivot|check-report|vaults|focus|reuse-check>
  *                                                  Mermaid question-graph vault & pivot engine
@@ -19,7 +21,7 @@
  *   moyu release [--dry-run|--push]                Run tests, bump changed plugins + registry, tag & push
  */
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,6 +54,7 @@ const qgraphScript = path.join(
   'qgraph.py'
 );
 const peleRenderBundle = path.join(repoRoot, 'plugins', 'pele', 'dist', 'render.mjs');
+const consoleServerScript = path.join(repoRoot, 'packages', 'moyu-console', 'server.mjs');
 
 const ROUTES = {
   pele: { script: path.join('lib', 'pele-cli.mjs'), extra: [] },
@@ -132,6 +135,10 @@ function buildCapabilitiesManifest(env = process.env) {
     vault_root_source: vault.source,
     pele_data_dir: resolvePeleDataDir('', env),
     commands: {
+      ui: {
+        description: 'Launch local web knowledge vault & plugin governance console (moyu-console)',
+        options: ['--port', '--host', '--vault-root', '--extra-roots', '--open'],
+      },
       search: {
         description: 'Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv with cross-vault reuse & drill-down',
         subcommands: ['search', 'read', 'drill-down'],
@@ -196,6 +203,7 @@ function buildCapabilitiesManifest(env = process.env) {
       node: process.version,
       python3: pythonReady,
       pele_headless: existsSync(peleRenderBundle),
+      web_console: existsSync(consoleServerScript),
       chrome_png: chromeReady,
     },
   };
@@ -208,6 +216,8 @@ Usage:
   moyu <command> [options]
 
 Commands:
+  ui [--port 3847] [--vault-root ...] [--open]
+                                 Launch local web knowledge vault & plugin governance console
   search <query|--objective ...> Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv (or \`search read --store ...\`)
   qgraph <subcommand> [...]      Mermaid question-graph vault engine (sync/plan/record/index/pivot/merge-pivot/check-report/vaults/focus/reuse-check)
   pele <render|edit|get|list>    Headless obsidianmd/pele SVG/PNG/Orca-HTML renderer & flowchart editor
@@ -246,7 +256,34 @@ if (cmd === 'capabilities') {
   process.exit(0);
 }
 
-if (cmd === 'search' || cmd === 'qgraph') {
+if (cmd === 'ui') {
+  if (!existsSync(consoleServerScript)) {
+    console.error(`[agy-moyu ui] Missing console server script: ${consoleServerScript}`);
+    process.exit(1);
+  }
+  const child = spawn(process.execPath, [consoleServerScript, ...rest], {
+    stdio: 'inherit',
+  });
+  const forward = (sig) => {
+    if (!child.killed) {
+      try {
+        child.kill(sig);
+      } catch {
+        // ignore
+      }
+    }
+  };
+  process.on('SIGINT', () => forward('SIGINT'));
+  process.on('SIGTERM', () => forward('SIGTERM'));
+  child.on('exit', (code, signal) => {
+    if (signal) process.kill(process.pid, signal);
+    process.exit(code ?? 0);
+  });
+  child.on('error', (err) => {
+    console.error(`[agy-moyu ui] Failed to start console server: ${err.message}`);
+    process.exit(1);
+  });
+} else if (cmd === 'search' || cmd === 'qgraph') {
   const targetScript = cmd === 'search' ? quickSearchScript : qgraphScript;
   if (!existsSync(targetScript)) {
     console.error(`[agy-moyu ${cmd}] Missing operator script: ${targetScript}`);
@@ -260,16 +297,16 @@ if (cmd === 'search' || cmd === 'qgraph') {
     process.exit(1);
   }
   process.exit(pyRes.status ?? 1);
-}
+} else {
+  const route = ROUTES[cmd];
+  if (!route) {
+    console.error(`Unknown command: ${cmd}\n`);
+    printHelp();
+    process.exit(1);
+  }
 
-const route = ROUTES[cmd];
-if (!route) {
-  console.error(`Unknown command: ${cmd}\n`);
-  printHelp();
-  process.exit(1);
+  const res = spawnSync(process.execPath, [path.join(scriptsDir, route.script), ...route.extra, ...rest], {
+    stdio: 'inherit',
+  });
+  process.exit(res.status ?? 1);
 }
-
-const res = spawnSync(process.execPath, [path.join(scriptsDir, route.script), ...route.extra, ...rest], {
-  stdio: 'inherit',
-});
-process.exit(res.status ?? 1);
