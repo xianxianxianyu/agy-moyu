@@ -5,12 +5,23 @@ Interactive Mermaid question-graph retrieval loop backed by a plain-file persist
 ## Core Paradigm & 4-Shape Anchor Rule
 
 - **Question nodes, logical edges:** Every Mermaid `flowchart TD` node is one concrete, self-contained search question (never a vague noun topic); edges encode causal/prerequisite/contrast/consequence links: `Q_up -->|"前提/原因"| Q0(("中心原问")) -->|"方案/后果/排雷"| Q_down`, with `-.->` for lateral contrast or unverified fringe leads.
-- **First-draft cap:** Strictly **6–9 nodes** so the user can scan and edit in one glance.
+- **Balanced first-draft budget:** **7–11 nodes** so the user can scan and edit in one glance — reserve **3–5 upstream prerequisite questions** whenever the problem has non-trivial premises, hidden constraints, or causal dependencies (avoid lopsided 2-up / 7-down drafts).
 - **Adapt the anchor shape to the prompt:**
-  - *Single clear question:* One `Q0(("..."))` center + 1–2 upstream constraint/premise questions + 3–4 downstream mechanism, tradeoff, and pitfall questions.
-  - *Multi-object comparison:* 2–3 parallel `Q0a(("..."))` / `Q0b(("..."))` centers connected by `-.->|"核心差异"|`, sharing upstream constraints and downstream failure modes.
+  - *Single clear question:* One `Q0(("..."))` center + 3–5 decision-pivotal upstream premise/constraint/causal questions (including 2-layer upstream chains where warranted) + 3–5 downstream mechanism, tradeoff, and pitfall questions.
+  - *Multi-object comparison:* 2–3 parallel `Q0a(("..."))` / `Q0b(("..."))` centers connected by `-.->|"核心差异"|`, sharing upstream decision criteria/hard constraints and downstream failure modes.
   - *Tangled multi-question ask:* Split into separate centers linked by explicit dependency/ordering edges instead of stuffing multiple questions into one node.
-  - *Fuzzy / exploratory ask ("I don't quite know what I want yet"):* Place 1–2 upstream pain-point hypotheses feeding into 3 diverging downstream exploration questions so the user can prune directly in Pele via click/delete.
+  - *Fuzzy / exploratory ask ("I don't quite know what I want yet"):* Place 2–4 upstream true-goal / premise-testing questions feeding into 3 diverging downstream exploration questions so the user can prune directly in Pele via click/delete.
+
+## 如何深挖前置问题（反逻辑惯性 · 非固定模板）
+
+- **打破逻辑惯性（Logical Inertia）：** 模型起草问题图时极易直奔下游方案与实现细节，只在上游随手敷衍 1–2 个平淡的背景科普节点，导致整张图头轻脚重、建立在未经检验的假设上。
+- **核心原则 — 倒推否决法（Reverse Decision-Pivotal Probing）：** 不要顺着问“有哪些背景知识”，而要从中心问题往回倒推：**“哪条未经证实的前提、隐性硬约束或前置因果机制——一旦答案反转——会直接推翻或改写我们的下游选型？”** 只有具备**决策翻转力**的问题才配进入上游。
+- **5 个可选上游探针透镜（非固定模板，按具体问题动态挑选最锋利的 2–4 个，严禁机械凑齐 5 个）：**
+  1. **拆前提（隐含假设检验）：** 原问题是否暗含未经证实的前提、过时默认或伪二分法？
+  2. **挖真动机（表层症状 vs 真实目标）：** 用户提的是手段或表象，背后真正要解的根目标或瓶颈是什么？
+  3. **探硬边界（运行条件与一票否决红线）：** 规模、延迟、沙盒/权限限制、维护成本中哪条硬约束会直接淘汰主流方案？
+  4. **溯前置因果（机制与历史依赖）：** 要看懂中心问题，必须先弄清哪一层底层机制或演化根因？**明确允许前因本身长成 2 层因果链**（`深层根因 --> 直接诱因 --> 中心问题`），打破“前因永远只并列放 2 个扁平节点”的毛病。
+  5. **定裁决标尺（判胜负的观测标准）：** 拿什么可实测指标、真实负载或反例来区分下游方案优劣，而不是停留在口头定性？
 
 ## Vault Layout (`.research/<slug>/`)
 
@@ -25,7 +36,7 @@ Interactive Mermaid question-graph retrieval loop backed by a plain-file persist
 
 ## Execution Loop
 
-1. **Draft & Show in Pele:** Draft the 6–9 node `flowchart TD` and call `agy-pele` `render_mermaid(title="Question Graph — <slug>", mermaid="...")` (save the returned `id`; if the Pele side pane is unavailable, fall back cleanly to a fenced ```` ```mermaid ```` block in chat).
+1. **Draft & Show in Pele:** Draft the balanced 7–11 node `flowchart TD` (after applying Reverse Decision-Pivotal Probing above) and call `agy-pele` `render_mermaid(title="Question Graph — <slug>", mermaid="...")` (save the returned `id`; if the Pele side pane is unavailable, fall back cleanly to a fenced ```` ```mermaid ```` block in chat).
 2. **Human Edit Gate:** Pause briefly for user edits—clicking nodes in Pele to edit labels, add upstream/downstream questions, delete irrelevant branches, or mark `★ 设为 Pivot 中心`, or replying in chat. Once confirmed, read back the latest edited Mermaid via `agy-pele` `get_diagram({ id })` (or `{}` for latest) and sync it into the vault:
    ```bash
    agy-moyu qgraph sync --store .research/<slug> --mermaid-file /tmp/graph.mmd

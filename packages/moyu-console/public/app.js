@@ -13,12 +13,25 @@ const STATUS_LABELS = {
   gap: "信息缺口",
 };
 
-const ROLE_LABELS = {
-  center: "核心问题",
-  up: "前置问题",
-  down: "衍生推导",
-  fringe: "探索边缘",
+const SOURCE_DISPLAY = {
+  arxiv: "arXiv",
+  github: "GitHub",
+  exa: "Exa",
+  hn: "HN",
+  parallel: "Parallel",
+  web: "Web",
+  pubmed: "PubMed",
+  biorxiv: "bioRxiv",
+  openalex: "OpenAlex",
 };
+
+const ICON_SUN = `<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="9" cy="9" r="3.2"/><path d="M9 2v1.6M9 14.4V16M2 9h1.6M14.4 9H16M4.05 4.05l1.13 1.13M12.82 12.82l1.13 1.13M13.95 4.05l-1.13 1.13M5.18 12.82l-1.13 1.13"/></svg>`;
+const ICON_MOON = `<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 11.2A5.8 5.8 0 0 1 6.8 3.5a6.2 6.2 0 1 0 7.7 7.7Z"/></svg>`;
+
+function formatSourceLabel(raw) {
+  const key = String(raw || "").trim().toLowerCase();
+  return SOURCE_DISPLAY[key] || String(raw || "").trim();
+}
 
 const state = {
   view: "vaults", // "vaults" | "system"
@@ -63,9 +76,7 @@ const el = {
   btnTheme: document.getElementById("btn-theme"),
   themeIcon: document.getElementById("theme-icon"),
   ssePill: document.getElementById("sse-pill"),
-  sseText: document.getElementById("sse-text"),
 
-  vaultCountPill: document.getElementById("vault-count-pill"),
   vaultFilter: document.getElementById("vault-filter"),
   vaultList: document.getElementById("vault-list"),
 
@@ -74,22 +85,17 @@ const el = {
   canvasTransform: document.getElementById("canvas-transform"),
   canvasStage: document.getElementById("canvas-stage"),
   canvasEmpty: document.getElementById("canvas-empty"),
-  btnFocusAll: document.getElementById("btn-focus-all"),
-  btnFocus1: document.getElementById("btn-focus-1"),
-  btnFocus2: document.getElementById("btn-focus-2"),
   btnZoomOut: document.getElementById("btn-zoom-out"),
   btnZoomIn: document.getElementById("btn-zoom-in"),
   btnZoomFit: document.getElementById("btn-zoom-fit"),
-  zoomReadout: document.getElementById("zoom-readout"),
+  undoDivider: document.getElementById("undo-divider"),
   btnUndo: document.getElementById("btn-undo"),
-  graphMetaChip: document.getElementById("graph-meta-chip"),
+  focusExitPill: document.getElementById("focus-exit-pill"),
   pivotBanner: document.getElementById("pivot-banner"),
   pivotBannerText: document.getElementById("pivot-banner-text"),
 
   nodePopover: document.getElementById("node-popover"),
-  popNodeId: document.getElementById("pop-node-id"),
-  popNodeStatus: document.getElementById("pop-node-status"),
-  popNodeEvCount: document.getElementById("pop-node-ev-count"),
+  popNodeTitle: document.getElementById("pop-node-title"),
   popClose: document.getElementById("pop-close"),
   popEditForm: document.getElementById("pop-edit-form"),
   popLabelInput: document.getElementById("pop-label-input"),
@@ -109,8 +115,6 @@ const el = {
   rightResizer: document.getElementById("right-resizer"),
   rightInspector: document.getElementById("right-inspector"),
   inspTabs: document.querySelectorAll(".insp-tab"),
-  tabEvidenceCount: document.getElementById("tab-evidence-count"),
-  tabPivotsCount: document.getElementById("tab-pivots-count"),
   panelReport: document.getElementById("panel-report"),
   panelEvidence: document.getElementById("panel-evidence"),
   panelPivots: document.getElementById("panel-pivots"),
@@ -202,20 +206,6 @@ async function copyText(text, successMsg = "已复制到剪贴板") {
   }
 }
 
-function formatRelativeTime(iso) {
-  if (!iso) return "";
-  const diff = Date.now() - Date.parse(iso);
-  if (!Number.isFinite(diff) || diff < 0) return "刚刚";
-  const sec = Math.floor(diff / 1000);
-  if (sec < 60) return "刚刚";
-  const min = Math.floor(sec / 60);
-  if (min < 60) return `${min}分钟前`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}小时前`;
-  const days = Math.floor(hr / 24);
-  return `${days}天前`;
-}
-
 async function apiJson(url, options = {}) {
   const res = await fetch(url, {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
@@ -235,7 +225,7 @@ async function apiJson(url, options = {}) {
 function applyTheme(theme, reloadSvg = false) {
   state.theme = theme === "dark" ? "dark" : "paper";
   el.root.dataset.theme = state.theme;
-  el.themeIcon.textContent = state.theme === "dark" ? "🌙" : "☀️";
+  el.themeIcon.innerHTML = state.theme === "dark" ? ICON_MOON : ICON_SUN;
   localStorage.setItem("moyu.theme", state.theme);
   if (reloadSvg && state.activeSlug) {
     void loadVault(state.activeSlug, { preserveSelection: true, preserveTransform: true });
@@ -294,10 +284,9 @@ function renderVaultList() {
       )
     : state.vaults;
 
-  el.vaultCountPill.textContent = String(state.vaults.length);
   if (filtered.length === 0) {
     el.vaultList.innerHTML = `<div class="rail-empty">${
-      state.vaults.length === 0 ? "还没有知识库，点击右上角「新建问题图」开始。" : "没有匹配的知识库。"
+      state.vaults.length === 0 ? "还没有知识库，点击右上角「新建」开始。" : "没有匹配的知识库。"
     }</div>`;
     return;
   }
@@ -305,27 +294,13 @@ function renderVaultList() {
   el.vaultList.innerHTML = filtered
     .map((v) => {
       const activeClass = v.slug === state.activeSlug ? " active" : "";
-      const badges = [];
-      if (v.reusedCount > 0) {
-        badges.push(`<span class="badge-chip emerald">复用 ${v.reusedCount}</span>`);
-      }
-      if (v.pivotCount > 0) {
-        badges.push(`<span class="badge-chip violet">Pivot ×${v.pivotCount}</span>`);
-      }
-      if (v.fringeCount > 0) {
-        badges.push(`<span class="badge-chip neutral">探索 ${v.fringeCount}</span>`);
-      }
+      const pivotHint = v.pivotNode
+        ? '<span class="vault-card-sub">★ 正在延伸</span>'
+        : "";
       return `
         <button class="vault-card${activeClass}" type="button" data-slug="${escapeHtml(v.slug)}">
-          <div class="vault-card-top">
-            <span class="vault-card-title">${escapeHtml(v.title)}</span>
-            <span class="vault-card-time">${escapeHtml(formatRelativeTime(v.updatedAt))}</span>
-          </div>
-          <div class="vault-card-stats">
-            <span>已核实 <strong>${v.verifiedCount}/${v.nodesCount}</strong></span>
-            <span>证据 ${v.evidenceCount}</span>
-          </div>
-          ${badges.length > 0 ? `<div class="vault-card-badges">${badges.join("")}</div>` : ""}
+          <span class="vault-card-title">${escapeHtml(v.title)}</span>
+          ${pivotHint}
         </button>`;
     })
     .join("");
@@ -388,7 +363,6 @@ function setTransform(scale, tx, ty) {
   state.tx = tx;
   state.ty = ty;
   el.canvasTransform.style.transform = `translate3d(${state.tx.toFixed(1)}px, ${state.ty.toFixed(1)}px, 0) scale(${state.scale.toFixed(4)})`;
-  el.zoomReadout.textContent = `${Math.round(state.scale * 100)}%`;
 }
 
 function fitToView() {
@@ -399,9 +373,9 @@ function fitToView() {
 
   const naturalW = Math.max(vault.svgWidth || 400, 1);
   const naturalH = Math.max(vault.svgHeight || 300, 1);
-  const padTop = 76;
-  const padBottom = 46;
-  const padX = 40;
+  const padTop = 62;
+  const padBottom = 42;
+  const padX = 36;
   const availW = Math.max(rect.width - padX * 2, 80);
   const availH = Math.max(rect.height - padTop - padBottom, 80);
 
@@ -510,8 +484,10 @@ function renderActiveVault({ fit = true } = {}) {
     el.canvasStage.innerHTML = "";
     el.canvasEmpty.classList.remove("hidden");
     el.pivotBanner.classList.add("hidden");
-    el.graphMetaChip.textContent = "";
+    el.focusExitPill.classList.add("hidden");
     el.btnUndo.disabled = true;
+    el.btnUndo.classList.add("hidden");
+    el.undoDivider.classList.add("hidden");
     el.reportMarkdown.innerHTML = '<div class="md-empty">请选择左侧知识库。</div>';
     el.nodeInspectorCard.innerHTML = "";
     el.evidenceList.innerHTML = "";
@@ -533,31 +509,24 @@ function renderActiveVault({ fit = true } = {}) {
     requestAnimationFrame(() => fitToView());
   }
 
-  // Top floating bar state
-  el.btnUndo.disabled = !vault.canUndo;
-  el.btnFocusAll.classList.toggle("active", state.focusDepth === 0);
-  el.btnFocus1.classList.toggle("active", state.focusDepth === 1);
-  el.btnFocus2.classList.toggle("active", state.focusDepth === 2);
+  // Minimal floating bar: show Undo cleanly only when available
+  const canUndo = Boolean(vault.canUndo);
+  el.btnUndo.disabled = !canUndo;
+  el.btnUndo.classList.toggle("hidden", !canUndo);
+  el.undoDivider.classList.toggle("hidden", !canUndo);
 
-  if (vault.focus) {
-    el.graphMetaChip.textContent = `聚焦 ${vault.focus.nodeId} · 显示 ${vault.focus.shownCount}/${vault.focus.totalNodes} 节点（折叠 ${vault.focus.hiddenCount}）`;
-  } else {
-    el.graphMetaChip.textContent = `${vault.nodes.length} 节点 · ${vault.edges.length} 关系`;
-  }
+  // Quiet focus exit pill (shown only when focused on a branch)
+  el.focusExitPill.classList.toggle("hidden", !vault.focus);
 
-  // Pivot floating pill
+  // Subtle active pivot pill (no internal node ID)
   if (vault.pivotNode) {
     const pNode = vault.nodes.find((n) => n.id === vault.pivotNode);
-    const shortQ = pNode ? pNode.question.slice(0, 26) : vault.pivotNode;
-    el.pivotBannerText.textContent = `Pivot: ${vault.pivotNode} · ${shortQ}`;
+    const shortQ = pNode ? pNode.question.slice(0, 26) : "延伸焦点";
+    el.pivotBannerText.textContent = shortQ;
     el.pivotBanner.classList.remove("hidden");
   } else {
     el.pivotBanner.classList.add("hidden");
   }
-
-  // Inspector counters
-  el.tabEvidenceCount.textContent = String(vault.evidence.length);
-  el.tabPivotsCount.textContent = String(Math.max(vault.views.length, (vault.pivotHistory || []).length));
 
   // Report tab
   el.reportMarkdown.innerHTML = renderMarkdown(vault.reportMd);
@@ -618,9 +587,7 @@ function setPopoverLinkMode(mode) {
   }
 
   el.popLinkHeading.textContent =
-    mode === "add-up"
-      ? `新增前置问题 → ${state.selectedNodeId}`
-      : `${state.selectedNodeId} → 新增衍生问题`;
+    mode === "add-up" ? "新增前置问题" : "新增衍生问题";
   el.popLinkLabel.value = "";
   el.popLinkEdge.value = "";
   el.popLinkDashed.checked = mode === "add-down";
@@ -641,16 +608,16 @@ function openNodePopover(nodeId, anchorEl) {
   decorateSvgNodes();
   renderNodeAndEvidencePanel();
 
-  el.popNodeId.textContent = node.id;
-  el.popNodeStatus.textContent = STATUS_LABELS[node.status] || node.status;
-  el.popNodeStatus.className = `status-pill ${node.status || "draft"}`;
-  const evCount = getNodeEvidence(vault, node).length;
-  el.popNodeEvCount.textContent = `${evCount} 条证据`;
+  const labelText = node.label || node.question || "";
+  el.popNodeTitle.textContent = labelText;
+  el.popLabelInput.value = labelText;
 
-  el.popLabelInput.value = node.label || node.question || node.id;
   const isPivot = vault.pivotNode === node.id;
-  el.popBtnPivot.textContent = isPivot ? "★ 取消 Pivot 中心" : "★ 设为 Pivot 新中心";
+  el.popBtnPivot.textContent = isPivot ? "★ 取消新中心" : "★ 设为新中心";
   el.popBtnPivot.classList.toggle("is-active", isPivot);
+
+  const isFocusedHere = state.focusDepth > 0 && state.focusNodeId === node.id;
+  el.popBtnFocus1.textContent = isFocusedHere ? "返回全景" : "只看相关分支";
 
   updateHydrateButtonState();
   setPopoverLinkMode(null);
@@ -674,7 +641,7 @@ function updateHydrateButtonState() {
   el.popBtnHydrate.innerHTML =
     busy && state.hydratingNodeId === state.selectedNodeId
       ? '<span class="spinner"></span><span>检索中…</span>'
-      : '<span class="btn-label">⚡ 检索此节点</span>';
+      : '<span class="btn-label">⚡ 检索</span>';
 }
 
 /* ==========================================================================
@@ -768,7 +735,7 @@ async function hydrateNode(nodeId) {
   state.hydratingNodeId = nodeId;
   updateHydrateButtonState();
   renderNodeAndEvidencePanel();
-  showToast(`正在检索 ${nodeId} 的一手证据…`, { duration: 4500 });
+  showToast("正在检索一手证据…", { duration: 4500 });
 
   try {
     const res = await apiJson(`/api/vaults/${encodeURIComponent(state.activeSlug)}/hydrate`, {
@@ -788,9 +755,9 @@ async function hydrateNode(nodeId) {
     }
     const stat = res.hydrated?.[0];
     if (stat?.error) {
-      showToast(`检索 ${nodeId} 返回提示：${stat.error}`, { duration: 4500 });
+      showToast(`检索提示：${stat.error}`, { duration: 4500 });
     } else {
-      showToast(`已完成 ${nodeId} 检索，入库 ${stat?.itemsCount || 0} 条证据`);
+      showToast("已完成检索并更新证据");
     }
   } catch (err) {
     showToast(`检索失败：${err.message}`, { duration: 4200 });
@@ -833,14 +800,16 @@ function renderNodeAndEvidencePanel() {
 
   const renderNeighbors = (edges, dir) => {
     if (edges.length === 0) return "";
-    const label = dir === "in" ? "前置依赖" : "衍生推导";
+    const label = dir === "in" ? "前因" : "后续";
     const chips = edges
       .map((e) => {
         const otherId = dir === "in" ? e.from : e.to;
         const other = nodeById.get(otherId);
         const rel = e.label ? `${e.label} · ` : "";
-        const text = `${dir === "in" ? "← " : ""}${rel}${otherId}${other ? ` ${other.question.slice(0, 18)}` : ""}${dir === "out" ? " →" : ""}`;
-        return `<button class="neighbor-chip" type="button" data-jump-node="${escapeHtml(otherId)}" title="${escapeHtml(other?.question || otherId)}">${escapeHtml(text)}</button>`;
+        const title = other ? other.question : otherId;
+        const snippet = title.length > 22 ? `${title.slice(0, 22)}…` : title;
+        const text = `${dir === "in" ? "← " : ""}${rel}${snippet}${dir === "out" ? " →" : ""}`;
+        return `<button class="neighbor-chip" type="button" data-jump-node="${escapeHtml(otherId)}" title="${escapeHtml(title)}">${escapeHtml(text)}</button>`;
       })
       .join("");
     return `<div class="causal-group"><span class="causal-label">${label}</span>${chips}</div>`;
@@ -848,24 +817,20 @@ function renderNodeAndEvidencePanel() {
 
   el.nodeInspectorCard.innerHTML = `
     <div class="node-insp-head">
-      <div class="popover-head-left">
-        <span class="mono-pill">${escapeHtml(node.id)}</span>
-        <span class="badge-chip neutral">${escapeHtml(ROLE_LABELS[node.role] || node.role)}</span>
-        <span class="status-pill ${escapeHtml(node.status)}">${escapeHtml(STATUS_LABELS[node.status] || node.status)}</span>
-        ${node.isPivot ? '<span class="badge-chip amber">★ Pivot</span>' : ""}
+      <div class="node-status-inline">
+        <i class="status-dot ${escapeHtml(node.status || "draft")}"></i>
+        <span>${escapeHtml(STATUS_LABELS[node.status] || node.status || "待检索")}</span>
+        ${node.isPivot ? '<span class="node-pivot-inline">· ★ 延伸焦点</span>' : ""}
       </div>
-      <div style="display:flex;gap:6px;">
-        <button class="btn sm" type="button" id="insp-btn-focus">1-hop</button>
-        <button class="btn sm" type="button" id="insp-btn-hydrate" ${state.hydratingNodeId ? "disabled" : ""}>
-          ${isHydrating ? '<span class="spinner"></span> 检索中' : "⚡ 检索"}
-        </button>
-      </div>
+      <button class="btn sm quiet" type="button" id="insp-btn-hydrate" ${state.hydratingNodeId ? "disabled" : ""}>
+        ${isHydrating ? '<span class="spinner"></span> 检索中' : "⚡ 检索"}
+      </button>
     </div>
     <h3 class="node-insp-question">${escapeHtml(node.question)}</h3>
     ${
       node.answer_gist
         ? `<div class="node-gist-box">${escapeHtml(node.answer_gist)}</div>`
-        : '<div class="muted-text">该节点尚未记录结论摘要，可点击「⚡ 检索」获取一手证据。</div>'
+        : '<div class="muted-text">尚未记录结论摘要，可点击「⚡ 检索」补充一手证据。</div>'
     }
     ${
       incoming.length > 0 || outgoing.length > 0
@@ -874,9 +839,6 @@ function renderNodeAndEvidencePanel() {
     }
   `;
 
-  el.nodeInspectorCard.querySelector("#insp-btn-focus")?.addEventListener("click", () => {
-    void setFocusDepth(1, node.id);
-  });
   el.nodeInspectorCard.querySelector("#insp-btn-hydrate")?.addEventListener("click", () => {
     void hydrateNode(node.id);
   });
@@ -887,21 +849,15 @@ function renderNodeAndEvidencePanel() {
     });
   });
 
-  // Evidence cards
+  // Evidence cards (calm, editorial, zero internal ID or numeric telemetry)
   const linkedEv = getNodeEvidence(vault, node);
   const itemsToShow = state.showAllEvidence ? vault.evidence : linkedEv;
-  const reusedShown = itemsToShow.filter((ev) => Boolean(ev.reused_from_vault || ev.reused_from)).length;
-  const reuseSuffix = reusedShown > 0 ? ` · 复用 ${reusedShown}` : "";
-  el.evidenceSectionTitle.textContent = state.showAllEvidence
-    ? `全部知识库证据 (${vault.evidence.length}${reuseSuffix})`
-    : `${node.id} 关联证据 (${linkedEv.length}${reuseSuffix})`;
-  el.btnToggleAllEvidence.textContent = state.showAllEvidence
-    ? `仅看 ${node.id} 证据 (${linkedEv.length})`
-    : `查看全部证据 (${vault.evidence.length})`;
+  el.evidenceSectionTitle.textContent = state.showAllEvidence ? "全部证据" : "关联证据";
+  el.btnToggleAllEvidence.textContent = state.showAllEvidence ? "仅看当前节点" : "查看全部";
 
   if (itemsToShow.length === 0) {
     el.evidenceList.innerHTML = `<div class="md-empty">${
-      state.showAllEvidence ? "当前知识库暂无入库证据。" : `节点 ${escapeHtml(node.id)} 暂无关联证据。`
+      state.showAllEvidence ? "当前知识库暂无入库证据。" : "该节点暂无关联证据。"
     }</div>`;
     return;
   }
@@ -915,36 +871,30 @@ function renderNodeAndEvidencePanel() {
         .trim();
       const snippetText = rawSnippet;
       const safeUrl = ev.url || ev.canonical_url || "";
-      const metricsParts = [];
-      if (ev.metrics?.stars != null) metricsParts.push(`★ ${ev.metrics.stars}`);
-      if (ev.published) metricsParts.push(String(ev.published).slice(0, 10));
+      const isReused = Boolean(ev.reused_from_vault || ev.reused_from);
       return `
         <article class="evidence-card" data-ev-idx="${idx}">
           <div class="evidence-card-top">
-            <div>
-              ${
-                safeUrl
-                  ? `<a class="evidence-title" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(ev.title || safeUrl)}</a>`
-                  : `<span class="evidence-title">${escapeHtml(ev.title || ev.evidence_id || "未命名证据")}</span>`
-              }
-            </div>
-            ${ev.evidence_id ? `<span class="mono-pill">${escapeHtml(ev.evidence_id)}</span>` : ""}
-          </div>
-          <div class="evidence-meta-row">
-            ${sources.map((s) => `<span class="source-tag">${escapeHtml(s)}</span>`).join("")}
             ${
-              ev.reused_from_vault || ev.reused_from
-                ? `<span class="badge-chip emerald">复用自 ${escapeHtml(ev.reused_from_vault || ev.reused_from)}</span>`
-                : ""
+              safeUrl
+                ? `<a class="evidence-title" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(ev.title || safeUrl)}</a>`
+                : `<span class="evidence-title">${escapeHtml(ev.title || "未命名证据")}</span>`
             }
-            ${metricsParts.map((m) => `<span class="muted-pill">${escapeHtml(m)}</span>`).join("")}
           </div>
+          ${
+            sources.length > 0 || isReused
+              ? `<div class="evidence-meta-row">
+                  ${sources.map((s) => `<span class="source-tag">${escapeHtml(formatSourceLabel(s))}</span>`).join("")}
+                  ${isReused ? '<span class="evidence-reuse-hint">来自过往调研</span>' : ""}
+                </div>`
+              : ""
+          }
           ${
             snippetText
               ? `<div class="evidence-snippet"><div class="evidence-snippet-text clamped" data-snippet>${escapeHtml(snippetText)}</div></div>
                  ${
                    snippetText.length > 210
-                     ? '<button class="link-btn" type="button" data-expand-snippet style="align-self:flex-start;">展开原文摘录</button>'
+                     ? '<button class="link-btn subtle" type="button" data-expand-snippet style="align-self:flex-start;">展开原文</button>'
                      : ""
                  }`
               : ""
@@ -959,7 +909,7 @@ function renderNodeAndEvidencePanel() {
       const box = card?.querySelector("[data-snippet]");
       if (!box) return;
       const expanded = !box.classList.toggle("clamped");
-      btn.textContent = expanded ? "收起原文摘录" : "展开原文摘录";
+      btn.textContent = expanded ? "收起原文" : "展开原文";
     });
   });
 }
@@ -984,17 +934,17 @@ function renderPivotsPanel() {
   if (!vault) return;
 
   const pivotHistory = Array.isArray(vault.pivotHistory) ? vault.pivotHistory : [];
+  const nodeById = new Map((vault.nodes || []).map((n) => [n.id, n]));
   const historyHtml =
     pivotHistory.length > 0
       ? `<div class="pivot-history-strip">
-          <div class="muted-text" style="font-size:11.5px;margin-bottom:6px;">已归档 Pivot 历史（${pivotHistory.length} 次）</div>
+          <div class="muted-text" style="font-size:11.5px;margin-bottom:6px;">已归档延伸方向</div>
           <div style="display:flex;flex-wrap:wrap;gap:6px;">
             ${pivotHistory
               .map((ph) => {
-                const pid = ph.pivot_node || "Pivot";
-                const added = Array.isArray(ph.added_nodes) ? ph.added_nodes.length : 0;
-                const dateStr = ph.merged_at ? String(ph.merged_at).slice(0, 10) : "";
-                return `<span class="badge-chip violet">${escapeHtml(pid)}${added > 0 ? ` +${added}节点` : ""}${dateStr ? ` · ${escapeHtml(dateStr)}` : ""}</span>`;
+                const n = nodeById.get(ph.pivot_node);
+                const label = n ? n.question.slice(0, 24) : (ph.pivot_node || "延伸专题");
+                return `<span class="source-tag">${escapeHtml(label)}</span>`;
               })
               .join("")}
           </div>
@@ -1003,36 +953,30 @@ function renderPivotsPanel() {
 
   if (state.pivotSeed && state.pivotSeed.focal_node) {
     const focal = state.pivotSeed.focal_node;
-    const bridges = state.pivotSeed.bridge_edges || [];
-    const answered = state.pivotSeed.answered_questions || [];
     el.pivotSeedBox.innerHTML = `
       <div class="node-insp-head">
-        <div class="popover-head-left">
-          <span class="badge-chip amber">★ 当前 Pivot 1-hop Seed</span>
-          <span class="mono-pill">${escapeHtml(focal.id)}</span>
-        </div>
+        <span class="node-pivot-inline">★ 当前延伸焦点</span>
         <div style="display:flex;gap:6px;">
-          <button class="btn sm" type="button" id="btn-copy-pivot-cmd">复制 CLI</button>
-          <button class="btn btn-primary sm" type="button" id="btn-copy-pivot-prompt">复制 Agent 提示词</button>
+          <button class="btn sm quiet" type="button" id="btn-copy-pivot-cmd">复制命令</button>
+          <button class="btn btn-primary sm" type="button" id="btn-copy-pivot-prompt">复制提示词</button>
         </div>
       </div>
-      <div style="font-weight:600;font-size:13.5px;">${escapeHtml(focal.question)}</div>
-      <div class="muted-text">1-hop 因果桥接：${bridges.length} 条边 · 知识库已核实防重复：${answered.length} 项</div>
+      <div style="font-weight:600;font-size:14px;line-height:1.45;">${escapeHtml(focal.question)}</div>
       <div class="seed-cmd-box">
         <code class="seed-cmd-code">${escapeHtml(state.pivotSeed.cliCommand || "")}</code>
       </div>
       ${historyHtml}
     `;
     el.pivotSeedBox.querySelector("#btn-copy-pivot-cmd")?.addEventListener("click", () => {
-      void copyText(state.pivotSeed.cliCommand || "", "已复制 Pivot CLI 命令");
+      void copyText(state.pivotSeed.cliCommand || "", "已复制延伸命令");
     });
     el.pivotSeedBox.querySelector("#btn-copy-pivot-prompt")?.addEventListener("click", () => {
-      void copyText(state.pivotSeed.promptTemplate || "", "已复制 Agent Pivot 提示词");
+      void copyText(state.pivotSeed.promptTemplate || "", "已复制延伸提示词");
     });
   } else {
     el.pivotSeedBox.innerHTML = `
       <div class="muted-text">
-        尚未激活 <code>%% PIVOT</code> 中心节点。点击画布任意节点并选择 <strong>★ 设为 Pivot 新中心</strong>，即可生成 O(1) 1-hop Seed 上下文。
+        点击画布中的任意节点并选择 <strong>★ 设为新中心</strong>，即可围绕该问题展开延伸专题。
       </div>
       ${historyHtml}`;
   }
@@ -1040,7 +984,7 @@ function renderPivotsPanel() {
   const views = vault.views || [];
   if (views.length === 0) {
     el.pivotViewsBar.innerHTML = "";
-    el.pivotViewMarkdown.innerHTML = '<div class="md-empty">当前知识库还没有 Pivot 专题视图（<code>views/*.md</code>）。</div>';
+    el.pivotViewMarkdown.innerHTML = '<div class="md-empty">当前知识库暂无延伸专题报告。</div>';
     return;
   }
 
@@ -1051,7 +995,7 @@ function renderPivotsPanel() {
   el.pivotViewsBar.innerHTML = views
     .map(
       (v) =>
-        `<button class="view-pill-btn${v.name === state.activeViewName ? " active" : ""}" type="button" data-view-name="${escapeHtml(v.name)}">${escapeHtml(v.nodeId)} · ${escapeHtml(v.title)}</button>`,
+        `<button class="view-pill-btn${v.name === state.activeViewName ? " active" : ""}" type="button" data-view-name="${escapeHtml(v.name)}">${escapeHtml(v.title)}</button>`,
     )
     .join("");
 
@@ -1318,13 +1262,13 @@ let sseRefreshTimer = null;
 
 function connectSSE() {
   if (sseSource) sseSource.close();
-  el.ssePill.className = "sse-pill connecting";
-  el.sseText.textContent = "连接中";
+  el.ssePill.className = "sse-status connecting";
+  el.ssePill.title = "正在连接本地实时同步…";
 
   sseSource = new EventSource("/api/events");
   sseSource.onopen = () => {
-    el.ssePill.className = "sse-pill live";
-    el.sseText.textContent = "实时同步";
+    el.ssePill.className = "sse-status live";
+    el.ssePill.title = "与本地知识库实时同步中";
   };
   sseSource.onmessage = (ev) => {
     try {
@@ -1343,8 +1287,8 @@ function connectSSE() {
     }
   };
   sseSource.onerror = () => {
-    el.ssePill.className = "sse-pill connecting";
-    el.sseText.textContent = "重连中";
+    el.ssePill.className = "sse-status connecting";
+    el.ssePill.title = "实时同步重连中…";
   };
 }
 
@@ -1479,9 +1423,7 @@ function setupEvents() {
   });
 
   // Canvas floating controls
-  el.btnFocusAll.addEventListener("click", () => void setFocusDepth(0));
-  el.btnFocus1.addEventListener("click", () => void setFocusDepth(1));
-  el.btnFocus2.addEventListener("click", () => void setFocusDepth(2));
+  el.focusExitPill.addEventListener("click", () => void setFocusDepth(0));
 
   el.btnZoomOut.addEventListener("click", () => {
     const r = el.canvasViewport.getBoundingClientRect();
@@ -1508,7 +1450,7 @@ function setupEvents() {
     ev.preventDefault();
     const label = el.popLabelInput.value.trim();
     if (!state.selectedNodeId || !label) return;
-    await mutateGraph({ op: "update", nodeId: state.selectedNodeId, label }, `已更新节点 ${state.selectedNodeId}`);
+    await mutateGraph({ op: "update", nodeId: state.selectedNodeId, label }, "已更新节点");
     closeNodePopover();
   });
 
@@ -1545,7 +1487,7 @@ function setupEvents() {
     const wasPivot = state.activeVault?.pivotNode === state.selectedNodeId;
     await mutateGraph(
       { op: "pivot", nodeId: state.selectedNodeId },
-      wasPivot ? "已取消 Pivot 中心" : `已将 ${state.selectedNodeId} 设为 Pivot 中心`,
+      wasPivot ? "已取消延伸中心" : "已设为延伸新中心",
       { openPivotTab: !wasPivot },
     );
     closeNodePopover();
@@ -1556,13 +1498,15 @@ function setupEvents() {
   });
 
   el.popBtnFocus1.addEventListener("click", () => {
-    if (state.selectedNodeId) void setFocusDepth(1, state.selectedNodeId);
+    if (!state.selectedNodeId) return;
+    const isFocusedHere = state.focusDepth > 0 && state.focusNodeId === state.selectedNodeId;
+    void setFocusDepth(isFocusedHere ? 0 : 1, state.selectedNodeId);
   });
 
   el.popBtnDelete.addEventListener("click", async () => {
     if (!state.selectedNodeId) return;
     const id = state.selectedNodeId;
-    await mutateGraph({ op: "delete", nodeId: id }, `已删除节点 ${id}`, { offerUndo: true });
+    await mutateGraph({ op: "delete", nodeId: id }, "已删除节点", { offerUndo: true });
   });
 
   // Inspector tabs & controls

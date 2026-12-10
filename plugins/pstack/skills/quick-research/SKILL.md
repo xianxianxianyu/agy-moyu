@@ -36,7 +36,7 @@ Translate the user's question into one structured call instead of issuing serial
 - `--entities`: explicit `owner/repo` slugs or tool names projected cleanly to GitHub and HN (never pass raw long Chinese sentences to GitHub/HN).
 - `--sources`: default `web,github,hn`; append `,arxiv` for paper-heavy topics.
 - `--deep`: omit by default (fast Exa `auto`); pass `--deep` only when fast results are too shallow.
-- `--timeout`: per-channel hard circuit-breaker (default `2.5`s; timed-out channels degrade cleanly into `warnings` without blocking surviving channels).
+- `--timeout`: per-channel hard circuit-breaker (default `8.0`s; timed-out channels degrade cleanly into `warnings` without blocking surviving channels).
 
 ```bash
 python3 ../topic-research/scripts/ops/quick.py \

@@ -215,6 +215,9 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(html, /moyu/);
     assert.match(html, /id="canvas-stage"/);
     assert.match(html, /id="search-modal"/);
+    assert.match(html, /id="focus-exit-pill"/);
+    assert.match(html, /只看相关分支/);
+    assert.doesNotMatch(html, /1-hop 聚焦|2-hop 聚焦|vault-count-pill|graph-meta-chip|tab-evidence-count/);
 
     const cssRes = await fetch(`${instance.url}/styles.css`);
     assert.equal(cssRes.status, 200);

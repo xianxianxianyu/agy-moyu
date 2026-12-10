@@ -592,6 +592,14 @@ class QuickResearchUnitTests(unittest.TestCase):
             self.assertEqual(persisted_by_url["https://bench.example.dev/radix-kv-128k"]["reused_from_evidence_id"], "E02")
             self.assertEqual(persisted_by_url["https://bench.example.dev/radix-kv-128k"]["question_ids"], ["Q2"])
 
+    def test_default_timeout_is_8_seconds_and_cli_override_works(self):
+        self.assertEqual(quick.DEFAULT_TIMEOUT, 8.0)
+        parser = quick.build_parser()
+        default_args = parser.parse_args(["search", "test query"])
+        self.assertEqual(default_args.timeout, 8.0)
+        custom_args = parser.parse_args(["search", "test query", "--timeout", "1.5"])
+        self.assertEqual(custom_args.timeout, 1.5)
+
 
 if __name__ == "__main__":
     unittest.main()

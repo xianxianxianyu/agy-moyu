@@ -43,7 +43,7 @@ for _reuse_field in ("reused_from_vault", "reused_from_evidence_id"):
         core.ITEM_ORDER = (*core.ITEM_ORDER, _reuse_field)
 
 DEFAULT_SOURCES = "web,github,hn"
-DEFAULT_TIMEOUT = 2.5
+DEFAULT_TIMEOUT = 8.0
 DEFAULT_TOP = 10
 DEFAULT_MAX_CHARS = 10000
 DEFAULT_READ_MAX_CHARS = 4000

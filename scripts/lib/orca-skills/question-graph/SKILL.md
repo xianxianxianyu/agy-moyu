@@ -9,7 +9,7 @@ Host-agnostic skill wrapper for the `agy-moyu` Question-Graph playbook (`plugins
 
 ## Core Workflow
 
-1. **Draft & Render (6–9 nodes):** Draft a `flowchart TD` where every node is a concrete search question (`Q_up --> Q0(("Center")) --> Q_down`, dashed `-.->` for fringe leads).
+1. **Draft & Render (7–11 nodes):** Draft a balanced `flowchart TD` where every node is a concrete search question (`Q_up --> Q0(("Center")) --> Q_down`, dashed `-.->` for fringe leads), with 3–5 decision-pivotal upstream prerequisite questions (including 2-layer causal chains when needed) instead of thin 1–2 background nodes.
    - Render interactively via Pele MCP (`render_mermaid`) or headlessly via `moyu pele render --file <vault>/graph.mmd --format orca-html --out <visual.html>`.
 2. **Sync & Hydrate Delta:**
    - `moyu qgraph sync --store <vault> --mermaid-file <graph.mmd>`

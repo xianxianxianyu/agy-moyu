@@ -31,8 +31,8 @@
           <span class="brand-name">moyu</span>
         </div>
         <nav class="nav-tabs" aria-label="主工作区切换">
-          <button class="nav-tab active" type="button" data-view="vaults">知识库工作台</button>
-          <button class="nav-tab" type="button" data-view="system">插件与跨端治理</button>
+          <button class="nav-tab active" type="button" data-view="vaults">知识库</button>
+          <button class="nav-tab" type="button" data-view="system">插件与治理</button>
         </nav>
       </div>
 
@@ -42,7 +42,7 @@
             <circle cx="8" cy="8" r="5.2"/>
             <path d="M12.1 12.1L15.4 15.4"/>
           </svg>
-          <span class="search-trigger-text">搜索全部知识库、问题节点与证据…</span>
+          <span class="search-trigger-text">搜索…</span>
           <kbd class="kbd-hint">⌘K</kbd>
         </button>
       </div>
@@ -52,14 +52,13 @@
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <path d="M8 3v10M3 8h10"/>
           </svg>
-          <span>新建问题图</span>
+          <span>新建</span>
         </button>
-        <button id="btn-theme" class="icon-btn" type="button" title="切换明暗主题 (Paper Light / Obsidian Dark)" aria-label="切换主题">
-          <span id="theme-icon">☀️</span>
+        <button id="btn-theme" class="icon-btn" type="button" title="切换明暗主题" aria-label="切换主题">
+          <span id="theme-icon" class="theme-icon" aria-hidden="true"></span>
         </button>
-        <div id="sse-pill" class="sse-pill connecting" title="与本地知识库实时文件同步">
+        <div id="sse-pill" class="sse-status connecting" title="正在连接实时同步…" aria-label="实时同步状态">
           <span class="sse-dot"></span>
-          <span id="sse-text">连接中</span>
         </div>
       </div>
     </header>
@@ -71,10 +70,9 @@
         <div class="rail-header">
           <div class="rail-title-row">
             <span class="rail-title">知识库</span>
-            <span id="vault-count-pill" class="pill-count">0</span>
           </div>
           <div class="rail-filter-wrap">
-            <input id="vault-filter" class="input-compact" type="search" placeholder="筛选主题或 slug…" autocomplete="off" />
+            <input id="vault-filter" class="input-compact" type="search" placeholder="筛选主题…" autocomplete="off" />
           </div>
         </div>
         <div id="vault-list" class="vault-list"></div>
@@ -82,27 +80,25 @@
 
       <!-- Center Canvas: Interactive Pele Question Graph -->
       <section id="canvas-pane" class="canvas-pane" aria-label="交互式问题图谱画布">
-        <!-- Floating Top-Left Scaling & Focus Bar -->
+        <!-- Minimal Floating Controls -->
         <div class="canvas-floating-bar">
-          <div class="segmented" role="group" aria-label="聚焦视图模式">
-            <button id="btn-focus-all" class="seg-btn active" type="button" data-depth="0">全景</button>
-            <button id="btn-focus-1" class="seg-btn" type="button" data-depth="1" title="以选中节点为中心展开 1-hop 邻域">1-hop 聚焦</button>
-            <button id="btn-focus-2" class="seg-btn" type="button" data-depth="2" title="以选中节点为中心展开 2-hop 邻域">2-hop 聚焦</button>
-          </div>
-          <div class="bar-divider"></div>
           <div class="zoom-controls" aria-label="缩放控制">
-            <button id="btn-zoom-out" class="bar-btn" type="button" title="缩小">−</button>
-            <span id="zoom-readout" class="zoom-readout">100%</span>
-            <button id="btn-zoom-in" class="bar-btn" type="button" title="放大">+</button>
+            <button id="btn-zoom-out" class="bar-btn icon-only" type="button" title="缩小">−</button>
             <button id="btn-zoom-fit" class="bar-btn" type="button" title="适应画面（或双击画布空白处）">适应画面</button>
+            <button id="btn-zoom-in" class="bar-btn icon-only" type="button" title="放大">+</button>
           </div>
-          <div class="bar-divider"></div>
-          <button id="btn-undo" class="bar-btn" type="button" disabled title="撤销上一步图谱编辑 (⌘Z)">↶ 撤销</button>
-          <span id="graph-meta-chip" class="graph-meta-chip"></span>
+          <div id="undo-divider" class="bar-divider hidden"></div>
+          <button id="btn-undo" class="bar-btn hidden" type="button" disabled title="撤销上一步图谱编辑 (⌘Z)">撤销</button>
         </div>
 
-        <!-- Floating Top-Right Active Pivot Pill -->
-        <button id="pivot-banner" class="pivot-banner hidden" type="button" title="点击查看 Pivot 1-hop Seed 与专题报告">
+        <!-- Quiet Focus Mode Exit Pill (shown only when focused on a branch) -->
+        <button id="focus-exit-pill" class="focus-exit-pill hidden" type="button" title="返回完整问题图谱">
+          <span class="focus-dot"></span>
+          <span>正在聚焦此分支 · 返回全景</span>
+        </button>
+
+        <!-- Subtle Active Pivot Pill -->
+        <button id="pivot-banner" class="pivot-banner hidden" type="button" title="查看延伸专题">
           <span class="pivot-star">★</span>
           <span id="pivot-banner-text"></span>
         </button>
@@ -116,29 +112,25 @@
             <div class="empty-card">
               <div class="empty-icon">◈</div>
               <h3>尚未选择或创建知识库</h3>
-              <p>点击右上角 <strong>+ 新建问题图</strong>，或在终端运行 <code>qgraph.py sync</code>，图谱将通过实时同步自动呈现。</p>
-              <button id="btn-empty-new" class="btn btn-primary" type="button">+ 新建问题图</button>
+              <p>点击右上角 <strong>+ 新建</strong>，或在终端运行 <code>qgraph.py sync</code>，图谱将自动同步呈现。</p>
+              <button id="btn-empty-new" class="btn btn-primary" type="button">+ 新建</button>
             </div>
           </div>
         </div>
 
-        <!-- Legend pill bottom-left -->
+        <!-- Quiet bottom-left legend -->
         <div class="canvas-legend" aria-label="图例">
           <span class="legend-item"><i class="dot verified"></i>已核实</span>
           <span class="legend-item"><i class="dot draft"></i>待检索</span>
-          <span class="legend-item"><i class="dot fringe"></i>探索衍生</span>
-          <span class="legend-item"><i class="dot pivot"></i>★ Pivot 中心</span>
+          <span class="legend-item"><i class="dot fringe"></i>延伸方向</span>
+          <span class="legend-item"><i class="dot pivot"></i>焦点</span>
         </div>
 
         <!-- Viewport-clamped Smart Node Popover -->
         <div id="node-popover" class="node-popover hidden" role="dialog" aria-label="节点快捷操作">
           <div class="popover-head">
-            <div class="popover-head-left">
-              <span id="pop-node-id" class="mono-pill"></span>
-              <span id="pop-node-status" class="status-pill"></span>
-              <span id="pop-node-ev-count" class="muted-pill"></span>
-            </div>
-            <button id="pop-close" class="icon-btn sm" type="button" title="关闭 (Esc)">×</button>
+            <span id="pop-node-title" class="popover-title"></span>
+            <button id="pop-close" class="icon-btn sm ghost" type="button" title="关闭 (Esc)">×</button>
           </div>
 
           <form id="pop-edit-form" class="pop-edit-form">
@@ -149,14 +141,14 @@
           <div class="pop-actions-grid">
             <button id="pop-btn-up" class="pop-action" type="button">+ 前置问题</button>
             <button id="pop-btn-down" class="pop-action" type="button">+ 衍生问题</button>
-            <button id="pop-btn-pivot" class="pop-action pop-pivot" type="button">★ 设为 Pivot 新中心</button>
+            <button id="pop-btn-pivot" class="pop-action pop-pivot" type="button">★ 设为新中心</button>
             <button id="pop-btn-hydrate" class="pop-action pop-hydrate" type="button">
-              <span class="btn-label">⚡ 检索此节点</span>
+              <span class="btn-label">⚡ 检索</span>
             </button>
           </div>
           <div class="pop-footer-row">
-            <button id="pop-btn-focus1" class="link-btn" type="button">聚焦 1-hop 邻域</button>
-            <button id="pop-btn-delete" class="link-btn danger" type="button">✕ 删除节点</button>
+            <button id="pop-btn-focus1" class="link-btn subtle" type="button">只看相关分支</button>
+            <button id="pop-btn-delete" class="link-btn danger" type="button">删除</button>
           </div>
 
           <!-- Inline sub-form for + 前置问题 / + 衍生问题 -->
@@ -184,14 +176,10 @@
       <!-- Right Pane: Editorial Reading & Evidence Inspector -->
       <aside id="right-inspector" class="right-inspector" aria-label="阅读与证据检查器">
         <div class="inspector-tabs" role="tablist">
-          <button class="insp-tab active" type="button" role="tab" data-tab="report">全景报告</button>
-          <button class="insp-tab" type="button" role="tab" data-tab="evidence">
-            节点证据 <span id="tab-evidence-count" class="tab-pill">0</span>
-          </button>
-          <button class="insp-tab" type="button" role="tab" data-tab="pivots">
-            Pivot 专题 <span id="tab-pivots-count" class="tab-pill">0</span>
-          </button>
-          <button class="insp-tab" type="button" role="tab" data-tab="source">Mermaid 源码</button>
+          <button class="insp-tab active" type="button" role="tab" data-tab="report">报告</button>
+          <button class="insp-tab" type="button" role="tab" data-tab="evidence">节点证据</button>
+          <button class="insp-tab" type="button" role="tab" data-tab="pivots">延伸专题</button>
+          <button class="insp-tab" type="button" role="tab" data-tab="source">Mermaid</button>
         </div>
 
         <div class="inspector-body">
@@ -205,7 +193,7 @@
             <div id="node-inspector-card" class="node-inspector-card"></div>
             <div class="evidence-section-head">
               <span id="evidence-section-title" class="section-label">关联证据</span>
-              <button id="btn-toggle-all-evidence" class="link-btn" type="button">查看全部证据</button>
+              <button id="btn-toggle-all-evidence" class="link-btn subtle" type="button">查看全部</button>
             </div>
             <div id="evidence-list" class="evidence-list"></div>
           </div>
