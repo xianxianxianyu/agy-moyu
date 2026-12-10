@@ -54,6 +54,7 @@ Run fast multi-source search or inspect/configure keys anytime:
 ```bash
 agy-moyu search "vllm vs sglang latency"                    # Fast hourglass search across Parallel/Exa/GitHub/HN
 agy-moyu search read --store ./ev --id E01 --goal "memory"  # Zero-network verbatim drill-down from saved evidence
+agy-moyu qgraph index --store .research/kv-cache            # Compact long-term question-graph vault index (~1k tokens)
 agy-moyu keys                                               # Interactive wizard (Enter to skip/keep, "-" to clear)
 agy-moyu keys --status                                      # Masked status check
 ```

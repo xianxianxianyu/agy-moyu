@@ -6,7 +6,7 @@
  *   and dignified software-engineering Chinese — zero colloquial slang and
  *   zero marketing buzzwords.
  * - Preserves canonical English titles (`titleEn`) and slash/slug identifiers
- *   across all 25 Playbooks, 37 Skills, 24 Principles, and 12 Presets.
+ *   across all 26 Playbooks, 37 Skills, 24 Principles, and 12 Presets.
  */
 
 export const SCENARIOS = [
@@ -368,10 +368,11 @@ export const CLOSE_CALLS = [
   },
   {
     id: 'research-brief-trio',
-    title: 'quick-research · topic-research · html-brief',
+    title: 'quick-research · question-graph · topic-research · html-brief',
     scenario: 'understand',
     items: [
       { ref: 'quick-research', diff: '1 分钟并行速查，直接在聊天内给出带链接的对比表与选型建议。' },
+      { ref: 'question-graph', diff: 'Mermaid 问题图谱交互编排：Pele 可视化改图、长期知识库持久化与边缘节点 Pivot 展开。' },
       { ref: 'topic-research', diff: '双钻深度调研，单文档原文取证与独立审校后落盘 report.md。' },
       { ref: 'html-brief', diff: '将长 PRD、可行性或深度调研转化为零温差、人话正交裁决的单文件交互 HTML 简报。' },
     ],
@@ -846,6 +847,29 @@ export const PLAYBOOK_META = {
     ],
     builtinSkills: ['quick-research', 'topic-research', 'unslop'],
     builtinPrinciples: ['principle-prove-it-works', 'principle-guard-the-context-window'],
+    subagents: [],
+    nativeTools: [],
+  },
+  'question-graph': {
+    titleZh: '问题图谱持久检索',
+    titleEn: 'Question Graph',
+    author: 'xianxianxianyu',
+    scenario: 'understand',
+    intensity: 'standard',
+    intensityLabel: '图谱闭环',
+    shortDesc: '交互问题图谱、增量多源取证与边缘 Pivot 扩展',
+    whenToUse: '问题模糊、多角度或需跨会话长期沉淀知识库时使用：先在 Pele 渲染 6–9 个具体检索问题节点供人工删改，再按拓扑顺序增量调用 ops/quick.py 取证落盘 .research/<slug>/，并支持对边缘节点 O(1) Pivot 展开。',
+    vsHint: { text: '若只需一次单轮速查且无需建长期库：', targetType: 'playbook', targetId: 'quick-research', targetLabel: '改用 轻量联网速查 (Quick Research)' },
+    deliverable: '.research/<slug>/ 持久知识库（graph.mmd、nodes.jsonl、evidence.jsonl、report.md 与 views/*.md）及 check-report 门禁结果',
+    stepsZh: [
+      { title: '起草问题图谱并渲染至 Pele', detail: '按四类锚点形态拟定 6–9 个具体检索问题节点，调用 render_mermaid 在侧边栏可视化展示', mounts: ['agy-pele'] },
+      { title: '人工删改确认并同步落盘', detail: '用户在 Pele 点击改文/增删节点或标记 Pivot 后，经 get_diagram 读回并运行 qgraph.py sync 无损同步', mounts: ['ops/qgraph.py'] },
+      { title: '按拓扑增量多源取证记录', detail: '用 qgraph.py plan 排序未水合节点，逐节点调 ops/quick.py --save-store 存原文并用 record 记精简结论与新发现', mounts: ['/quick-research', 'ops/quick.py'] },
+      { title: '双面交付与跨会话长时索引', detail: '按拓扑流写人话 report.md（零内部 ID 与固定四列）经 check-report 验真；后续会话用 qgraph.py index + quick.py read 召回', mounts: ['/unslop', 'prove-it-works'] },
+      { title: '边缘节点 O(1) Pivot 专题展开', detail: '读取 %% PIVOT 节点 1-hop 上下文种子，起草局部子图确认后 sync --merge 合并主图并产出 views/<Q>.md', mounts: ['guard-the-context-window'] },
+    ],
+    builtinSkills: ['quick-research', 'unslop'],
+    builtinPrinciples: ['principle-guard-the-context-window', 'principle-prove-it-works'],
     subagents: [],
     nativeTools: [],
   },

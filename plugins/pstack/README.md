@@ -23,7 +23,7 @@ Rather than wrapping Cursor instructions in a compatibility shim, every workflow
 | Conversation history, recall & eval verification | Native transcripts (`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`) & `conversation://` links |
 | Capturing learnings & managing context | `/reflect` + `/correct` paired with native **`/learn`** and **`/compact`** |
 | Model & tier configuration | `/setup-pstack` → `~/.gemini/config/rules/pstack-models.md` (`inherit` / `pro` / `flash` / `flash_lite` + live `swarm{action:"models"}`) |
-| Visual Playbook & Skill Composer UI | **`pstack Studio`** Aux Pane sidecar (`sidecars/studio/`): interactive clickable Mermaid flowcharts for all 25 playbooks, WYSIWYG Markdown composer, usage-frequency ranking, and a zero-conflict Settings center (`~/.gemini/config/pstack-studio/`) for custom playbooks, external skill folders, and principles |
+| Visual Playbook & Skill Composer UI | **`pstack Studio`** Aux Pane sidecar (`sidecars/studio/`): interactive clickable Mermaid flowcharts for all 26 playbooks, WYSIWYG Markdown composer, usage-frequency ranking, and a zero-conflict Settings center (`~/.gemini/config/pstack-studio/`) for custom playbooks, external skill folders, and principles |
 | Scripts & PR watcher | **Bun**-native (`watch-pr`, `statechart`, `worktree-audit.sh`) |
 
 ## Install
@@ -61,15 +61,16 @@ New here? Open **`pstack Studio`** in the Auxiliary Side Pane (`sidecars/studio/
 
 ## What's inside
 
-### 25 Playbooks (routed automatically by `/poteto-mode`)
+### 26 Playbooks (routed automatically by `/poteto-mode`)
 
 <details>
-<summary>All 25 playbooks</summary>
+<summary>All 26 playbooks</summary>
 
 | Playbook | Purpose |
 |---|---|
 | [investigation](./skills/poteto-mode/playbooks/investigation.md) | Read-only subsystem or root-cause questions. |
 | [quick research](./skills/poteto-mode/playbooks/quick-research.md) | Thin pointer to `/quick-research`: single-command hourglass search (`ops/quick.py` / `agy-moyu search`), top-3 GitHub auto-verification, and an in-chat dynamic comparison table. |
+| [question graph](./skills/poteto-mode/playbooks/question-graph.md) | Interactive Mermaid question-graph retrieval loop with Pele visual editing, persistent `.research/<slug>/` vaults (`ops/qgraph.py` / `agy-moyu qgraph`), delta search hydration, and edge-node Pivot expansion. |
 | [topic research](./skills/poteto-mode/playbooks/topic-research.md) | Double-diamond deep research with single-document evidence extraction and dual-track audit (`report.md`). |
 | [html brief](./skills/poteto-mode/playbooks/html-brief.md) | Turn heavy PRDs, feasibility reports, deep research, or option comparisons into a plain-language, zero-dependency interactive HTML decision brief. |
 | [bug fix](./skills/poteto-mode/playbooks/bug-fix.md) | Reproduce a defect on the real surface, binary-search root cause, fix with runtime evidence. |

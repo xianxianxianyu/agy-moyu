@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +11,8 @@ const skillDir = path.resolve(__dirname, '..');
 const scriptsDir = path.join(skillDir, 'scripts');
 const opsDir = path.join(scriptsDir, 'ops');
 const pstackDir = path.resolve(skillDir, '..', '..');
+const repoRoot = path.resolve(pstackDir, '..', '..');
+const peleDir = path.join(repoRoot, 'plugins', 'pele');
 
 function runPy(scriptPath, args = [], envExtra = {}) {
   const res = spawnSync('python3', [scriptPath, ...args], {
@@ -28,6 +30,7 @@ test('all topic-research Python scripts and top-level-await workflows compile cl
     path.join(opsDir, 'alphaxiv.py'),
     path.join(opsDir, 'doctor.py'),
     path.join(opsDir, 'quick.py'),
+    path.join(opsDir, 'qgraph.py'),
     path.join(scriptsDir, 'report.py'),
   ];
   execFileSync('python3', ['-m', 'py_compile', ...cliFiles], { stdio: 'pipe' });
@@ -84,7 +87,7 @@ test('ops/doctor.py prereqs detects missing vs ready scientific-literature plugi
 });
 
 test('ops CLIs expose clean help and JSON error contract on bad args', () => {
-  for (const name of ['web.py', 'eng.py', 'alphaxiv.py', 'doctor.py', 'quick.py']) {
+  for (const name of ['web.py', 'eng.py', 'alphaxiv.py', 'doctor.py', 'quick.py', 'qgraph.py']) {
     const help = runPy(path.join(opsDir, name), ['--help']);
     assert.equal(help.status, 0, `${name} --help failed: ${help.stderr}`);
 
@@ -98,6 +101,11 @@ test('ops CLIs expose clean help and JSON error contract on bad args', () => {
 test('ops/quick.py unit test suite passes (mocked fan-out, timeout breaker, RRF, snippet budget, evidence store & read)', () => {
   const res = runPy(path.join(__dirname, 'test_quick.py'), ['-v']);
   assert.equal(res.status, 0, `test_quick.py failed:\n${res.stdout}\n${res.stderr}`);
+});
+
+test('ops/qgraph.py unit test suite passes (sync, plan, record/discover, index, pivot, merge, check-report)', () => {
+  const res = runPy(path.join(__dirname, 'test_qgraph.py'), ['-v']);
+  assert.equal(res.status, 0, `test_qgraph.py failed:\n${res.stdout}\n${res.stderr}`);
 });
 
 test('ops/doctor.py check --offline and ledger run cleanly without network', () => {
@@ -324,6 +332,7 @@ test('research skills, playbooks, and unslop enforce implicit WWHR prose flow an
     path.join(pstackDir, 'skills', 'quick-research', 'SKILL.md'),
     path.join(pstackDir, 'skills', 'poteto-mode', 'playbooks', 'topic-research.md'),
     path.join(pstackDir, 'skills', 'poteto-mode', 'playbooks', 'quick-research.md'),
+    path.join(pstackDir, 'skills', 'poteto-mode', 'playbooks', 'question-graph.md'),
     path.join(pstackDir, 'skills', 'poteto-mode', 'playbooks', 'html-brief.md'),
   ];
   for (const file of checkedFiles) {
@@ -333,5 +342,224 @@ test('research skills, playbooks, and unslop enforce implicit WWHR prose flow an
       /What\s*\/\s*Why\s*\/\s*How\s*\/\s*Result|What\s*\|\s*Why\s*\|\s*How\s*\|\s*Result|What, Why, How, and Result/i,
       `missing WWHR relaxation guidance in ${file}`
     );
+  }
+});
+
+test('cross-plugin integration: Pele flowchart-editor + obsidianmd/pele validation + qgraph.py + quick.py vault/pivot loop', async () => {
+  const {
+    addDownstreamNode,
+    deleteNode,
+    setPivotNode,
+    updateNodeLabel,
+  } = await import(path.join(peleDir, 'shared', 'flowchart-editor.mjs'));
+
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'qg-cross-plugin-'));
+  const peleDataDir = path.join(tmp, 'pele-data');
+  const vaultDir = path.join(tmp, 'vault');
+
+  // Lightweight JSON-RPC stdio client against the bundled zero-dep Pele MCP server
+  const proc = spawn(process.execPath, [path.join(peleDir, 'dist', 'server.mjs'), `--data-dir=${peleDataDir}`], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let buf = '';
+  let nextId = 1;
+  const pending = new Map();
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', (chunk) => {
+    buf += chunk;
+    let idx;
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else resolve(msg.result);
+      }
+    }
+  });
+  const rpc = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+
+  try {
+    await rpc('initialize', {
+      protocolVersion: '2024-11-05',
+      capabilities: {},
+      clientInfo: { name: 'qg-integration-test', version: '1.0.0' },
+    });
+    proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+
+    // 1. Draft initial Chinese question graph (Q1/Q2 -> Q0 -> Q3/Q4/Q5)
+    const initialGraph = [
+      'flowchart TD',
+      '  Q1["128K 长上下文显存瓶颈在哪？"] -->|"前置约束"| Q0(("高并发推理选 vLLM 还是 SGLang？"))',
+      '  Q2["多轮对话系统提示复用率高吗？"] -->|"业务前提"| Q0',
+      '  Q0 -->|"核心机制"| Q3["PagedAttention 与 RadixAttention 差异？"]',
+      '  Q0 -->|"吞吐对比"| Q4["H100 实测吞吐差距多大？"]',
+      '  Q0 -.->|"边缘风险"| Q5["分布式多机缓存一致性怎么保障？"]',
+    ].join('\n');
+
+    // 2. Mutate via REAL Pele flowchart-editor.mjs (edit label, add downstream, delete Q2, mark %% PIVOT: Q5)
+    let edited = updateNodeLabel(initialGraph, 'Q3', 'RadixAttention 与 vLLM APC 命中率对比？');
+    edited = addDownstreamNode(edited, 'Q4', '多 LoRA 并发下内存碎片表现如何？', '衍生排雷', false);
+    edited = deleteNode(edited, 'Q2');
+    edited = setPivotNode(edited, 'Q5');
+
+    // Validate & persist mutated graph through REAL bundled obsidianmd/pele MCP server + agent get_diagram read-back
+    const rendered = await rpc('tools/call', {
+      name: 'render_mermaid',
+      arguments: { title: '推理引擎问题图谱', mermaid: edited, preset: 'auto' },
+    });
+    assert.ok(!rendered.isError, `Pele render_mermaid failed: ${JSON.stringify(rendered)}`);
+    const diagramId = rendered.structuredContent?.active?.id;
+    assert.ok(diagramId);
+
+    const readBack = await rpc('tools/call', {
+      name: 'get_diagram',
+      arguments: { id: diagramId },
+    });
+    assert.ok(!readBack.isError, `Pele get_diagram failed: ${JSON.stringify(readBack)}`);
+    assert.equal(readBack.structuredContent?.pivot, 'Q5');
+    const peleMermaid = readBack.structuredContent?.diagram?.mermaid;
+    assert.ok(peleMermaid);
+
+    // 3. Feed Pele read-back Mermaid into qgraph.py sync -> plan
+    const mmdPath = path.join(tmp, 'from-pele.mmd');
+    writeFileSync(mmdPath, peleMermaid, 'utf8');
+    const syncRes = runPy(path.join(opsDir, 'qgraph.py'), ['sync', '--store', vaultDir, '--mermaid-file', mmdPath]);
+    assert.equal(syncRes.status, 0, syncRes.stderr);
+    const syncJson = JSON.parse(syncRes.stdout);
+    assert.equal(syncJson.nodes_total, 6); // Q1, Q0, Q3, Q4, Q5, Q6 (Q2 deleted)
+    assert.equal(syncJson.pivot_node, 'Q5');
+    assert.ok(syncJson.unhydrated_ids.includes('Q6'));
+
+    const planRes = runPy(path.join(opsDir, 'qgraph.py'), ['plan', '--store', vaultDir]);
+    assert.equal(planRes.status, 0, planRes.stderr);
+    const planJson = JSON.parse(planRes.stdout);
+    const planIds = planJson.targets.map((t) => t.id);
+    assert.ok(planIds.indexOf('Q1') < planIds.indexOf('Q0'));
+    assert.ok(planIds.indexOf('Q0') < planIds.indexOf('Q4'));
+    assert.ok(planIds.indexOf('Q4') < planIds.indexOf('Q6'));
+
+    // 4. Hydrate evidence via quick.py save_evidence_store (mocked search payload) + qgraph.py record (--discover)
+    const hydrateCode = [
+      'import sys',
+      `sys.path.insert(0, ${JSON.stringify(opsDir)})`,
+      'import quick',
+      'items = [{',
+      '  "kind": "web",',
+      '  "url": "https://bench.example.dev/h100-radix",',
+      '  "canonical_url": "https://bench.example.dev/h100-radix",',
+      '  "title": "H100 RadixAttention Study",',
+      '  "sources": ["parallel", "exa"],',
+      '  "_raw_text": "Warmup note. SGLang RadixAttention reaches 2.4x higher throughput on shared system prompts at 128K context on 8xH100. Closing note."',
+      '}]',
+      `quick.save_evidence_store(${JSON.stringify(vaultDir)}, items, objective="H100 实测吞吐差距多大？", question_id="Q4")`,
+    ].join('\n');
+    execFileSync('python3', ['-c', hydrateCode], { stdio: 'pipe' });
+
+    const rec4 = runPy(path.join(opsDir, 'qgraph.py'), [
+      'record', '--store', vaultDir, '--id', 'Q4',
+      '--gist', '8xH100 共享系统提示词基准下，SGLang 吞吐达 vLLM 的 2.4 倍。',
+      '--status', 'verified', '--evidence', 'E01',
+      '--discover', '投机解码与前缀缓存能否同时开启？',
+      '--discover-edge', '检索新发现',
+    ]);
+    assert.equal(rec4.status, 0, rec4.stderr);
+    const rec4Json = JSON.parse(rec4.stdout);
+    assert.equal(rec4Json.discovered_nodes[0].id, 'Q7');
+
+    // Verify graph.mmd after --discover STILL passes real obsidianmd/pele validation
+    const graphAfterDiscover = readFileSync(path.join(vaultDir, 'graph.mmd'), 'utf8');
+    const peleCheck1 = await rpc('tools/call', {
+      name: 'render_mermaid',
+      arguments: { id: diagramId, title: '推理引擎问题图谱 (含新发现)', mermaid: graphAfterDiscover },
+    });
+    assert.ok(!peleCheck1.isError, `graph.mmd after --discover failed Pele validation: ${JSON.stringify(peleCheck1)}`);
+
+    // 5. Long-term Agent index + zero-network quick.py read
+    const idxRes = runPy(path.join(opsDir, 'qgraph.py'), ['index', '--store', vaultDir, '--max-chars', '3000']);
+    assert.equal(idxRes.status, 0, idxRes.stderr);
+    const idxJson = JSON.parse(idxRes.stdout);
+    assert.ok(idxJson.chars <= 3000);
+    assert.match(idxJson.index_markdown, /Q4 -\.->\|"检索新发现"\| Q7/);
+    assert.match(idxJson.index_markdown, /\[Q4 \| verified\].*\(evidence: E01\)/);
+
+    const readRes = runPy(path.join(opsDir, 'quick.py'), [
+      'read', '--store', vaultDir, '--question-id', 'Q4', '--goal', 'RadixAttention throughput 128K',
+    ]);
+    assert.equal(readRes.status, 0, readRes.stderr);
+    const readJson = JSON.parse(readRes.stdout);
+    assert.equal(readJson.matched, 1);
+    assert.match(readJson.items[0].snippet, /2\.4x higher throughput/);
+
+    // 6. Pivot auto-detects %% PIVOT: Q5 -> O(1) 1-hop seed -> sync --merge -> Pele validation
+    const pivRes = runPy(path.join(opsDir, 'qgraph.py'), ['pivot', '--store', vaultDir]);
+    assert.equal(pivRes.status, 0, pivRes.stderr);
+    const pivJson = JSON.parse(pivRes.stdout);
+    assert.equal(pivJson.focal_node.id, 'Q5');
+    assert.equal(pivJson.view_path, path.join('views', 'Q5.md'));
+    assert.equal(pivJson.bridge_edges.length, 1);
+    assert.equal(pivJson.bridge_edges[0].from, 'Q0');
+
+    const pivotSub = [
+      'flowchart TD',
+      '  Q5(("分布式多机缓存一致性怎么保障？"))',
+      '  Q8["跨节点 KV 传输采用 RDMA 还是对象存储？"] -->|"传输前置"| Q5',
+      '  Q5 -->|"故障降级"| Q9["前缀路由热点倾斜怎么处理？"]',
+    ].join('\n');
+    const mergeRes = runPy(path.join(opsDir, 'qgraph.py'), ['sync', '--store', vaultDir, '--mermaid', pivotSub, '--merge']);
+    assert.equal(mergeRes.status, 0, mergeRes.stderr);
+    const mergeJson = JSON.parse(mergeRes.stdout);
+    assert.equal(mergeJson.cleared_pivot, 'Q5');
+    assert.equal(mergeJson.pivot_node, null);
+    assert.equal(mergeJson.nodes_total, 9);
+    assert.ok(!mergeJson.unhydrated_ids.includes('Q4'));
+
+    const mergedGraph = readFileSync(path.join(vaultDir, 'graph.mmd'), 'utf8');
+    const peleCheck2 = await rpc('tools/call', {
+      name: 'render_mermaid',
+      arguments: { id: diagramId, title: '推理引擎问题图谱 (合并 Pivot)', mermaid: mergedGraph },
+    });
+    assert.ok(!peleCheck2.isError, `Merged master graph.mmd failed Pele validation: ${JSON.stringify(peleCheck2)}`);
+
+    // 7. check-report catches leaked IDs & WWHR headers, passes clean human prose
+    const badPath = path.join(vaultDir, 'bad.md');
+    writeFileSync(badPath, '# Report\n\nQ4 结论见 E01。\n\n| 方案 | What | Why | How | Result |\n|---|---|---|---|---|\n| A | 1 | 2 | 3 | 4 |\n');
+    const badChk = runPy(path.join(opsDir, 'qgraph.py'), ['check-report', '--store', vaultDir, '--report', badPath]);
+    assert.equal(badChk.status, 1);
+    assert.equal(JSON.parse(badChk.stdout).ok, false);
+
+    const goodPath = path.join(vaultDir, 'report.md');
+    writeFileSync(
+      goodPath,
+      [
+        '# 高并发长上下文推理引擎选型',
+        '',
+        '```mermaid',
+        mergedGraph.trim(),
+        '```',
+        '',
+        '在 8xH100 共享系统提示词基准下，SGLang 吞吐达 vLLM 的 2.4 倍，详见 [延伸专题](views/Q5.md)。',
+        '',
+        '| 引擎 | 前缀复用机制 | 8xH100 共享吞吐 |',
+        '|---|---|---|',
+        '| SGLang | Radix Tree | vLLM 的 2.4 倍 |',
+        '',
+      ].join('\n')
+    );
+    const goodChk = runPy(path.join(opsDir, 'qgraph.py'), ['check-report', '--store', vaultDir, '--report', goodPath]);
+    assert.equal(goodChk.status, 0, goodChk.stdout);
+    assert.deepEqual(JSON.parse(goodChk.stdout).errors, []);
+  } finally {
+    proc.kill();
+    rmSync(tmp, { recursive: true, force: true });
   }
 });

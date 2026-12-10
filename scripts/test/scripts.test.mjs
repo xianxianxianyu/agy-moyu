@@ -127,3 +127,42 @@ describe('agy-moyu search CLI entrypoint', () => {
     }
   });
 });
+
+describe('agy-moyu qgraph CLI entrypoint', () => {
+  it('advertises qgraph in help and runs sync -> index -> pivot cleanly via root CLI', () => {
+    const help = spawnSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /\bqgraph\b/);
+
+    const qgHelp = spawnSync(process.execPath, [cliPath, 'qgraph', '--help'], { encoding: 'utf8' });
+    assert.equal(qgHelp.status, 0, qgHelp.stderr);
+    assert.match(qgHelp.stdout, /ops\/qgraph\.py/);
+    assert.match(qgHelp.stdout, /merge-pivot/);
+
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'agy-moyu-qgraph-cli-'));
+    try {
+      const mmd = 'flowchart TD\n  %% PIVOT: Q2\n  Q1["前提约束"] --> Q0(("中心原问"))\n  Q0 -.->|"延伸"| Q2["边缘问题"]\n';
+      const syncRes = spawnSync(
+        process.execPath,
+        [cliPath, 'qgraph', 'sync', '--store', tmp, '--mermaid', mmd],
+        { encoding: 'utf8' }
+      );
+      assert.equal(syncRes.status, 0, syncRes.stderr);
+      const syncJson = JSON.parse(syncRes.stdout);
+      assert.equal(syncJson.nodes_total, 3);
+      assert.equal(syncJson.pivot_node, 'Q2');
+
+      const pivRes = spawnSync(
+        process.execPath,
+        [cliPath, 'qgraph', 'pivot', '--store', tmp],
+        { encoding: 'utf8' }
+      );
+      assert.equal(pivRes.status, 0, pivRes.stderr);
+      const pivJson = JSON.parse(pivRes.stdout);
+      assert.equal(pivJson.focal_node.id, 'Q2');
+      assert.equal(pivJson.view_path, path.join('views', 'Q2.md'));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

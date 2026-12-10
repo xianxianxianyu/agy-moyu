@@ -1,5 +1,5 @@
 /**
- * @fileoverview Source-faithful control-flow graphs for all 25 pstack Playbooks.
+ * @fileoverview Source-faithful control-flow graphs for all 26 pstack Playbooks.
  *
  * Every branch, decision diamond, feedback loop, parallel Swarm subgraph,
  * mounted skill/principle/subagent, and cross-Playbook handoff maps 1:1 to
@@ -573,6 +573,33 @@ export const PLAYBOOK_GRAPHS = {
       { from: 'synthesize', to: 'escalate' },
       { from: 'escalate', to: 'done', label: '结论充分' },
       { from: 'escalate', to: 'deep', label: '需双钻深挖' },
+    ],
+  },
+
+  'question-graph': {
+    topologyLabel: 'Pele 可视化改图 · 增量水合 · O(1) Pivot 扩展闭环',
+    rows: [
+      [{ id: 'draft', type: 'step', label: '1. 起草 6–9 节点问题图谱并渲染至 Pele', sub: '四类锚点自适应形态，调用 render_mermaid 展示', mounts: ['agy-pele'] }],
+      [{ id: 'gate', type: 'step', label: '2. 人工编辑门禁 → get_diagram → qgraph sync', sub: '保留未改节点答案，仅重置变更/新增节点为 draft', mounts: ['ops/qgraph.py'] }],
+      [{ id: 'hydrate', type: 'step', label: '3. 拓扑增量检索 (plan → quick.py → record)', sub: '原文入 evidence.jsonl 不污染上下文，新发现自动挂虚线边缘节点', mounts: ['/quick-research', 'ops/quick.py'] }],
+      [{ id: 'output', type: 'step', label: '4. 编译人话 report.md + 长期检索索引', sub: 'check-report 门禁禁 Q#/E# 泄漏与固定四列；后续用 index + read 召回', mounts: ['/unslop', 'prove-it-works'] }],
+      [{ id: 'pivot_chk', type: 'decision', label: '5. 是否标记 %% PIVOT 或需展开边缘节点？' }],
+      [
+        { id: 'done', type: 'step', label: '交付 .research/<slug>/ 知识库与结论', sub: '含待展开边缘线索，后续会话 O(1) 续检' },
+        { id: 'pivot', type: 'step', label: '提取 1-hop 种子 → 子图确认 → sync --merge', sub: '增量去重检索并产出 linked views/<Q>.md', mounts: ['guard-the-context-window'] },
+      ],
+    ],
+    subgraphs: [
+      { id: 'sg_qg_loop', label: '持久知识库增量演进环 (.research/<slug>/)', fromRow: 1, toRow: 4 },
+    ],
+    edges: [
+      { from: 'draft', to: 'gate' },
+      { from: 'gate', to: 'hydrate' },
+      { from: 'hydrate', to: 'output' },
+      { from: 'output', to: 'pivot_chk' },
+      { from: 'pivot_chk', to: 'done', label: '暂不展开' },
+      { from: 'pivot_chk', to: 'pivot', label: '标记 Pivot' },
+      { from: 'pivot', to: 'hydrate', label: '合并子图 · 增量水合', style: 'loop' },
     ],
   },
 

@@ -4,6 +4,7 @@
  *
  * Subcommands:
  *   agy-moyu search <query|--objective ...|read ...>  Fast multi-source hourglass search & evidence drill-down
+ *   agy-moyu qgraph <sync|plan|record|index|pivot|merge-pivot|check-report>  Mermaid question-graph vault & pivot engine
  *   agy-moyu update [--check] [--force]               Check or apply ff-only suite update
  *   agy-moyu check                                    Alias for `update --check`
  *   agy-moyu keys [--status|--init]                   Inspect or interactively configure topic-research API keys
@@ -31,6 +32,16 @@ const quickSearchScript = path.join(
   'ops',
   'quick.py'
 );
+const qgraphScript = path.join(
+  repoRoot,
+  'plugins',
+  'pstack',
+  'skills',
+  'topic-research',
+  'scripts',
+  'ops',
+  'qgraph.py'
+);
 
 const ROUTES = {
   update: { script: 'update.mjs', extra: [] },
@@ -51,6 +62,7 @@ Usage:
 
 Commands:
   search <query|--objective ...> Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv (or \`search read --store ...\`)
+  qgraph <subcommand> [...]      Mermaid question-graph vault & pivot engine (sync/plan/record/index/pivot/merge-pivot/check-report)
   update [--check] [--force]     Check remote updates or apply safe ff-only pull
   check                          Check whether new commits are available on GitHub
   keys [--status|--init]         Inspect or interactively configure ~/.config/secrets/keys.env
@@ -67,16 +79,17 @@ if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
   process.exit(0);
 }
 
-if (cmd === 'search') {
-  if (!existsSync(quickSearchScript)) {
-    console.error(`[agy-moyu search] Missing quick search operator: ${quickSearchScript}`);
+if (cmd === 'search' || cmd === 'qgraph') {
+  const targetScript = cmd === 'search' ? quickSearchScript : qgraphScript;
+  if (!existsSync(targetScript)) {
+    console.error(`[agy-moyu ${cmd}] Missing operator script: ${targetScript}`);
     process.exit(1);
   }
-  const pyRes = spawnSync(process.env.PYTHON || 'python3', [quickSearchScript, ...rest], {
+  const pyRes = spawnSync(process.env.PYTHON || 'python3', [targetScript, ...rest], {
     stdio: 'inherit',
   });
   if (pyRes.error) {
-    console.error(`[agy-moyu search] Failed to invoke python3: ${pyRes.error.message}`);
+    console.error(`[agy-moyu ${cmd}] Failed to invoke python3: ${pyRes.error.message}`);
     process.exit(1);
   }
   process.exit(pyRes.status ?? 1);

@@ -1864,7 +1864,7 @@ function renderSettingsPlaybooksTab() {
     <div class="settings-header">
       <div>
         <h1 class="settings-title">流程管理（Playbooks）</h1>
-        <p class="settings-desc">内置 ${cat.counts.builtinPlaybooks ?? 25} 条流程保持只读以持续跟随上游更新；新增自定义流程存放于本地独立目录，写入后自动发现并生成可点击流程图。</p>
+        <p class="settings-desc">内置 ${cat.counts.builtinPlaybooks ?? 26} 条流程保持只读以持续跟随上游更新；新增自定义流程存放于本地独立目录，写入后自动发现并生成可点击流程图。</p>
       </div>
       <button type="button" class="btn btn-secondary" data-action="refresh-catalog">刷新扫描</button>
     </div>
@@ -1916,7 +1916,7 @@ builtinPrinciples: principle-prove-it-works
     <section class="settings-card">
       <div class="settings-card-head">
         <h2 class="settings-card-title">自定义流程（${customPlaybooks.length}）</h2>
-        <span class="settings-card-sub">内置只读：${cat.counts.builtinPlaybooks ?? 25} 条</span>
+        <span class="settings-card-sub">内置只读：${cat.counts.builtinPlaybooks ?? 26} 条</span>
       </div>
       ${
         customPlaybooks.length === 0

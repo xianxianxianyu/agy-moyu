@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""Unit and end-to-end vault tests for ops/qgraph.py + ops/quick.py integration.
+
+Zero real network calls; all ops/quick.py search channels are mocked cleanly.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+OPS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "scripts", "ops"))
+if OPS_DIR not in sys.path:
+    sys.path.insert(0, OPS_DIR)
+
+import _core as core
+import qgraph
+import quick
+
+
+def _run_qgraph(argv: list[str]) -> tuple[int, dict]:
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        code = qgraph.main(argv)
+    return code, json.loads(buf.getvalue())
+
+
+def _run_quick(argv: list[str]) -> tuple[int, dict]:
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        code = quick.main(argv)
+    return code, json.loads(buf.getvalue())
+
+
+SAMPLE_GRAPH = """flowchart TD
+  %% PIVOT: Q5
+  Q1["128K 长上下文下显存带宽瓶颈在哪里？"] -->|"前置约束"| Q0(("高并发推理应选 vLLM 还是 SGLang？"))
+  Q2["多轮对话前缀复用率有多高？"] -->|"业务前提"| Q0
+  Q0 -->|"核心机制"| Q3["PagedAttention 与 RadixAttention 差异？"]
+  Q0 -->|"性能对比"| Q4["H100 实测吞吐与首字延迟如何？"]
+  Q0 -.->|"边缘风险"| Q5["分布式多机缓存一致性怎么保障？"]
+"""
+
+
+class QuestionGraphTests(unittest.TestCase):
+    def setUp(self):
+        core.WARNINGS.clear()
+        core.CALLS.clear()
+        self.tmp = tempfile.TemporaryDirectory(prefix="qgraph-test-")
+        self.store = os.path.join(self.tmp.name, "kv-cache-vault")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_parse_shapes_edges_and_pivot_parity(self):
+        mermaid = "\n".join([
+            "flowchart TD",
+            "  %% PIVOT: Q4",
+            '  subgraph Core["核心问题"]',
+            '    Q0(("中心原问：选 A 还是 B？<br/>(2026)"))',
+            "  end",
+            '  Q1["前置：成本与 #quot;延迟#quot; 上限"] -->|"前提"| Q0',
+            "  Q2(隐含前提：团队栈) -- 依赖 --> Q0",
+            '  Q0 -->|"对比"| Q3{"路由分叉？"}',
+            '  Q0 -.->|"延伸"| Q4(["边缘问题：迁移成本"])',
+        ])
+        parsed = qgraph.parse_flowchart(mermaid)
+        self.assertEqual(parsed["pivot"], "Q4")
+        self.assertIn("Core", parsed["subgraph_ids"])
+        nmap = parsed["node_map"]
+        self.assertEqual(nmap["Q0"]["shape"], "circle")
+        self.assertEqual(nmap["Q0"]["question"], "中心原问：选 A 还是 B？ (2026)")
+        self.assertEqual(nmap["Q1"]["question"], '前置：成本与 "延迟" 上限')
+        self.assertEqual(nmap["Q2"]["shape"], "rounded")
+        self.assertEqual(nmap["Q3"]["shape"], "diamond")
+        self.assertEqual(nmap["Q4"]["shape"], "stadium")
+        dashed_edges = [e for e in parsed["edges"] if e["dashed"]]
+        self.assertEqual(len(dashed_edges), 1)
+        self.assertEqual((dashed_edges[0]["from"], dashed_edges[0]["to"], dashed_edges[0]["label"]), ("Q0", "Q4", "延伸"))
+
+        roles = qgraph.infer_node_roles(parsed)
+        self.assertEqual(roles["Q0"], "center")
+        self.assertEqual(roles["Q1"], "up")
+        self.assertEqual(roles["Q2"], "up")
+        self.assertEqual(roles["Q3"], "down")
+        self.assertEqual(roles["Q4"], "fringe")
+
+    def test_sync_preserves_hydrated_answers_resets_only_edited_and_marks_removed(self):
+        code, s1 = _run_qgraph(["sync", "--store", self.store, "--mermaid", SAMPLE_GRAPH])
+        self.assertEqual(code, 0)
+        self.assertEqual(s1["nodes_total"], 6)
+        self.assertEqual(s1["pivot_node"], "Q5")
+        self.assertEqual(len(s1["unhydrated_ids"]), 6)
+
+        # Hydrate Q1 and Q3
+        code, _ = _run_qgraph([
+            "record", "--store", self.store, "--id", "Q1",
+            "--gist", "128K 上下文解码阶段受 HBM 带宽限制，KV Cache 读放大占 70% 以上耗时。",
+            "--status", "verified", "--evidence", "E01", "E02",
+        ])
+        self.assertEqual(code, 0)
+        code, _ = _run_qgraph([
+            "record", "--store", self.store, "--id", "Q3",
+            "--gist", "SGLang RadixAttention 自动跨请求复用前缀树，vLLM 依赖块级前缀缓存。",
+            "--status", "verified", "--evidence", "E03",
+        ])
+        self.assertEqual(code, 0)
+
+        # Write a fake evidence.jsonl to verify sync never deletes it
+        ev_file = os.path.join(self.store, "evidence.jsonl")
+        with open(ev_file, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"evidence_id": "E01", "url": "https://example.dev/1", "raw_text": "keep me"}) + "\n")
+
+        # Edit Q3 text, remove Q2, keep Q1 unchanged, add Q6
+        mutated = """flowchart TD
+  Q1["128K 长上下文下显存带宽瓶颈在哪里？"] -->|"前置约束"| Q0(("高并发推理应选 vLLM 还是 SGLang？"))
+  Q0 -->|"核心机制"| Q3["RadixAttention 与 vLLM APC 前缀命中率实测差多少？"]
+  Q0 -->|"性能对比"| Q4["H100 实测吞吐与首字延迟如何？"]
+  Q0 -.->|"边缘风险"| Q5["分布式多机缓存一致性怎么保障？"]
+  Q4 -->|"排雷"| Q6["长尾请求下 OOM 触发阈值是多少？"]
+"""
+        code, s2 = _run_qgraph(["sync", "--store", self.store, "--mermaid", mutated])
+        self.assertEqual(code, 0)
+        self.assertEqual(s2["nodes_total"], 6)
+        self.assertEqual(s2["removed_nodes"], 1)
+        self.assertIn("Q2", s2["removed_ids"])
+        self.assertIn("Q3", s2["changed_ids"])
+        self.assertIn("Q6", s2["added_ids"])
+        self.assertNotIn("Q1", s2["unhydrated_ids"])
+        self.assertIn("Q3", s2["unhydrated_ids"])
+        self.assertIn("Q6", s2["unhydrated_ids"])
+
+        # Verify Q1 preserved, Q3 reset to draft, Q2 marked removed=True, evidence.jsonl untouched
+        rows = {r["id"]: r for r in qgraph.read_jsonl(os.path.join(self.store, "nodes.jsonl"))}
+        self.assertEqual(rows["Q1"]["status"], "verified")
+        self.assertEqual(rows["Q1"]["evidence_ids"], ["E01", "E02"])
+        self.assertEqual(rows["Q3"]["status"], "draft")
+        self.assertEqual(rows["Q3"]["answer_gist"], "")
+        self.assertTrue(rows["Q2"]["removed"])
+        self.assertEqual(len(qgraph.read_jsonl(ev_file)), 1)
+
+    def test_end_to_end_plan_quick_record_discover_index_pivot_merge_and_check_report(self):
+        # 1. Initial sync
+        code, synced = _run_qgraph(["sync", "--store", self.store, "--mermaid", SAMPLE_GRAPH])
+        self.assertEqual(code, 0)
+        self.assertEqual(synced["pivot_node"], "Q5")
+
+        # 2. Plan: upstream Q1/Q2 must come before center Q0, which precedes Q3/Q4/Q5
+        code, plan = _run_qgraph(["plan", "--store", self.store])
+        self.assertEqual(code, 0)
+        order = [t["id"] for t in plan["targets"]]
+        self.assertLess(order.index("Q1"), order.index("Q0"))
+        self.assertLess(order.index("Q2"), order.index("Q0"))
+        self.assertLess(order.index("Q0"), order.index("Q3"))
+        self.assertLess(order.index("Q0"), order.index("Q4"))
+        self.assertLess(order.index("Q0"), order.index("Q5"))
+
+        # 3. Mock ops/quick.py --save-store for Q1 and Q4
+        fake_channels = {
+            "parallel": lambda intent, timeout: [
+                {
+                    "kind": "web",
+                    "url": "https://bench.example.dev/vllm-sglang",
+                    "title": "H100 Inference Benchmark",
+                    "source": "parallel",
+                    "snippet": (
+                        "Baseline setup on 8xH100. At 128K context, HBM bandwidth saturates during decode. "
+                        "SGLang RadixAttention reaches 2.4x higher throughput on shared multi-turn system prompts than vLLM."
+                    ),
+                }
+            ],
+            "exa": lambda intent, timeout: [],
+            "github": lambda intent, timeout: [],
+            "hn": lambda intent, timeout: [],
+        }
+        with mock.patch.dict(quick.CHANNEL_RUNNERS, fake_channels), mock.patch.object(quick, "verify_github_repo"):
+            qcode, qres = _run_quick([
+                "--objective", "H100 实测吞吐与首字延迟如何？",
+                "--queries", "vllm sglang h100 throughput benchmark",
+                "--sources", "web",
+                "--save-store", self.store,
+                "--question-id", "Q4",
+            ])
+        self.assertEqual(qcode, 0)
+        self.assertEqual(qres["store_count"], 1)
+        ev_id = qres["items"][0]["evidence_id"]
+        self.assertEqual(ev_id, "E01")
+
+        # 4. Record verified gists + discover a new fringe question from Q4
+        for qid, gist, evs, discover in [
+            ("Q1", "128K 长上下文解码受 HBM 带宽约束，KV 读放大主导延迟。", [ev_id], None),
+            ("Q2", "多轮 Agent 对话系统提示词共享率常超 75%，前缀复用收益显著。", [ev_id], None),
+            ("Q0", "高前缀复用场景优先 SGLang，生态兼容性与多 LoRA 优先 vLLM。", [ev_id], None),
+            ("Q3", "SGLang 用 Radix Tree 自动复用 KV，vLLM 使用块级 PagedAttention。", [ev_id], None),
+            ("Q4", "8xH100 共享多轮前缀基准下 SGLang 吞吐达 vLLM 的 2.4 倍。", [ev_id], "多 LoRA 动态加载下两者吞吐谁更稳？"),
+        ]:
+            argv = [
+                "record", "--store", self.store, "--id", qid,
+                "--gist", gist, "--status", "verified", "--evidence", *evs,
+            ]
+            if discover:
+                argv.extend(["--discover", discover, "--discover-edge", "检索新发现"])
+            rc, rres = _run_qgraph(argv)
+            self.assertEqual(rc, 0)
+            if discover:
+                self.assertEqual(len(rres["discovered_nodes"]), 1)
+                self.assertEqual(rres["discovered_nodes"][0]["id"], "Q6")
+
+        # Confirm Q6 was appended to graph.mmd as dashed fringe edge
+        with open(os.path.join(self.store, "graph.mmd"), encoding="utf-8") as f:
+            g_after_discover = f.read()
+        self.assertIn('Q6["多 LoRA 动态加载下两者吞吐谁更稳？"]', g_after_discover)
+        self.assertIn('Q4 -.->|"检索新发现"| Q6', g_after_discover)
+
+        # 5. Long-term Agent retrieval index + zero-network quick.py read
+        code, idx = _run_qgraph(["index", "--store", self.store, "--max-chars", "2200"])
+        self.assertEqual(code, 0)
+        self.assertLessEqual(idx["chars"], 2200)
+        self.assertEqual(idx["evidence_count"], 1)
+        self.assertIn("Q4 -.->|\"检索新发现\"| Q6", idx["index_markdown"])
+        self.assertIn("[Q4 | verified]", idx["index_markdown"])
+        self.assertIn("(evidence: E01)", idx["index_markdown"])
+
+        rcode, rdata = _run_quick([
+            "read", "--store", self.store, "--question-id", "Q4",
+            "--goal", "SGLang RadixAttention throughput H100",
+        ])
+        self.assertEqual(rcode, 0)
+        self.assertEqual(rdata["matched"], 1)
+        self.assertIn("2.4x higher throughput", rdata["items"][0]["snippet"])
+
+        # 6. Pivot auto-detects %% PIVOT: Q5 with O(1) 1-hop seed (no raw evidence dump)
+        code, piv = _run_qgraph(["pivot", "--store", self.store, "--max-chars", "2400"])
+        self.assertEqual(code, 0)
+        self.assertEqual(piv["focal_node"]["id"], "Q5")
+        self.assertEqual(piv["view_path"], os.path.join("views", "Q5.md"))
+        self.assertLessEqual(piv["chars"], 2400)
+        self.assertEqual(len(piv["bridge_edges"]), 1)
+        self.assertEqual(piv["bridge_edges"][0]["from"], "Q0")
+        self.assertEqual(piv["bridge_edges"][0]["direction"], "in")
+        answered_ids = {a["id"] for a in piv["answered_questions"]}
+        self.assertTrue({"Q0", "Q1", "Q2", "Q3", "Q4"}.issubset(answered_ids))
+        self.assertNotIn("Baseline setup on 8xH100", piv["seed_markdown"])
+
+        # 7. Merge Pivot subgraph back into master graph (clears %% PIVOT: Q5 and preserves all prior nodes)
+        pivot_sub = """flowchart TD
+  Q5(("分布式多机缓存一致性怎么保障？"))
+  Q7["跨节点 KV 传输采用 RDMA 还是对象存储？"] -->|"传输前置"| Q5
+  Q5 -->|"落地排雷"| Q8["多机前缀路由倾斜时如何降级？"]
+"""
+        code, merged = _run_qgraph(["sync", "--store", self.store, "--mermaid", pivot_sub, "--merge"])
+        self.assertEqual(code, 0)
+        self.assertTrue(merged["merged"])
+        self.assertEqual(merged["cleared_pivot"], "Q5")
+        self.assertIsNone(merged["pivot_node"])
+        self.assertIn("Q7", merged["added_node_ids"])
+        self.assertIn("Q8", merged["added_node_ids"])
+        self.assertEqual(merged["nodes_total"], 9)
+        # Hydrated answers from master must still be intact
+        self.assertNotIn("Q4", merged["unhydrated_ids"])
+        self.assertIn("Q7", merged["unhydrated_ids"])
+        self.assertIn("Q8", merged["unhydrated_ids"])
+
+        # 8. check-report: rejects leaked Q#/E# & rigid WWHR table, ignores top mermaid fence & link URLs
+        bad_report = os.path.join(self.store, "bad_report.md")
+        with open(bad_report, "w", encoding="utf-8") as f:
+            f.write("\n".join([
+                "# 推理引擎选型",
+                "",
+                "```mermaid",
+                "flowchart TD",
+                '  Q1["ok inside fence"] --> Q0(("ok"))',
+                "```",
+                "",
+                "针对 Q0 的分析显示，吞吐翻倍 [E01]。",
+                "",
+                "| 方案 | What | Why | How | Result |",
+                "|---|---|---|---|---|",
+                "| SGLang | 引擎 | 快 | Radix | 2.4x |",
+                "",
+            ]))
+        code, chk_bad = _run_qgraph(["check-report", "--store", self.store, "--report", bad_report])
+        self.assertEqual(code, 1)
+        self.assertFalse(chk_bad["ok"])
+        self.assertGreaterEqual(chk_bad["stats"]["leaked_q_ids"], 1)
+        self.assertGreaterEqual(chk_bad["stats"]["leaked_e_ids"], 1)
+        self.assertEqual(chk_bad["stats"]["wwhr_tables"], 1)
+
+        good_report = os.path.join(self.store, "report.md")
+        with open(good_report, "w", encoding="utf-8") as f:
+            f.write("\n".join([
+                "# 高并发长上下文推理引擎选型",
+                "",
+                "```mermaid",
+                "flowchart TD",
+                '  Q1["128K 长上下文下显存带宽瓶颈在哪里？"] --> Q0(("高并发推理应选 vLLM 还是 SGLang？"))',
+                "```",
+                "",
+                "在 128K 长上下文解码阶段，HBM 显存带宽与 KV Cache 读放大成为主要延迟瓶颈；"
+                "多轮 Agent 对话中系统提示词共享率常超 75%，使前缀复用成为选型分水岭。",
+                "",
+                "## 核心机制与实测对比",
+                "",
+                "| 引擎 | 前缀缓存机制 | 8xH100 共享多轮吞吐 | 生态与多 LoRA 兼容 |",
+                "|---|---|---|---|",
+                "| SGLang | Radix Tree 自动前缀树复用 | 达 vLLM 的 2.4 倍（[基准评测](https://bench.example.dev/vllm-sglang)） | 需关注多 LoRA 动态加载稳定性 |",
+                "| vLLM | 块级 PagedAttention 前缀缓存 | 通用无复用场景表现稳健 | 社区生态与多 LoRA 支持最成熟 |",
+                "",
+                "## 延伸专题",
+                "",
+                "- 分布式多机缓存一致性已另起专题分析，详见 [分布式缓存一致性专题](views/Q5.md)。",
+                "",
+            ]))
+        code, chk_good = _run_qgraph(["check-report", "--store", self.store, "--report", good_report])
+        self.assertEqual(code, 0, f"Unexpected errors: {chk_good}")
+        self.assertTrue(chk_good["ok"])
+        self.assertEqual(chk_good["errors"], [])
+        self.assertEqual(chk_good["warnings"], [])
+
+    def test_merge_pivot_alias_collision_remap_cycles_and_skipped_node_warnings(self):
+        cyclic = """flowchart TD
+  Q1["前置约束：冷启动成本？"] -->|"前提"| Q0(("边缘部署选哪套方案？"))
+  Q0 -->|"反馈"| Q2["离线容灾如何回滚？"]
+  Q2 -.->|"回流"| Q1
+"""
+        code, s = _run_qgraph(["sync", "--store", self.store, "--mermaid", cyclic])
+        self.assertEqual(code, 0)
+        self.assertEqual(s["nodes_total"], 3)
+
+        code, plan = _run_qgraph(["plan", "--store", self.store])
+        self.assertEqual(code, 0)
+        self.assertEqual(set(plan["topo_order"]), {"Q0", "Q1", "Q2"})
+
+        # Hydrate Q1 and Q2
+        _run_qgraph([
+            "record", "--store", self.store, "--id", "Q1",
+            "--gist", "边缘节点冷启动主要受容器镜像拉取体积影响。", "--status", "verified", "--evidence", "E01",
+        ])
+        _run_qgraph([
+            "record", "--store", self.store, "--id", "Q2",
+            "--gist", "基于不可变根文件系统快照可在 5 秒内完成离线回滚。", "--status", "verified", "--evidence", "E02",
+        ])
+
+        # merge-pivot with colliding non-focal ID Q1 (different label) -> safely remaps instead of overwriting master Q1
+        sub = """flowchart TD
+  Q2(("离线容灾如何回滚？"))
+  Q1["全新子问题：断点续传校验如何做？"] -->|"延伸"| Q2
+"""
+        code, mp = _run_qgraph(["merge-pivot", "--store", self.store, "--mermaid", sub])
+        self.assertEqual(code, 0)
+        self.assertEqual(mp["remapped_ids"].get("Q1"), "Q3")
+        self.assertEqual(mp["nodes_total"], 4)
+        rows = {r["id"]: r for r in qgraph.read_jsonl(os.path.join(self.store, "nodes.jsonl"))}
+        self.assertEqual(rows["Q1"]["status"], "verified")
+        self.assertEqual(rows["Q3"]["question"], "全新子问题：断点续传校验如何做？")
+
+        # check-report warns when verified node Q2 is skipped and explicit WWHR bullets appear
+        sparse_report = os.path.join(self.store, "sparse.md")
+        with open(sparse_report, "w", encoding="utf-8") as f:
+            f.write("\n".join([
+                "# 边缘部署简报",
+                "",
+                "- **What**: 边缘容器镜像精简方案",
+                "- **Why**: 降低边缘节点冷启动镜像拉取体积",
+                "- **How**: 采用分层按需拉取镜像",
+                "- **Result**: 冷启动耗时显著缩短",
+                "",
+            ]))
+        code, chk = _run_qgraph(["check-report", "--store", self.store, "--report", sparse_report])
+        self.assertEqual(code, 0)
+        self.assertTrue(any("bullet template" in w for w in chk["warnings"]))
+        self.assertTrue(any("verified node Q2" in w for w in chk["warnings"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -23,7 +23,7 @@ import {
 } from '../shared/markdown-wysiwyg.mjs';
 import { createStandaloneStudioServer } from '../standalone.mjs';
 
-test('buildCatalog discovers all 25 playbooks, 37 workflow skills, 24 principles, and 2 agents with 100% metadata alignment', () => {
+test('buildCatalog discovers all 26 playbooks, 37 workflow skills, 24 principles, and 2 agents with 100% metadata alignment', () => {
   const emptyUserDir = mkdtempSync(join(tmpdir(), 'pstack-studio-clean-'));
   const emptyGeminiDir = join(emptyUserDir, 'gemini-cfg');
   let catalog;
@@ -36,7 +36,7 @@ test('buildCatalog discovers all 25 playbooks, 37 workflow skills, 24 principles
     rmSync(emptyUserDir, { recursive: true, force: true });
   }
 
-  assert.equal(catalog.counts.playbooks, 25);
+  assert.equal(catalog.counts.playbooks, 26);
   assert.equal(catalog.counts.skills, 37);
   assert.equal(catalog.skills.filter((s) => !s.inAnyPlaybook).length, 21);
   assert.equal(catalog.skills.filter((s) => s.inAnyPlaybook).length, 16);
@@ -96,7 +96,7 @@ test('buildCatalog discovers all 25 playbooks, 37 workflow skills, 24 principles
   }
 
   // Verify built-in research & HTML brief playbooks + dual skills credit @xianxianxianyu rather than @poteto
-  for (const pbId of ['quick-research', 'topic-research', 'html-brief']) {
+  for (const pbId of ['quick-research', 'question-graph', 'topic-research', 'html-brief']) {
     const pb = catalog.playbooks.find((p) => p.id === pbId);
     assert.ok(pb, `Missing playbook ${pbId}`);
     assert.equal(pb.author, 'xianxianxianyu');
@@ -117,6 +117,14 @@ test('buildCatalog discovers all 25 playbooks, 37 workflow skills, 24 principles
   assert.ok(htmlBriefPb.builtinPrinciples.includes('principle-minimize-reader-load'));
   assert.ok(htmlBriefPb.builtinPrinciples.includes('principle-experience-first'));
   assert.ok(htmlBriefPb.builtinPrinciples.includes('principle-prove-it-works'));
+  const qGraphPb = catalog.playbooks.find((p) => p.id === 'question-graph');
+  assert.equal(qGraphPb.titleZh, '问题图谱持久检索');
+  assert.equal(qGraphPb.rawStepCount, 5);
+  assert.equal(qGraphPb.steps.length, 5);
+  assert.ok(qGraphPb.builtinSkills.includes('quick-research'));
+  assert.ok(qGraphPb.builtinSkills.includes('unslop'));
+  assert.ok(qGraphPb.builtinPrinciples.includes('principle-guard-the-context-window'));
+  assert.ok(qGraphPb.builtinPrinciples.includes('principle-prove-it-works'));
   for (const skId of ['quick-research', 'topic-research-plan', 'topic-research']) {
     const sk = catalog.skills.find((s) => s.id === skId);
     assert.ok(sk, `Missing skill ${skId}`);
@@ -263,7 +271,7 @@ test('standalone server serves catalog, health, source, and dispatch preview end
     const catRes = await fetch(`${info.url}/api/catalog`);
     assert.equal(catRes.status, 200);
     const catJson = await catRes.json();
-    assert.equal(catJson.counts.playbooks, 25);
+    assert.equal(catJson.counts.playbooks, 26);
 
     for (const assetPath of ['/', '/styles.css', '/app.js', '/avatars/poteto.svg', '/avatars/xianxianxianyu.svg', '/shared/prompt-composer.mjs', '/shared/flowchart-svg.mjs', '/shared/markdown-wysiwyg.mjs', '/preload.js']) {
       const assetRes = await fetch(`${info.url}${assetPath}`);
@@ -338,7 +346,7 @@ test('anti-slop structural gate: zero decorative emojis, concise shortDesc, vali
   assert.equal(emojiRegex.test(metaSource), false, 'metadata-zh.mjs must not contain decorative emojis');
 });
 
-test('all 25 playbooks have valid source-faithful control-flow graphs, SVG rendering, and Mermaid export', () => {
+test('all 26 playbooks have valid source-faithful control-flow graphs, SVG rendering, and Mermaid export', () => {
   const catalog = buildCatalog(DEFAULT_PLUGIN_ROOT);
   const pbIds = new Set(catalog.playbooks.map((p) => p.id));
 
@@ -599,7 +607,7 @@ test('user-space settings, external skill folder mounting, custom playbook/princ
     // 4. Verify merged catalog includes custom playbook, external skills, auto-discovered default skills, and author tags
     const catRes = await fetch(`${info.url}/api/catalog`);
     const cat = await catRes.json();
-    assert.equal(cat.counts.playbooks, 26);
+    assert.equal(cat.counts.playbooks, 27);
     assert.equal(cat.counts.skills, 41);
     assert.equal(cat.counts.principles, 25);
 

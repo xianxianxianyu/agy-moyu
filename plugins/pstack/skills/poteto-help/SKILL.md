@@ -104,7 +104,7 @@ Close calls:
 - `/recall` rebuilds context across recent conversations. `/ketchup` covers only this chat since the user's last message. Resuming one specific conversation or branch is the Session pickup playbook.
 - `/figure-it-out` designs one rigorous run. The Autonomous run playbook (paired with `/goal`) drives a task to a checkable finish condition.
 - `/correct` starts from recurring agent mistakes and encodes fixes. `/no-prose` audits existing docs, rules, and skills top-down and deletes prose that fails blinded ablation.
-- `/quick-research` runs a single-command hourglass search (`ops/quick.py` / `agy-moyu search`) and replies in chat with a dynamic comparison table. `/topic-research-plan` + `/topic-research` runs the full double-diamond survey with disk-persisted single-document quotes, audit, and `report.md`.
+- `/quick-research` runs a single-command hourglass search (`ops/quick.py` / `agy-moyu search`) and replies in chat with a dynamic comparison table. The **Question graph** playbook (`playbooks/question-graph.md`) adds interactive Pele Mermaid editing, persistent `.research/<slug>/` vaults (`ops/qgraph.py`), and edge-node Pivot expansion for fuzzy/multi-angle research. `/topic-research-plan` + `/topic-research` runs the full double-diamond survey with disk-persisted single-document quotes, audit, and `report.md`.
 
 ## Playbooks and principles
 
@@ -116,6 +116,7 @@ Playbooks are step lists inside `/poteto-mode`, not standalone slash commands. I
 - "pause safely" → **Pause safely**.
 - "full autopilot on this queue" → **Autopilot-full**. "autopilot, don't merge" → **Autopilot-stack**.
 - "run the eval playbook" → **Eval**.
+- "plan this fuzzy research as an interactive question graph / persistent vault" → **Question graph**.
 - "turn this PRD / feasibility report / deep research into a readable HTML brief" → **HTML brief**.
 
 For upfront planning, Antigravity's native **`/plan`** and **`/grill-me`** work alongside pstack. For phased or stacked PRs, asking `/poteto-mode` for a plan runs the [Multi-phase plan playbook](../poteto-mode/playbooks/multi-phase-plan.md).
