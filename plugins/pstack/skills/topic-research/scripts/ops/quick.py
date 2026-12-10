@@ -38,6 +38,10 @@ import alphaxiv as alphaxiv_op
 import eng as eng_op
 import web as web_op
 
+for _reuse_field in ("reused_from_vault", "reused_from_evidence_id"):
+    if _reuse_field not in core.ITEM_ORDER:
+        core.ITEM_ORDER = (*core.ITEM_ORDER, _reuse_field)
+
 DEFAULT_SOURCES = "web,github,hn"
 DEFAULT_TIMEOUT = 2.5
 DEFAULT_TOP = 10
@@ -46,6 +50,8 @@ DEFAULT_READ_MAX_CHARS = 4000
 MAX_QUERIES = 4
 RRF_K = 60
 ARXIV_API = "https://export.arxiv.org/api/query"
+DEFAULT_VAULT_ROOT_PATH = os.path.join("~", ".moyu", "vault")
+MAX_REUSED_SEMANTIC = 5
 
 EXTRA_TRACKING = re.compile(
     r"^(utm_\w+|ref|ref_src|ref_url|fbclid|gclid|msclkid|yclid|mc_cid|mc_eid|igshid|si|spm|source)$",
@@ -992,11 +998,296 @@ def enrich_top_github_repos(
 
 # ---------------------------------------------------------------- persistent evidence store & drill-down
 
+def default_vault_root(vault_root_arg: str | None = None) -> str:
+    raw = (vault_root_arg or "").strip() or os.environ.get("MOYU_VAULT_ROOT", "").strip()
+    if not raw:
+        raw = DEFAULT_VAULT_ROOT_PATH
+    return os.path.abspath(os.path.expanduser(raw))
+
+
 def _resolve_store_path(store_arg: str) -> str:
     p = os.path.abspath(os.path.expanduser(store_arg))
     if p.endswith(".jsonl"):
         return p
     return os.path.join(p, "evidence.jsonl")
+
+
+def discover_reuse_vaults(reuse_spec: str, *, exclude_store: str | None = None, vault_root: str | None = None) -> list[tuple[str, str]]:
+    """Resolve --reuse-from (vault root, specific vault dir, or comma-separated dirs) to [(slug, evidence_jsonl_path)]."""
+    if not reuse_spec or not reuse_spec.strip():
+        return []
+    exclude_real = ""
+    if exclude_store:
+        ex_path = _resolve_store_path(exclude_store)
+        exclude_real = os.path.realpath(os.path.dirname(ex_path))
+
+    tokens = [t.strip() for t in reuse_spec.split(",") if t.strip()]
+    seen_real: set[str] = set()
+    vaults: list[tuple[str, str]] = []
+
+    def _add_vault(vdir: str) -> None:
+        ev_file = os.path.join(vdir, "evidence.jsonl")
+        if not os.path.isfile(ev_file):
+            return
+        real_dir = os.path.realpath(vdir)
+        if exclude_real and real_dir == exclude_real:
+            return
+        if real_dir in seen_real:
+            return
+        seen_real.add(real_dir)
+        vaults.append((os.path.basename(os.path.abspath(vdir)), ev_file))
+
+    for tok in tokens:
+        raw_dir = default_vault_root(vault_root) if tok.lower() == "auto" else os.path.abspath(os.path.expanduser(tok))
+        if not os.path.isdir(raw_dir):
+            continue
+        # If this dir itself has evidence.jsonl, treat it as a vault dir
+        if os.path.isfile(os.path.join(raw_dir, "evidence.jsonl")):
+            _add_vault(raw_dir)
+        # Also scan immediate subdirectories for multi-vault roots
+        try:
+            entries = sorted(os.listdir(raw_dir))
+        except OSError:
+            entries = []
+        for name in entries:
+            if name.startswith("."):
+                continue
+            sub = os.path.join(raw_dir, name)
+            if os.path.isdir(sub):
+                _add_vault(sub)
+
+    return vaults
+
+
+def load_prior_vault_evidence(reuse_spec: str, *, exclude_store: str | None = None, vault_root: str | None = None) -> list[tuple[str, dict]]:
+    """Load all prior evidence records from resolved reuse vaults as [(prior_slug, record)]."""
+    loaded: list[tuple[str, dict]] = []
+    for slug, ev_file in discover_reuse_vaults(reuse_spec, exclude_store=exclude_store, vault_root=vault_root):
+        for rec in _read_jsonl(ev_file):
+            loaded.append((slug, rec))
+    return loaded
+
+
+def _record_richness(rec: dict) -> int:
+    score = len(str(rec.get("raw_text") or "")) + len(str(rec.get("readme") or "")) * 2
+    metrics = rec.get("metrics") or {}
+    if metrics.get("stars") is not None:
+        score += 500
+    if (rec.get("extra") or {}).get("github_verified"):
+        score += 500
+    return score
+
+
+def _score_prior_relevance(
+    rec: dict,
+    goal_tokens: set[str],
+    goal_bigrams: set[tuple[str, str]],
+    entities: list[str],
+) -> tuple[float, int, float, int]:
+    if not goal_tokens and not entities:
+        return 0.0, 0, 0.0, 0
+    title = str(rec.get("title") or "")
+    raw_text = str(rec.get("raw_text") or "")
+    readme = str(rec.get("readme") or "")
+    objs = " ".join(str(x) for x in (rec.get("objectives") or []))
+    doc_text = f"{title} {objs} {raw_text[:1800]} {readme[:600]}"
+    doc_tokens = tokenize_for_matching(doc_text)
+    if not doc_tokens:
+        return 0.0, 0, 0.0, 0
+    overlap = goal_tokens & doc_tokens
+    doc_lower = doc_text.lower()
+    entity_hits = 0
+    for ent in entities:
+        e_low = ent.strip().lower()
+        if e_low and e_low in doc_lower:
+            entity_hits += 1
+    if not overlap and entity_hits == 0:
+        return 0.0, 0, 0.0, 0
+    coverage = len(overlap) / max(1, len(goal_tokens))
+    title_overlap = len(goal_tokens & tokenize_for_matching(title))
+    bigram_hits = len(goal_bigrams & _bigrams(f"{title} {raw_text[:1500]}")) if goal_bigrams else 0
+    score = (
+        len(overlap) * 1.2
+        + coverage * 4.5
+        + title_overlap * 1.5
+        + entity_hits * 2.5
+        + bigram_hits * 1.4
+    )
+    return round(score, 4), len(overlap), round(coverage, 4), entity_hits
+
+
+def apply_cross_vault_reuse(
+    ranked: list[dict],
+    prior_entries: list[tuple[str, dict]],
+    *,
+    objective: str,
+    queries: list[str],
+    entities: list[str],
+    max_semantic: int = MAX_REUSED_SEMANTIC,
+) -> tuple[list[dict], dict]:
+    """Hydrate exact-URL live hits from prior vaults (skipping refetches) and find high-relevance prior items."""
+    if not prior_entries:
+        return [], {
+            "reused_count": 0,
+            "reused_from_vaults": [],
+            "skipped_refetches": 0,
+            "reused_ids": [],
+        }
+
+    # Build richest-record index by dedup key & canonical URL
+    prior_by_key: dict[str, tuple[str, dict]] = {}
+    prior_by_url: dict[str, tuple[str, dict]] = {}
+    for slug, rec in prior_entries:
+        cu = canonicalize_url(rec.get("canonical_url") or rec.get("url") or "")
+        key = rec.get("key") or dedup_key(cu)
+        richness = _record_richness(rec)
+        if key:
+            prev = prior_by_key.get(key)
+            if prev is None or richness > _record_richness(prev[1]):
+                prior_by_key[key] = (slug, rec)
+        if cu:
+            prev = prior_by_url.get(cu)
+            if prev is None or richness > _record_richness(prev[1]):
+                prior_by_url[cu] = (slug, rec)
+
+    live_keys: set[str] = set()
+    live_urls: set[str] = set()
+    reused_vaults: list[str] = []
+    skipped_refetches = 0
+    exact_reused_count = 0
+
+    def _note_vault(slug: str) -> None:
+        if slug and slug not in reused_vaults:
+            reused_vaults.append(slug)
+
+    # 1. Exact canonical URL / key matches against live hits
+    for it in ranked:
+        cu = it.get("canonical_url") or canonicalize_url(it.get("url") or "")
+        key = it.get("id") or dedup_key(cu)
+        if key:
+            live_keys.add(key)
+        if cu:
+            live_urls.add(cu)
+
+        hit = prior_by_key.get(key) if key else None
+        if hit is None and cu:
+            hit = prior_by_url.get(cu)
+        if hit is None:
+            continue
+
+        prior_slug, prec = hit
+        prior_raw = str(prec.get("raw_text") or "")
+        prior_readme = str(prec.get("readme") or "")
+        prior_metrics = prec.get("metrics") or {}
+        prior_extra = prec.get("extra") or {}
+
+        # Merge richer cached text & metadata so downstream enrichment skips redundant fetches
+        if prior_raw:
+            it["_raw_text"] = _merge_raw_text(prior_raw, it.get("_raw_text") or it.get("snippet") or "")
+        if prior_readme and not it.get("_readme"):
+            it["_readme"] = prior_readme
+            readme_excerpt, _ = extract_verbatim_snippet(prior_readme, objective, max_chars=360)
+            if readme_excerpt:
+                it["readme_excerpt"] = readme_excerpt
+        it["metrics"] = _merge_dicts(it.get("metrics"), prior_metrics)
+        it["links"] = _merge_dicts(it.get("links"), prec.get("links"))
+        it["extra"] = _merge_dicts(it.get("extra"), prior_extra)
+        if prec.get("updated") and (not it.get("updated") or prec["updated"] > it["updated"]):
+            it["updated"] = prec["updated"]
+        if prec.get("published") and not it.get("published"):
+            it["published"] = prec["published"]
+        if prec.get("authors") and not it.get("authors"):
+            it["authors"] = list(prec["authors"])
+        if prec.get("kind") in ("repo", "paper") and it.get("kind") == "web":
+            it["kind"] = prec["kind"]
+
+        it["reused_from_vault"] = prior_slug
+        if prec.get("evidence_id"):
+            it["reused_from_evidence_id"] = prec["evidence_id"]
+        _note_vault(prior_slug)
+        exact_reused_count += 1
+        # Count as skipped refetch when cached content/GitHub metadata satisfies enrichment/body reuse
+        if prior_raw or prior_readme or prior_metrics.get("stars") is not None or prior_extra.get("github_verified"):
+            skipped_refetches += 1
+
+    # 2. High-relevance semantic/token prior evidence matches (not already in live hits)
+    query_text = " ".join([objective, *queries, *entities]).strip()
+    goal_tokens = tokenize_for_matching(query_text)
+    goal_bigrams = _bigrams(query_text)
+
+    scored_candidates: list[tuple[float, str, dict, str, str]] = []
+    seen_prior_keys: set[str] = set()
+    for slug, prec in prior_entries:
+        cu = canonicalize_url(prec.get("canonical_url") or prec.get("url") or "")
+        key = prec.get("key") or dedup_key(cu)
+        if not cu:
+            continue
+        if (key and key in live_keys) or cu in live_urls:
+            continue
+        dedup_marker = key or cu
+        if dedup_marker in seen_prior_keys:
+            continue
+        score, overlap_n, cov, ent_hits = _score_prior_relevance(prec, goal_tokens, goal_bigrams, entities)
+        passes = (
+            (overlap_n >= 2 and (cov >= 0.25 or overlap_n >= 3) and score >= 3.2)
+            or (ent_hits >= 1 and overlap_n >= 1 and score >= 3.2)
+        )
+        if not passes:
+            continue
+        seen_prior_keys.add(dedup_marker)
+        scored_candidates.append((score, slug, prec, cu, key))
+
+    scored_candidates.sort(key=lambda x: (-x[0], x[1], x[3]))
+    semantic_items: list[dict] = []
+    for score, prior_slug, prec, cu, key in scored_candidates[:max_semantic]:
+        raw_text = str(prec.get("raw_text") or "")
+        readme = str(prec.get("readme") or "")
+        snippet, obj_score = extract_verbatim_snippet(
+            _merge_raw_text(raw_text, readme),
+            objective,
+            max_chars=480,
+        )
+        sources = list(prec.get("sources") or ["vault_reuse"])
+        item = {
+            "kind": prec.get("kind") or "web",
+            "id": key,
+            "title": str(prec.get("title") or ""),
+            "url": cu,
+            "canonical_url": cu,
+            "published": prec.get("published"),
+            "updated": prec.get("updated"),
+            "source": sources[0] if sources else "vault_reuse",
+            "sources": sources,
+            "multi_source_hits": len(sources),
+            "authors": list(prec["authors"]) if prec.get("authors") else None,
+            "metrics": dict(prec.get("metrics") or {}),
+            "links": dict(prec.get("links") or {}),
+            "extra": {
+                **dict(prec.get("extra") or {}),
+                "reuse_score": score,
+            },
+            "rrf_score": round(min(0.03, 0.01 + score * 0.001), 6),
+            "snippet": snippet,
+            "reused_from_vault": prior_slug,
+            "reused_from_evidence_id": prec.get("evidence_id"),
+            "_raw_text": raw_text,
+            "_readme": readme,
+            "_obj_score": obj_score,
+        }
+        if readme:
+            rm_ex, _ = extract_verbatim_snippet(readme, objective, max_chars=360)
+            if rm_ex:
+                item["readme_excerpt"] = rm_ex
+        semantic_items.append(item)
+        _note_vault(prior_slug)
+
+    meta = {
+        "reused_count": exact_reused_count + len(semantic_items),
+        "reused_from_vaults": reused_vaults,
+        "skipped_refetches": skipped_refetches,
+        "reused_ids": [],
+    }
+    return semantic_items, meta
 
 
 def _next_evidence_num(records: list[dict]) -> int:
@@ -1124,6 +1415,10 @@ def save_evidence_store(
                 rec["raw_text"] = _merge_raw_text(rec.get("raw_text") or "", raw_text)
                 if readme:
                     rec["readme"] = _merge_raw_text(rec.get("readme") or "", readme)
+                if it.get("reused_from_vault") and not rec.get("reused_from_vault"):
+                    rec["reused_from_vault"] = it["reused_from_vault"]
+                if it.get("reused_from_evidence_id") and not rec.get("reused_from_evidence_id"):
+                    rec["reused_from_evidence_id"] = it["reused_from_evidence_id"]
                 rec["last_seen"] = now
                 modified_existing = True
                 it["evidence_id"] = rec["evidence_id"]
@@ -1151,6 +1446,8 @@ def save_evidence_store(
                     "extra": it.get("extra"),
                     "raw_text": raw_text,
                     "readme": readme or None,
+                    "reused_from_vault": it.get("reused_from_vault"),
+                    "reused_from_evidence_id": it.get("reused_from_evidence_id"),
                     "first_seen": now,
                     "last_seen": now,
                 })
@@ -1185,7 +1482,12 @@ def _strip_internal_fields(items: list[dict]) -> list[dict]:
     cleaned: list[dict] = []
     for it in items:
         row = {k: v for k, v in it.items() if not k.startswith("_")}
-        cleaned.append(core.finish_item(row))
+        finished = core.finish_item(row)
+        if it.get("reused_from_vault"):
+            finished["reused_from_vault"] = it["reused_from_vault"]
+        if it.get("reused_from_evidence_id"):
+            finished["reused_from_evidence_id"] = it["reused_from_evidence_id"]
+        cleaned.append(finished)
     return cleaned
 
 
@@ -1290,13 +1592,41 @@ def cmd_search(a):
     )
 
     t0 = time.monotonic()
+    reuse_spec = getattr(a, "reuse_from", None)
+    prior_entries: list[tuple[str, dict]] = []
+    if reuse_spec:
+        prior_entries = load_prior_vault_evidence(
+            reuse_spec,
+            exclude_store=a.save_store,
+            vault_root=getattr(a, "vault_root", None),
+        )
+
     results_by_channel, channel_status = run_channels_concurrently(channels, intent, timeout)
     ranked = merge_and_rank(results_by_channel, objective)
 
+    reuse_meta: dict | None = None
+    semantic_reused: list[dict] = []
+    if reuse_spec:
+        semantic_reused, reuse_meta = apply_cross_vault_reuse(
+            ranked,
+            prior_entries,
+            objective=objective,
+            queries=raw_queries,
+            entities=entities,
+        )
+
     # Top-3 GitHub Auto-Verification (live stars, updated date, concise README excerpt)
+    # Repos already hydrated from prior vault cache have stars + updated + _readme and are skipped automatically.
     enrich_top_github_repos(ranked, objective, timeout)
 
-    selected = ranked[:top_n]
+    if semantic_reused:
+        if len(ranked) + len(semantic_reused) <= top_n:
+            selected = ranked + semantic_reused
+        else:
+            reuse_slots = min(len(semantic_reused), max(1, top_n // 3))
+            selected = ranked[: max(0, top_n - reuse_slots)] + semantic_reused[:reuse_slots]
+    else:
+        selected = ranked[:top_n]
 
     # Allocate snippet budget cleanly per returned item before formatting
     per_item_snippet = max(160, min(520, (max_chars - 1600) // max(1, len(selected))))
@@ -1318,6 +1648,21 @@ def cmd_search(a):
         if a.question_id:
             store_meta["question_id"] = a.question_id
 
+    if reuse_meta is not None:
+        reused_selected = [it for it in selected if it.get("reused_from_vault")]
+        reused_vaults = []
+        reused_ids = []
+        for it in reused_selected:
+            v = it.get("reused_from_vault")
+            if v and v not in reused_vaults:
+                reused_vaults.append(v)
+            rid = it.get("evidence_id") or it.get("reused_from_evidence_id") or it.get("id")
+            if rid and rid not in reused_ids:
+                reused_ids.append(rid)
+        reuse_meta["reused_count"] = len(reused_selected)
+        reuse_meta["reused_from_vaults"] = reused_vaults
+        reuse_meta["reused_ids"] = reused_ids
+
     public_items = _strip_internal_fields(selected)
     payload = {
         "objective": objective,
@@ -1327,8 +1672,9 @@ def cmd_search(a):
         "mode": "deep" if a.deep else "fast",
         "elapsed_ms": int((time.monotonic() - t0) * 1000),
         "channels": channel_status,
-        "total_merged": len(ranked),
+        "total_merged": len(ranked) + len(semantic_reused),
         **store_meta,
+        **({"reuse": reuse_meta} if reuse_meta is not None else {}),
         "items": public_items,
     }
     return enforce_stdout_budget(payload, max_chars)
@@ -1465,6 +1811,8 @@ def build_parser():
     s.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS, help=f"strict stdout JSON character budget (default: {DEFAULT_MAX_CHARS})")
     s.add_argument("--save-store", metavar="DIR", help="persist deduplicated evidence into <DIR>/evidence.jsonl")
     s.add_argument("--question-id", help="optional question ID tag (e.g. Q3) saved with evidence records")
+    s.add_argument("--reuse-from", metavar="DIRS", help="vault root or comma-separated vault dirs to reuse cached evidence from")
+    s.add_argument("--vault-root", metavar="DIR", help="default permanent vault root (default: MOYU_VAULT_ROOT or ~/.moyu/vault)")
 
     r = add("read", aliases=["drill-down"], help="zero-network verbatim drill-down from saved evidence.jsonl")
     r.add_argument("--store", required=True, help="evidence store directory or evidence.jsonl path")

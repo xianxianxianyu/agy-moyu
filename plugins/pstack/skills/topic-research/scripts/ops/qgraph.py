@@ -41,7 +41,9 @@ GRAPH_FILE = "graph.mmd"
 NODES_FILE = "nodes.jsonl"
 EVIDENCE_FILE = "evidence.jsonl"
 REPORT_FILE = "report.md"
+META_FILE = "meta.json"
 VIEWS_DIR = "views"
+DEFAULT_VAULT_ROOT_PATH = os.path.join("~", ".moyu", "vault")
 
 VALID_STATUSES = ("draft", "verified", "contested", "gap")
 VALID_ROLES = ("up", "center", "down", "fringe")
@@ -761,8 +763,23 @@ def merge_pivot_mermaid(master_source: str, sub_source: str) -> tuple[str, dict]
         lines[insert_at:insert_at] = append_lines
 
     merged_source = eol.join(lines).rstrip() + "\n"
+    inferred_pivot = cleared_pivot
+    if not inferred_pivot:
+        for n in sub_parsed["nodes"]:
+            if n["id"] in master_nodes and n.get("shape") in ("circle", "double-circle"):
+                inferred_pivot = n["id"]
+                break
+    if not inferred_pivot:
+        for n in sub_parsed["nodes"]:
+            if n["id"] in master_nodes:
+                inferred_pivot = n["id"]
+                break
+    if not inferred_pivot and sub_parsed["nodes"]:
+        inferred_pivot = sub_parsed["nodes"][0]["id"]
+
     return merged_source, {
         "cleared_pivot": cleared_pivot,
+        "merged_pivot_node": inferred_pivot,
         "added_node_ids": added_node_ids,
         "added_edges": added_edges,
         "remapped_ids": {k: v for k, v in id_map.items() if k != v},
@@ -771,8 +788,33 @@ def merge_pivot_mermaid(master_source: str, sub_source: str) -> tuple[str, dict]
 
 # ---------------------------------------------------------------- vault persistence
 
+def default_vault_root(vault_root_arg: str | None = None) -> str:
+    raw = (vault_root_arg or "").strip() or os.environ.get("MOYU_VAULT_ROOT", "").strip()
+    if not raw:
+        raw = DEFAULT_VAULT_ROOT_PATH
+    return os.path.abspath(os.path.expanduser(raw))
+
+
 def resolve_store_dir(store_arg: str) -> str:
     return os.path.abspath(os.path.expanduser(store_arg))
+
+
+def read_meta(store_dir: str) -> dict:
+    meta_path = os.path.join(store_dir, META_FILE)
+    if not os.path.isfile(meta_path):
+        return {}
+    try:
+        with open(meta_path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def write_meta(store_dir: str, meta: dict) -> str:
+    meta_path = os.path.join(store_dir, META_FILE)
+    write_atomic(meta_path, json.dumps(meta, ensure_ascii=False, indent=2) + "\n")
+    return meta_path
 
 
 @contextlib.contextmanager
@@ -972,6 +1014,25 @@ def _do_sync(store_dir: str, raw_mermaid: str, *, merge: bool) -> dict:
         write_atomic(graph_path, final_mermaid)
         write_jsonl(nodes_path, merged_rows)
 
+        meta_path: str | None = None
+        pivot_history_count: int | None = None
+        if merge:
+            now = now_iso()
+            meta = read_meta(store_dir)
+            history = list(meta.get("pivot_history") or [])
+            pivot_node_id = merge_info.get("cleared_pivot") or merge_info.get("merged_pivot_node") or ""
+            view_rel = os.path.join(VIEWS_DIR, f"{pivot_node_id}.md") if pivot_node_id else ""
+            history.append({
+                "pivot_node": pivot_node_id,
+                "merged_at": now,
+                "added_nodes": list(merge_info.get("added_node_ids") or []),
+                "view_path": view_rel,
+            })
+            meta["pivot_history"] = history
+            meta["updated_at"] = now
+            meta_path = write_meta(store_dir, meta)
+            pivot_history_count = len(history)
+
     out = {
         "store": store_dir,
         "graph_file": graph_path,
@@ -981,6 +1042,8 @@ def _do_sync(store_dir: str, raw_mermaid: str, *, merge: bool) -> dict:
     if merge:
         out["merged"] = True
         out.update(merge_info)
+        out["meta_file"] = meta_path
+        out["pivot_history_count"] = pivot_history_count
     return out
 
 
@@ -1525,6 +1588,358 @@ def cmd_check_report(a) -> dict:
     return check_report(store_dir, report_path)
 
 
+# ---------------------------------------------------------------- vaults, focus & cross-vault reuse-check
+
+def _iso_from_mtime(path: str) -> str:
+    try:
+        ts = os.path.getmtime(path)
+        return dt.datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
+    except OSError:
+        return ""
+
+
+def extract_vault_title(store_dir: str, parsed: dict | None = None, rows: list[dict] | None = None) -> str:
+    report_path = os.path.join(store_dir, REPORT_FILE)
+    if os.path.isfile(report_path):
+        try:
+            with open(report_path, encoding="utf-8") as f:
+                for line in f:
+                    s = line.strip()
+                    if s.startswith("# ") and len(s) > 2:
+                        return s[2:].strip()
+        except OSError:
+            pass
+
+    if parsed:
+        roles = infer_node_roles(parsed)
+        by_id = {r["id"]: r for r in (rows or []) if r.get("id") and not r.get("removed")}
+        for n in parsed.get("nodes") or []:
+            if roles.get(n["id"]) == "center":
+                rec = by_id.get(n["id"])
+                return (rec.get("question") if rec and rec.get("question") else n["question"]).strip()
+        if parsed.get("nodes"):
+            first = parsed["nodes"][0]
+            rec = by_id.get(first["id"])
+            return (rec.get("question") if rec and rec.get("question") else first["question"]).strip()
+
+    return os.path.basename(os.path.abspath(store_dir))
+
+
+def discover_vault_dirs(vault_root: str) -> list[str]:
+    root = os.path.abspath(os.path.expanduser(vault_root))
+    if not os.path.isdir(root):
+        return []
+    found: list[str] = []
+    try:
+        entries = sorted(os.listdir(root))
+    except OSError:
+        return []
+    for name in entries:
+        if name.startswith("."):
+            continue
+        candidate = os.path.join(root, name)
+        if os.path.isdir(candidate) and os.path.isfile(os.path.join(candidate, GRAPH_FILE)):
+            found.append(os.path.abspath(candidate))
+    return found
+
+
+def summarize_vault(vault_dir: str) -> dict:
+    slug = os.path.basename(vault_dir)
+    graph_path = os.path.join(vault_dir, GRAPH_FILE)
+    nodes_path = os.path.join(vault_dir, NODES_FILE)
+    ev_path = os.path.join(vault_dir, EVIDENCE_FILE)
+    meta_path = os.path.join(vault_dir, META_FILE)
+    report_path = os.path.join(vault_dir, REPORT_FILE)
+
+    parsed = None
+    try:
+        with open(graph_path, encoding="utf-8") as f:
+            parsed = parse_flowchart(f.read())
+    except Exception as e:  # noqa: BLE001
+        core.warn(f"vault {slug}: failed to parse {GRAPH_FILE}: {e}")
+
+    rows = read_jsonl(nodes_path)
+    active_rows = [r for r in rows if r.get("id") and not r.get("removed")]
+    by_id = {r["id"]: r for r in active_rows}
+
+    if parsed:
+        prior_roles = {nid: r.get("role", "") for nid, r in by_id.items()}
+        roles = infer_node_roles(parsed, prior_roles=prior_roles)
+        active_ids = [n["id"] for n in parsed["nodes"]]
+        nodes_count = len(active_ids)
+        verified_count = sum(1 for nid in active_ids if (by_id.get(nid) or {}).get("status") == "verified")
+        fringe_count = sum(1 for nid in active_ids if roles.get(nid) == "fringe")
+    else:
+        nodes_count = len(active_rows)
+        verified_count = sum(1 for r in active_rows if r.get("status") == "verified")
+        fringe_count = sum(1 for r in active_rows if r.get("role") == "fringe")
+
+    evidence_rows = read_jsonl(ev_path)
+    evidence_count = len(evidence_rows)
+    reused_count = sum(1 for r in evidence_rows if r.get("reused_from_vault"))
+
+    meta = read_meta(vault_dir)
+    pivot_history = meta.get("pivot_history") if isinstance(meta.get("pivot_history"), list) else []
+    pivot_count = len(pivot_history)
+
+    timestamps: list[str] = []
+    if isinstance(meta.get("updated_at"), str) and meta["updated_at"]:
+        timestamps.append(meta["updated_at"])
+    for ph in pivot_history:
+        if isinstance(ph, dict) and ph.get("merged_at"):
+            timestamps.append(str(ph["merged_at"]))
+    for r in active_rows:
+        if r.get("updated_at"):
+            timestamps.append(str(r["updated_at"]))
+    for ev in evidence_rows:
+        if ev.get("last_seen"):
+            timestamps.append(str(ev["last_seen"]))
+    for fp in (graph_path, nodes_path, ev_path, meta_path, report_path):
+        if os.path.isfile(fp):
+            mt = _iso_from_mtime(fp)
+            if mt:
+                timestamps.append(mt)
+    updated_at = max(timestamps) if timestamps else ""
+
+    return {
+        "slug": slug,
+        "title": extract_vault_title(vault_dir, parsed=parsed, rows=active_rows),
+        "nodes_count": nodes_count,
+        "verified_count": verified_count,
+        "fringe_count": fringe_count,
+        "evidence_count": evidence_count,
+        "reused_count": reused_count,
+        "pivot_count": pivot_count,
+        "updated_at": updated_at,
+        "path": os.path.abspath(vault_dir),
+    }
+
+
+def cmd_vaults(a) -> dict:
+    vault_root = default_vault_root(getattr(a, "vault_root", None))
+    dirs = discover_vault_dirs(vault_root)
+    vaults = [summarize_vault(d) for d in dirs]
+    vaults.sort(key=lambda v: (v.get("updated_at") or "", v.get("slug") or ""), reverse=True)
+    return {
+        "vault_root": vault_root,
+        "count": len(vaults),
+        "vaults": vaults,
+    }
+
+
+def build_focused_mermaid(parsed: dict, focal_id: str, depth: int = 1) -> dict:
+    node_map = parsed["node_map"]
+    if focal_id not in node_map:
+        raise core.Fail(
+            f"focus node {focal_id!r} not found in {GRAPH_FILE}",
+            hint=f"available nodes: {[n['id'] for n in parsed['nodes']]}",
+        )
+    hops = max(1, min(2, int(depth)))
+
+    adj: dict[str, set[str]] = {n["id"]: set() for n in parsed["nodes"]}
+    for e in parsed["edges"]:
+        u, v = e["from"], e["to"]
+        if u in adj and v in adj:
+            adj[u].add(v)
+            adj[v].add(u)
+
+    visited: set[str] = {focal_id}
+    frontier: deque[tuple[str, int]] = deque([(focal_id, 0)])
+    while frontier:
+        cur, dist = frontier.popleft()
+        if dist >= hops:
+            continue
+        for nxt in adj.get(cur, ()):
+            if nxt not in visited:
+                visited.add(nxt)
+                frontier.append((nxt, dist + 1))
+
+    focused_nodes = [n for n in parsed["nodes"] if n["id"] in visited]
+    focused_ids = [n["id"] for n in focused_nodes]
+
+    lines: list[str] = ["flowchart TD"]
+    pivot_id = parsed.get("pivot")
+    included_pivot = pivot_id if (pivot_id and pivot_id in visited) else None
+    if included_pivot:
+        lines.append(f"  %% PIVOT: {included_pivot}")
+
+    for n in focused_nodes:
+        opener = n.get("open") or "["
+        closer = n.get("close") or "]"
+        lines.append(f"  {n['id']}{opener}{encode_label(n['label'])}{closer}")
+
+    seen_edges: set[tuple[str, str, bool, str]] = set()
+    for e in parsed["edges"]:
+        u, v = e["from"], e["to"]
+        if u in visited and v in visited:
+            key = (u, v, bool(e["dashed"]), e["label"])
+            if key in seen_edges:
+                continue
+            seen_edges.add(key)
+            arrow = "-.->" if e["dashed"] else "-->"
+            edge_op = f"{arrow}|{encode_label(e['label'])}|" if e["label"] else arrow
+            lines.append(f"  {u} {edge_op} {v}")
+
+    focused_mermaid = "\n".join(lines) + "\n"
+    # Self-verify generated Mermaid is valid
+    parse_flowchart(focused_mermaid)
+
+    total_nodes = len(parsed["nodes"])
+    return {
+        "focal_node": focal_id,
+        "depth": hops,
+        "focused_node_ids": focused_ids,
+        "focused_count": len(focused_ids),
+        "total_nodes": total_nodes,
+        "hidden_nodes_count": total_nodes - len(focused_ids),
+        "pivot_node": included_pivot,
+        "mermaid": focused_mermaid,
+    }
+
+
+def cmd_focus(a) -> dict:
+    store_dir = resolve_store_dir(a.store)
+    _, parsed, _ = read_graph_and_nodes(store_dir)
+    focal_id = (a.node or "").strip() or parsed.get("pivot")
+    if not focal_id:
+        raise core.Fail(
+            "no focus node specified and no `%% PIVOT: <nodeId>` marker found in graph.mmd",
+            hint="pass --node <Q_id>",
+        )
+    res = build_focused_mermaid(parsed, focal_id, depth=a.depth)
+    return {
+        "store": store_dir,
+        **res,
+    }
+
+
+def _reuse_overlap_score(query_text: str, doc_text: str, title: str = "") -> tuple[float, int, float]:
+    q_toks = _concept_tokens(query_text)
+    if not q_toks:
+        return 0.0, 0, 0.0
+    d_toks = _concept_tokens(doc_text)
+    if not d_toks:
+        return 0.0, 0, 0.0
+    overlap = q_toks & d_toks
+    if not overlap:
+        return 0.0, 0, 0.0
+    coverage = len(overlap) / max(1, len(q_toks))
+    title_hits = len(q_toks & _concept_tokens(title)) if title else 0
+    score = len(overlap) * 1.2 + coverage * 4.5 + title_hits * 1.4
+    return round(score, 3), len(overlap), round(coverage, 3)
+
+
+def cmd_reuse_check(a) -> dict:
+    store_dir = resolve_store_dir(a.store)
+    vault_root = default_vault_root(getattr(a, "vault_root", None))
+    _, parsed, rows = read_graph_and_nodes(store_dir)
+    by_id = {r["id"]: r for r in rows if r.get("id") and not r.get("removed")}
+
+    wanted_qids: set[str] = set()
+    for raw_q in (getattr(a, "question_id", None) or []):
+        for part in str(raw_q).split(","):
+            p = part.strip()
+            if p:
+                wanted_qids.add(p)
+
+    target_questions: list[dict] = []
+    for n in parsed["nodes"]:
+        nid = n["id"]
+        if wanted_qids and nid not in wanted_qids:
+            continue
+        rec = by_id.get(nid) or {}
+        target_questions.append({
+            "id": nid,
+            "question": rec.get("question") or n["question"],
+            "status": rec.get("status", "draft"),
+        })
+
+    if wanted_qids and not target_questions:
+        raise core.Fail(
+            f"question_id(s) {sorted(wanted_qids)} not found in {GRAPH_FILE}",
+            hint=f"available nodes: {[n['id'] for n in parsed['nodes']]}",
+        )
+
+    existing_urls: set[str] = set()
+    for rec in read_jsonl(os.path.join(store_dir, EVIDENCE_FILE)):
+        cu = (rec.get("canonical_url") or rec.get("url") or "").strip().lower()
+        if cu:
+            existing_urls.add(cu)
+
+    target_real = os.path.realpath(store_dir)
+    other_vaults = [
+        d for d in discover_vault_dirs(vault_root)
+        if os.path.realpath(d) != target_real
+    ]
+
+    reusable_questions: list[dict] = []
+    reusable_evidence: list[dict] = []
+
+    for vdir in other_vaults:
+        slug = os.path.basename(vdir)
+        prior_nodes = [
+            r for r in read_jsonl(os.path.join(vdir, NODES_FILE))
+            if not r.get("removed") and r.get("status") in ("verified", "contested") and r.get("answer_gist")
+        ]
+        prior_evidence = read_jsonl(os.path.join(vdir, EVIDENCE_FILE))
+
+        for tq in target_questions:
+            q_text = tq["question"]
+            for pn in prior_nodes:
+                doc = f"{pn.get('question', '')} {pn.get('answer_gist', '')}"
+                score, hits, cov = _reuse_overlap_score(q_text, doc, title=pn.get("question", ""))
+                if hits >= 2 and (cov >= 0.25 or hits >= 3) and score >= 3.0:
+                    reusable_questions.append({
+                        "target_question_id": tq["id"],
+                        "target_question": q_text,
+                        "source_vault": slug,
+                        "source_question_id": pn.get("id"),
+                        "source_question": pn.get("question", ""),
+                        "status": pn.get("status"),
+                        "answer_gist": pn.get("answer_gist", ""),
+                        "evidence_ids": list(pn.get("evidence_ids") or []),
+                        "score": score,
+                        "coverage": cov,
+                    })
+
+            for pev in prior_evidence:
+                title = str(pev.get("title") or "")
+                raw_text = str(pev.get("raw_text") or "")
+                objs = " ".join(str(x) for x in (pev.get("objectives") or []))
+                doc = f"{title} {objs} {raw_text[:1500]}"
+                score, hits, cov = _reuse_overlap_score(q_text, doc, title=title)
+                if hits >= 2 and (cov >= 0.25 or hits >= 3) and score >= 3.2:
+                    cu = (pev.get("canonical_url") or pev.get("url") or "").strip()
+                    reusable_evidence.append({
+                        "target_question_id": tq["id"],
+                        "source_vault": slug,
+                        "source_evidence_id": pev.get("evidence_id"),
+                        "title": title,
+                        "canonical_url": cu,
+                        "already_in_store": cu.lower() in existing_urls,
+                        "score": score,
+                        "coverage": cov,
+                        "snippet": trim_text(raw_text, 220),
+                    })
+
+    reusable_questions.sort(key=lambda x: (-x["score"], x["source_vault"], x["source_question_id"] or ""))
+    reusable_evidence.sort(key=lambda x: (-x["score"], x["source_vault"], x["source_evidence_id"] or ""))
+
+    return {
+        "store": store_dir,
+        "vault_root": vault_root,
+        "scanned_vaults": [os.path.basename(d) for d in other_vaults],
+        "checked_questions": [tq["id"] for tq in target_questions],
+        "reusable_questions": reusable_questions[:20],
+        "reusable_evidence": reusable_evidence[:25],
+        "summary": {
+            "scanned_vaults_count": len(other_vaults),
+            "reusable_questions_count": len(reusable_questions),
+            "reusable_evidence_count": len(reusable_evidence),
+        },
+    }
+
+
 # ---------------------------------------------------------------- CLI
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1582,6 +1997,19 @@ def build_parser() -> argparse.ArgumentParser:
     cr.add_argument("--store", required=True, help="vault directory")
     cr.add_argument("--report", help="path to Markdown report (default: <store>/report.md)")
 
+    vl = sub.add_parser("vaults", help="list all question-graph vaults under --vault-root (default: MOYU_VAULT_ROOT or ~/.moyu/vault)")
+    vl.add_argument("--vault-root", help="root directory containing vault subdirectories (default: MOYU_VAULT_ROOT or ~/.moyu/vault)")
+
+    fc = sub.add_parser("focus", help="extract a standalone N-hop focused flowchart TD subgraph around --node")
+    fc.add_argument("--store", required=True, help="vault directory")
+    fc.add_argument("--node", help="focal node ID (defaults to %%%% PIVOT: marker in graph.mmd)")
+    fc.add_argument("--depth", type=int, default=1, choices=[1, 2], help="hop radius around --node (1 or 2; default: 1)")
+
+    rc_chk = sub.add_parser("reuse-check", help="zero-network preview of reusable prior questions & evidence across vaults")
+    rc_chk.add_argument("--store", required=True, help="target vault directory")
+    rc_chk.add_argument("--vault-root", help="root directory containing prior vaults (default: MOYU_VAULT_ROOT or ~/.moyu/vault)")
+    rc_chk.add_argument("--question-id", nargs="+", action="extend", default=[], help="optional question ID(s) to check (e.g. Q1)")
+
     return p
 
 
@@ -1593,6 +2021,9 @@ COMMANDS = {
     "index": cmd_index,
     "pivot": cmd_pivot,
     "check-report": cmd_check_report,
+    "vaults": cmd_vaults,
+    "focus": cmd_focus,
+    "reuse-check": cmd_reuse_check,
 }
 
 

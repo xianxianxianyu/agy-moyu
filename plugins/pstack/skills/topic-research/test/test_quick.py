@@ -458,6 +458,140 @@ class QuickResearchUnitTests(unittest.TestCase):
             self.assertEqual(captured["exa"]["body"]["type"], "deep")
             self.assertEqual(captured["parallel"]["body"]["search_queries"], ["radix attention", "paged attention"])
 
+    def test_cross_vault_reuse_exact_url_skip_refetch_and_semantic_reuse(self):
+        with tempfile.TemporaryDirectory(prefix="quick-reuse-test-") as tmpdir:
+            vault_root = os.path.join(tmpdir, "vaults")
+            prior_vault = os.path.join(vault_root, "prior-serving-vault")
+            target_vault = os.path.join(vault_root, "new-agent-vault")
+            os.makedirs(prior_vault, exist_ok=True)
+            os.makedirs(target_vault, exist_ok=True)
+
+            # Populate prior vault with:
+            # 1) Cached GitHub repo (exact URL match -> must hydrate & skip live verify_github_repo!)
+            # 2) High-relevance prior benchmark article (not in live search -> semantic/token reuse!)
+            # 3) Unrelated cooking recipe (noise -> must NOT be reused!)
+            prior_records = [
+                {
+                    "evidence_id": "E01",
+                    "key": "gh:sgl-project/sglang",
+                    "canonical_url": "https://github.com/sgl-project/sglang",
+                    "url": "https://github.com/sgl-project/sglang",
+                    "kind": "repo",
+                    "title": "sgl-project/sglang",
+                    "updated": "2026-12-09",
+                    "sources": ["github", "parallel"],
+                    "multi_source_hits": 2,
+                    "metrics": {"stars": 19500, "forks": 2100},
+                    "extra": {"github_verified": True},
+                    "raw_text": "SGLang RadixAttention prefix caching cuts multi-turn latency by 2.9x on H100.",
+                    "readme": "SGLang README: RadixAttention shares KV cache trees across multi-turn requests with zero copy.",
+                },
+                {
+                    "evidence_id": "E02",
+                    "key": "url:https://bench.example.dev/radix-kv-128k",
+                    "canonical_url": "https://bench.example.dev/radix-kv-128k",
+                    "url": "https://bench.example.dev/radix-kv-128k",
+                    "kind": "web",
+                    "title": "SGLang RadixAttention KV Cache Prefix Benchmark at 128K",
+                    "published": "2026-11-15",
+                    "sources": ["exa"],
+                    "multi_source_hits": 1,
+                    "objectives": ["compare SGLang RadixAttention KV cache prefix hit rate"],
+                    "raw_text": (
+                        "In 128K multi-turn benchmarks, SGLang RadixAttention achieves 88% KV cache prefix hit rate "
+                        "and 2.6x higher throughput than baseline decoding."
+                    ),
+                },
+                {
+                    "evidence_id": "E03",
+                    "key": "url:https://recipes.example.dev/sourdough",
+                    "canonical_url": "https://recipes.example.dev/sourdough",
+                    "url": "https://recipes.example.dev/sourdough",
+                    "kind": "web",
+                    "title": "Artisan Sourdough Bread Baking Guide",
+                    "sources": ["parallel"],
+                    "raw_text": "Mix flour, water, salt, and starter levain; ferment overnight at room temperature.",
+                },
+            ]
+            with open(os.path.join(prior_vault, "evidence.jsonl"), "w", encoding="utf-8") as f:
+                for rec in prior_records:
+                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+            # Live search returns ONLY the GitHub URL (without stars/readme) + a brand-new URL
+            fake_channels = {
+                "parallel": lambda intent, timeout: [
+                    {
+                        "kind": "web",
+                        "url": "https://github.com/SGL-Project/sglang.git?utm_source=test",
+                        "title": "SGLang GitHub",
+                        "source": "parallel",
+                        "snippet": "SGLang fast serving framework.",
+                    },
+                    {
+                        "kind": "web",
+                        "url": "https://fresh.example.dev/new-blog",
+                        "title": "Fresh Serving Notes",
+                        "source": "parallel",
+                        "snippet": "Fresh analysis of KV cache prefix sharing in 2026.",
+                    },
+                ],
+                "exa": lambda intent, timeout: [],
+                "github": lambda intent, timeout: [],
+                "hn": lambda intent, timeout: [],
+            }
+
+            with mock.patch.dict(quick.CHANNEL_RUNNERS, fake_channels), \
+                 mock.patch.object(quick, "verify_github_repo") as mock_verify:
+                code, out, _ = _run_quick_main([
+                    "--objective", "SGLang RadixAttention KV cache prefix hit rate benchmark",
+                    "--queries", "sglang radixattention kv cache benchmark",
+                    "--entities", "sgl-project/sglang",
+                    "--sources", "web",
+                    "--save-store", target_vault,
+                    "--question-id", "Q2",
+                    "--reuse-from", vault_root,
+                ])
+
+            self.assertEqual(code, 0)
+            # Exact-URL cached GitHub repo already has stars + updated + readme -> MUST NOT refetch!
+            mock_verify.assert_not_called()
+
+            # Check explicit reuse metrics in stdout JSON
+            self.assertIn("reuse", out)
+            reuse = out["reuse"]
+            self.assertGreaterEqual(reuse["reused_count"], 2)
+            self.assertEqual(reuse["reused_from_vaults"], ["prior-serving-vault"])
+            self.assertGreaterEqual(reuse["skipped_refetches"], 1)
+            self.assertGreaterEqual(len(reuse["reused_ids"]), 2)
+
+            # Check returned items include both exact-URL hydrated repo and semantic reused benchmark, NOT sourdough
+            urls = {it["url"] for it in out["items"]}
+            self.assertIn("https://github.com/sgl-project/sglang", urls)
+            self.assertIn("https://bench.example.dev/radix-kv-128k", urls)
+            self.assertNotIn("https://recipes.example.dev/sourdough", urls)
+
+            by_url = {it["url"]: it for it in out["items"]}
+            gh_item = by_url["https://github.com/sgl-project/sglang"]
+            self.assertEqual(gh_item["metrics"]["stars"], 19500)
+            self.assertEqual(gh_item["reused_from_vault"], "prior-serving-vault")
+            self.assertEqual(gh_item["reused_from_evidence_id"], "E01")
+            self.assertIn("RadixAttention", gh_item.get("readme_excerpt", ""))
+
+            sem_item = by_url["https://bench.example.dev/radix-kv-128k"]
+            self.assertEqual(sem_item["reused_from_vault"], "prior-serving-vault")
+            self.assertEqual(sem_item["reused_from_evidence_id"], "E02")
+
+            # Verify persisted evidence.jsonl in target_vault has reuse tags & updated question_ids
+            persisted = quick._read_jsonl(os.path.join(target_vault, "evidence.jsonl"))
+            self.assertEqual(len(persisted), 3)
+            persisted_by_url = {r["canonical_url"]: r for r in persisted}
+            self.assertEqual(persisted_by_url["https://github.com/sgl-project/sglang"]["reused_from_vault"], "prior-serving-vault")
+            self.assertEqual(persisted_by_url["https://github.com/sgl-project/sglang"]["reused_from_evidence_id"], "E01")
+            self.assertEqual(persisted_by_url["https://github.com/sgl-project/sglang"]["question_ids"], ["Q2"])
+            self.assertEqual(persisted_by_url["https://bench.example.dev/radix-kv-128k"]["reused_from_vault"], "prior-serving-vault")
+            self.assertEqual(persisted_by_url["https://bench.example.dev/radix-kv-128k"]["reused_from_evidence_id"], "E02")
+            self.assertEqual(persisted_by_url["https://bench.example.dev/radix-kv-128k"]["question_ids"], ["Q2"])
+
 
 if __name__ == "__main__":
     unittest.main()

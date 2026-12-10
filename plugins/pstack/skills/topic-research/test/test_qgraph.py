@@ -376,6 +376,154 @@ class QuestionGraphTests(unittest.TestCase):
         self.assertTrue(any("bullet template" in w for w in chk["warnings"]))
         self.assertTrue(any("verified node Q2" in w for w in chk["warnings"]))
 
+    def test_vaults_focus_depth_pivot_history_and_reuse_check(self):
+        vault_root = os.path.join(self.tmp.name, "permanent-vaults")
+        v1 = os.path.join(vault_root, "llm-serving")
+        v2 = os.path.join(vault_root, "agent-memory")
+
+        # 1. Build a multi-hop graph in v1 (7 nodes across 3 hops from Q1)
+        deep_graph = """flowchart TD
+  %% PIVOT: Q5
+  Q1["128K 长上下文下 HBM 显存带宽瓶颈？"] -->|"前置约束"| Q0(("推理引擎选 vLLM 还是 SGLang？"))
+  Q2["多轮对话前缀复用率有多高？"] -->|"业务前提"| Q0
+  Q0 -->|"核心机制"| Q3["RadixAttention 与 PagedAttention 差异？"]
+  Q0 -.->|"边缘探索"| Q5["分布式多机 KV 缓存一致性如何保障？"]
+  Q3 -->|"落地排雷"| Q4["长尾请求下 OOM 触发阈值是多少？"]
+  Q4 -->|"后续监控"| Q6["Prometheus 显存碎片指标如何告警？"]
+"""
+        code, _ = _run_qgraph(["sync", "--store", v1, "--mermaid", deep_graph])
+        self.assertEqual(code, 0)
+        _run_qgraph([
+            "record", "--store", v1, "--id", "Q1",
+            "--gist", "128K 长上下文解码阶段受 HBM 显存带宽约束，KV 读放大占 70% 耗时。",
+            "--status", "verified", "--evidence", "E01",
+        ])
+        _run_qgraph([
+            "record", "--store", v1, "--id", "Q3",
+            "--gist", "SGLang RadixAttention 自动跨请求复用前缀树，vLLM 采用块级 PagedAttention。",
+            "--status", "verified", "--evidence", "E02",
+        ])
+        with open(os.path.join(v1, "report.md"), "w", encoding="utf-8") as f:
+            f.write("# 高并发推理引擎深度选型\n\n摘要内容。\n")
+        with open(os.path.join(v1, "evidence.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "evidence_id": "E01",
+                "key": "url:https://bench.example.dev/hbm-kv",
+                "canonical_url": "https://bench.example.dev/hbm-kv",
+                "title": "HBM Bandwidth and KV Cache Prefix Sharing Study",
+                "sources": ["parallel"],
+                "raw_text": "At 128K context, HBM bandwidth limits decode throughput; RadixAttention prefix tree sharing improves KV cache hit rate by 85%.",
+                "last_seen": "2026-12-10T07:00:00-08:00",
+            }, ensure_ascii=False) + "\n")
+            f.write(json.dumps({
+                "evidence_id": "E02",
+                "key": "url:https://bench.example.dev/reused-doc",
+                "canonical_url": "https://bench.example.dev/reused-doc",
+                "title": "Prior Reused Benchmark",
+                "sources": ["exa"],
+                "reused_from_vault": "earlier-study",
+                "reused_from_evidence_id": "E09",
+                "raw_text": "Reused benchmark note.",
+                "last_seen": "2026-12-10T07:05:00-08:00",
+            }, ensure_ascii=False) + "\n")
+
+        # 2. Pivot merge records pivot_history in meta.json (multi-pivot lineage)
+        sub1 = """flowchart TD
+  Q5(("分布式多机 KV 缓存一致性如何保障？"))
+  Q7["跨机 RDMA KV 同步开销有多大？"] -->|"传输成本"| Q5
+"""
+        code, mp1 = _run_qgraph(["merge-pivot", "--store", v1, "--mermaid", sub1])
+        self.assertEqual(code, 0)
+        self.assertEqual(mp1["pivot_history_count"], 1)
+        with open(os.path.join(v1, "meta.json"), encoding="utf-8") as f:
+            meta1 = json.load(f)
+        self.assertEqual(len(meta1["pivot_history"]), 1)
+        self.assertEqual(meta1["pivot_history"][0]["pivot_node"], "Q5")
+        self.assertEqual(meta1["pivot_history"][0]["added_nodes"], ["Q7"])
+        self.assertEqual(meta1["pivot_history"][0]["view_path"], os.path.join("views", "Q5.md"))
+
+        sub2 = """flowchart TD
+  Q7(("跨机 RDMA KV 同步开销有多大？"))
+  Q7 -.->|"容灾降级"| Q8["网络抖动时如何回退到本地重算？"]
+"""
+        code, mp2 = _run_qgraph(["sync", "--store", v1, "--mermaid", sub2, "--merge"])
+        self.assertEqual(code, 0)
+        self.assertEqual(mp2["pivot_history_count"], 2)
+        with open(os.path.join(v1, "meta.json"), encoding="utf-8") as f:
+            meta2 = json.load(f)
+        self.assertEqual(len(meta2["pivot_history"]), 2)
+        self.assertEqual(meta2["pivot_history"][1]["pivot_node"], "Q7")
+        self.assertEqual(meta2["pivot_history"][1]["added_nodes"], ["Q8"])
+
+        # 3. Focus scaling: depth 1 vs depth 2 on Q0 (and verify shapes, labels, edges, and %% PIVOT preservation)
+        # Re-add %% PIVOT: Q5 to test pivot preservation inside focused subgraph
+        g_path = os.path.join(v1, "graph.mmd")
+        with open(g_path, encoding="utf-8") as f:
+            g_text = f.read()
+        with open(g_path, "w", encoding="utf-8") as f:
+            f.write(g_text.replace("flowchart TD\n", "flowchart TD\n  %% PIVOT: Q5\n", 1))
+
+        code, f1 = _run_qgraph(["focus", "--store", v1, "--node", "Q0", "--depth", "1"])
+        self.assertEqual(code, 0)
+        self.assertEqual(f1["depth"], 1)
+        self.assertEqual(set(f1["focused_node_ids"]), {"Q0", "Q1", "Q2", "Q3", "Q5"})
+        self.assertEqual(f1["total_nodes"], 9)
+        self.assertEqual(f1["hidden_nodes_count"], 4)
+        self.assertEqual(f1["pivot_node"], "Q5")
+        self.assertTrue(f1["mermaid"].startswith("flowchart TD\n"))
+        self.assertIn("%% PIVOT: Q5", f1["mermaid"])
+        self.assertIn('Q0(("推理引擎选 vLLM 还是 SGLang？"))', f1["mermaid"])
+        self.assertIn('Q0 -.->|"边缘探索"| Q5', f1["mermaid"])
+        self.assertNotIn("Q6", f1["mermaid"])
+
+        code, f2 = _run_qgraph(["focus", "--store", v1, "--node", "Q0", "--depth", "2"])
+        self.assertEqual(code, 0)
+        self.assertEqual(f2["depth"], 2)
+        self.assertEqual(set(f2["focused_node_ids"]), {"Q0", "Q1", "Q2", "Q3", "Q4", "Q5", "Q7"})
+        self.assertEqual(f2["hidden_nodes_count"], 2)
+        self.assertNotIn("Q6", f2["focused_node_ids"])
+        self.assertNotIn("Q8", f2["focused_node_ids"])
+
+        # 4. Create second vault v2 with overlapping KV cache / RadixAttention question for reuse-check + vaults listing
+        v2_graph = """flowchart TD
+  Q1["128K 长上下文下 HBM 显存带宽与 KV Cache 瓶颈怎么缓解？"] --> Q0(("多轮 Agent 记忆与前缀缓存如何结合？"))
+  Q0 -.->|"边缘"| Q2["RadixAttention 前缀树共享率如何提升？"]
+"""
+        code, _ = _run_qgraph(["sync", "--store", v2, "--mermaid", v2_graph])
+        self.assertEqual(code, 0)
+
+        # 5. Vaults listing (via --vault-root and via MOYU_VAULT_ROOT env)
+        code, vlist = _run_qgraph(["vaults", "--vault-root", vault_root])
+        self.assertEqual(code, 0)
+        self.assertEqual(vlist["count"], 2)
+        by_slug = {v["slug"]: v for v in vlist["vaults"]}
+        self.assertEqual(by_slug["llm-serving"]["title"], "高并发推理引擎深度选型")
+        self.assertEqual(by_slug["llm-serving"]["nodes_count"], 9)
+        self.assertEqual(by_slug["llm-serving"]["verified_count"], 2)
+        self.assertEqual(by_slug["llm-serving"]["evidence_count"], 2)
+        self.assertEqual(by_slug["llm-serving"]["reused_count"], 1)
+        self.assertEqual(by_slug["llm-serving"]["pivot_count"], 2)
+        self.assertEqual(by_slug["llm-serving"]["path"], os.path.abspath(v1))
+        self.assertEqual(by_slug["agent-memory"]["title"], "多轮 Agent 记忆与前缀缓存如何结合？")
+        self.assertEqual(by_slug["agent-memory"]["fringe_count"], 1)
+
+        with mock.patch.dict(os.environ, {"MOYU_VAULT_ROOT": vault_root}):
+            code_env, vlist_env = _run_qgraph(["vaults"])
+        self.assertEqual(code_env, 0)
+        self.assertEqual(vlist_env["count"], 2)
+
+        # 6. Zero-network reuse-check from v2 against vault_root (excludes v2 itself!)
+        with mock.patch.object(core, "http", side_effect=AssertionError("reuse-check must be zero-network")):
+            code_rc, rc_out = _run_qgraph(["reuse-check", "--store", v2, "--vault-root", vault_root, "--question-id", "Q1"])
+        self.assertEqual(code_rc, 0)
+        self.assertEqual(rc_out["scanned_vaults"], ["llm-serving"])
+        self.assertEqual(rc_out["checked_questions"], ["Q1"])
+        self.assertGreaterEqual(rc_out["summary"]["reusable_questions_count"], 1)
+        self.assertGreaterEqual(rc_out["summary"]["reusable_evidence_count"], 1)
+        self.assertEqual(rc_out["reusable_questions"][0]["source_vault"], "llm-serving")
+        self.assertEqual(rc_out["reusable_evidence"][0]["source_vault"], "llm-serving")
+        self.assertEqual(rc_out["reusable_evidence"][0]["source_evidence_id"], "E01")
+
 
 if __name__ == "__main__":
     unittest.main()

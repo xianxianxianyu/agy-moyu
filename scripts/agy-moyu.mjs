@@ -1,23 +1,32 @@
 #!/usr/bin/env node
 /**
- * Unified CLI entrypoint for agy-moyu (symlinked to ~/.local/bin/agy-moyu by install.sh).
+ * Unified CLI entrypoint for `moyu` / `agy-moyu`.
  *
  * Subcommands:
- *   agy-moyu search <query|--objective ...|read ...>  Fast multi-source hourglass search & evidence drill-down
- *   agy-moyu qgraph <sync|plan|record|index|pivot|merge-pivot|check-report>  Mermaid question-graph vault & pivot engine
- *   agy-moyu update [--check] [--force]               Check or apply ff-only suite update
- *   agy-moyu check                                    Alias for `update --check`
- *   agy-moyu keys [--status|--init]                   Inspect or interactively configure topic-research API keys
- *   agy-moyu doctor [--test]                          Run structural audit (and optional zero-dep test suite)
- *   agy-moyu install [--only=...] [--force]           Link plugins into ~/.gemini/config/plugins/
- *   agy-moyu sync <focus|pstack|pele|all>             Pull latest from legacy upstream repos via git subtree
- *   agy-moyu release [--dry-run|--push]               Run tests, bump changed plugins + registry, tag & push
+ *   moyu search <query|--objective ...|read ...>   Fast multi-source hourglass search & evidence drill-down
+ *   moyu qgraph <sync|plan|record|index|pivot|merge-pivot|check-report|vaults|focus|reuse-check>
+ *                                                  Mermaid question-graph vault & pivot engine
+ *   moyu pele <render|edit|get|list>               Headless obsidianmd/pele SVG/PNG/Orca-HTML renderer & editor
+ *   moyu brief render --input <md> ...             Host-adaptive Markdown/vault report renderer (orca-visual|standalone)
+ *   moyu orca setup --bot <name> ...               Idempotent Orca bot skill bridge
+ *   moyu capabilities [--json]                     Machine-readable CLI capabilities & provider readiness manifest
+ *   moyu update [--check] [--force]                Check or apply ff-only suite update
+ *   moyu check                                     Alias for `update --check`
+ *   moyu keys [--status|--init]                    Inspect or interactively configure topic-research API keys
+ *   moyu doctor [--test]                           Run structural audit (and optional zero-dep test suite)
+ *   moyu install [--only=...] [--force]            Link plugins into ~/.gemini/config/plugins/
+ *   moyu sync <focus|pstack|pele|all>              Pull latest from legacy upstream repos via git subtree
+ *   moyu release [--dry-run|--push]                Run tests, bump changed plugins + registry, tag & push
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { findChromeBinary, resolvePeleDataDir } from './lib/pele-cli.mjs';
+import { getKeysFilePath, inspectKeysStatus } from './setup-keys.mjs';
 
 const selfPath = realpathSync(fileURLToPath(import.meta.url));
 const scriptsDir = path.dirname(selfPath);
@@ -42,8 +51,12 @@ const qgraphScript = path.join(
   'ops',
   'qgraph.py'
 );
+const peleRenderBundle = path.join(repoRoot, 'plugins', 'pele', 'dist', 'render.mjs');
 
 const ROUTES = {
+  pele: { script: path.join('lib', 'pele-cli.mjs'), extra: [] },
+  brief: { script: path.join('lib', 'brief-cli.mjs'), extra: [] },
+  orca: { script: path.join('lib', 'orca-cli.mjs'), extra: [] },
   update: { script: 'update.mjs', extra: [] },
   check: { script: 'update.mjs', extra: ['--check'] },
   keys: { script: 'setup-keys.mjs', extra: [] },
@@ -54,15 +67,153 @@ const ROUTES = {
   release: { script: 'release.mjs', extra: [] },
 };
 
+function resolveDefaultVaultRoot(env = process.env) {
+  const raw = String(env.MOYU_VAULT_ROOT || '').trim();
+  if (raw) {
+    const expanded = raw === '~' ? os.homedir() : raw.startsWith('~/') ? path.join(os.homedir(), raw.slice(2)) : raw;
+    return {
+      path: path.resolve(expanded),
+      source: 'env',
+    };
+  }
+  return {
+    path: path.join(os.homedir(), '.moyu', 'vault'),
+    source: 'default',
+  };
+}
+
+function buildCapabilitiesManifest(env = process.env) {
+  let pkgVersion = '1.0.0';
+  try {
+    const pkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+    if (pkg?.version) pkgVersion = pkg.version;
+  } catch {
+    // fallback version
+  }
+
+  const vault = resolveDefaultVaultRoot(env);
+  const keyStatus = inspectKeysStatus(getKeysFilePath(env), env);
+  const keyByName = new Map(keyStatus.items.map((item) => [item.name, item]));
+
+  const providerSpec = [
+    { id: 'parallel', key: 'PARALLEL_API_KEY', keylessFallback: true },
+    { id: 'exa', key: 'EXA_API_KEY', keylessFallback: true },
+    { id: 'alphaxiv', key: 'ALPHAXIV_API_KEY', keylessFallback: true },
+    { id: 'openalex', key: 'OPENALEX_API_KEY', keylessFallback: true },
+    { id: 'deepseek', key: 'DEEPSEEK_API_KEY', keylessFallback: false },
+    { id: 'jina', key: 'JINA_API_KEY', keylessFallback: true },
+    { id: 's2', key: 'S2_API_KEY', keylessFallback: true },
+    { id: 'github', key: 'GITHUB_TOKEN', keylessFallback: true },
+  ];
+
+  const providers = {};
+  for (const p of providerSpec) {
+    const info = keyByName.get(p.key);
+    const keyConfigured = Boolean(info?.configured);
+    providers[p.id] = {
+      ready: keyConfigured || p.keylessFallback,
+      key_configured: keyConfigured,
+      keyless_fallback: p.keylessFallback,
+      source: info?.source || 'unset',
+    };
+  }
+  providers.hn = { ready: true, key_configured: false, keyless_fallback: true, source: 'keyless' };
+  providers.arxiv = { ready: true, key_configured: false, keyless_fallback: true, source: 'keyless' };
+
+  const pyCheck = spawnSync(env.PYTHON || 'python3', ['--version'], { encoding: 'utf8', timeout: 2000 });
+  const pythonReady = pyCheck.status === 0;
+  const chromeReady = Boolean(findChromeBinary(env));
+
+  return {
+    name: 'moyu',
+    aliases: ['moyu', 'agy-moyu'],
+    version: pkgVersion,
+    default_vault_root: vault.path,
+    vault_root_source: vault.source,
+    pele_data_dir: resolvePeleDataDir('', env),
+    commands: {
+      search: {
+        description: 'Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv with cross-vault reuse & drill-down',
+        subcommands: ['search', 'read', 'drill-down'],
+      },
+      qgraph: {
+        description: 'Mermaid question-graph vault, focus scaling, reuse-check, and pivot engine',
+        subcommands: [
+          'sync',
+          'merge-pivot',
+          'plan',
+          'record',
+          'index',
+          'pivot',
+          'check-report',
+          'vaults',
+          'focus',
+          'reuse-check',
+        ],
+      },
+      pele: {
+        description: 'Headless obsidianmd/pele renderer (svg/png/orca-html) and structured flowchart editor',
+        subcommands: ['render', 'edit', 'get', 'list'],
+      },
+      brief: {
+        description: 'Host-adaptive Markdown & vault report renderer (orca-visual / standalone)',
+        subcommands: ['render'],
+      },
+      orca: {
+        description: 'Cross-engine Orca bot skill symlink bridge',
+        subcommands: ['setup'],
+      },
+      capabilities: {
+        description: 'Machine-readable CLI capabilities, vault root, and provider readiness manifest',
+      },
+      doctor: {
+        description: 'Audit plugin symlinks, bundles, and optional zero-dep test suite',
+      },
+      test: {
+        description: 'Run all zero-dependency suite & plugin tests',
+      },
+      install: {
+        description: 'Link plugins into ~/.gemini/config/plugins/',
+      },
+      keys: {
+        description: 'Inspect or configure ~/.config/secrets/keys.env',
+      },
+      update: {
+        description: 'Check remote updates or apply safe ff-only pull',
+      },
+      check: {
+        description: 'Check whether new commits are available on GitHub',
+      },
+      sync: {
+        description: 'Sync legacy standalone upstream repo via git subtree',
+      },
+      release: {
+        description: 'Run tests, bump versions, tag & publish release',
+      },
+    },
+    providers,
+    runtime: {
+      node: process.version,
+      python3: pythonReady,
+      pele_headless: existsSync(peleRenderBundle),
+      chrome_png: chromeReady,
+    },
+  };
+}
+
 function printHelp() {
-  console.log(`agy-moyu — Unified Antigravity plugin suite CLI
+  console.log(`moyu (agy-moyu) — Unified host-agnostic Antigravity & Orca research/diagram CLI
 
 Usage:
-  agy-moyu <command> [options]
+  moyu <command> [options]
 
 Commands:
   search <query|--objective ...> Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv (or \`search read --store ...\`)
-  qgraph <subcommand> [...]      Mermaid question-graph vault & pivot engine (sync/plan/record/index/pivot/merge-pivot/check-report)
+  qgraph <subcommand> [...]      Mermaid question-graph vault engine (sync/plan/record/index/pivot/merge-pivot/check-report/vaults/focus/reuse-check)
+  pele <render|edit|get|list>    Headless obsidianmd/pele SVG/PNG/Orca-HTML renderer & flowchart editor
+  brief render --input <md> ...  Host-adaptive Markdown/vault HTML renderer (orca-visual|standalone)
+  orca setup --bot <name> [...]  Idempotently link moyu skills into an Orca bot
+  capabilities [--json]          Emit capabilities manifest, default vault root, and provider readiness
   update [--check] [--force]     Check remote updates or apply safe ff-only pull
   check                          Check whether new commits are available on GitHub
   keys [--status|--init]         Inspect or interactively configure ~/.config/secrets/keys.env
@@ -76,6 +227,22 @@ Commands:
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
   printHelp();
+  process.exit(0);
+}
+
+if (cmd === 'capabilities') {
+  const manifest = buildCapabilitiesManifest(process.env);
+  if (rest.includes('--json')) {
+    console.log(JSON.stringify(manifest, null, 2));
+  } else {
+    console.log(`${manifest.name} v${manifest.version} (aliases: ${manifest.aliases.join(', ')})`);
+    console.log(`Default vault root: ${manifest.default_vault_root} (${manifest.vault_root_source})`);
+    console.log(`Commands: ${Object.keys(manifest.commands).join(', ')}`);
+    const readyList = Object.entries(manifest.providers)
+      .filter(([, v]) => v.ready)
+      .map(([k, v]) => `${k}${v.key_configured ? '(key)' : '(keyless)'}`);
+    console.log(`Providers ready: ${readyList.join(', ')}`);
+  }
   process.exit(0);
 }
 

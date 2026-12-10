@@ -9,10 +9,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 const entryTs = path.join(rootDir, "app", "src", "main.ts");
 const serverEntry = path.join(rootDir, "server", "index.mjs");
+const renderEntry = path.join(rootDir, "server", "render-headless.mjs");
 const stylesCss = path.join(rootDir, "app", "src", "styles.css");
 const outDir = path.join(rootDir, "dist");
 const outHtml = path.join(outDir, "app.html");
 const outServer = path.join(outDir, "server.mjs");
+const outRender = path.join(outDir, "render.mjs");
 
 async function build() {
   const jsResult = await esbuild.build({
@@ -191,6 +193,23 @@ async function build() {
   }
   const serverBytes = Buffer.byteLength(await readFile(outServer, "utf8"), "utf8");
   console.log(`Built ${path.relative(rootDir, outServer)} (${(serverBytes / 1024).toFixed(1)} KB, zero runtime npm deps)`);
+
+  // Bundle zero-runtime-dependency headless Node SVG renderer into dist/render.mjs
+  const renderResult = await esbuild.build({
+    entryPoints: [renderEntry],
+    bundle: true,
+    minify: true,
+    format: "esm",
+    platform: "node",
+    target: ["node20"],
+    outfile: outRender,
+    legalComments: "none",
+  });
+  if (renderResult.errors.length > 0) {
+    throw new Error(`Render bundle errors: ${JSON.stringify(renderResult.errors)}`);
+  }
+  const renderBytes = Buffer.byteLength(await readFile(outRender, "utf8"), "utf8");
+  console.log(`Built ${path.relative(rootDir, outRender)} (${(renderBytes / 1024).toFixed(1)} KB, zero runtime npm deps)`);
 }
 
 build().catch((err) => {
