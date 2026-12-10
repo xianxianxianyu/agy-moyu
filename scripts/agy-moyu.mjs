@@ -3,22 +3,34 @@
  * Unified CLI entrypoint for agy-moyu (symlinked to ~/.local/bin/agy-moyu by install.sh).
  *
  * Subcommands:
- *   agy-moyu update [--check] [--force]     Check or apply ff-only suite update
- *   agy-moyu check                          Alias for `update --check`
- *   agy-moyu keys [--status|--init]         Inspect or interactively configure topic-research API keys
- *   agy-moyu doctor [--test]                Run structural audit (and optional 35-test zero-dep suite)
- *   agy-moyu install [--only=...] [--force] Link plugins into ~/.gemini/config/plugins/
- *   agy-moyu sync <focus|pstack|pele|all>   Pull latest from legacy upstream repos via git subtree
- *   agy-moyu release [--dry-run|--push]     Run tests, bump changed plugins + registry, tag & push
+ *   agy-moyu search <query|--objective ...|read ...>  Fast multi-source hourglass search & evidence drill-down
+ *   agy-moyu update [--check] [--force]               Check or apply ff-only suite update
+ *   agy-moyu check                                    Alias for `update --check`
+ *   agy-moyu keys [--status|--init]                   Inspect or interactively configure topic-research API keys
+ *   agy-moyu doctor [--test]                          Run structural audit (and optional zero-dep test suite)
+ *   agy-moyu install [--only=...] [--force]           Link plugins into ~/.gemini/config/plugins/
+ *   agy-moyu sync <focus|pstack|pele|all>             Pull latest from legacy upstream repos via git subtree
+ *   agy-moyu release [--dry-run|--push]               Run tests, bump changed plugins + registry, tag & push
  */
 
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const selfPath = realpathSync(fileURLToPath(import.meta.url));
 const scriptsDir = path.dirname(selfPath);
+const repoRoot = path.resolve(scriptsDir, '..');
+const quickSearchScript = path.join(
+  repoRoot,
+  'plugins',
+  'pstack',
+  'skills',
+  'topic-research',
+  'scripts',
+  'ops',
+  'quick.py'
+);
 
 const ROUTES = {
   update: { script: 'update.mjs', extra: [] },
@@ -38,6 +50,7 @@ Usage:
   agy-moyu <command> [options]
 
 Commands:
+  search <query|--objective ...> Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv (or \`search read --store ...\`)
   update [--check] [--force]     Check remote updates or apply safe ff-only pull
   check                          Check whether new commits are available on GitHub
   keys [--status|--init]         Inspect or interactively configure ~/.config/secrets/keys.env
@@ -52,6 +65,21 @@ const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
   printHelp();
   process.exit(0);
+}
+
+if (cmd === 'search') {
+  if (!existsSync(quickSearchScript)) {
+    console.error(`[agy-moyu search] Missing quick search operator: ${quickSearchScript}`);
+    process.exit(1);
+  }
+  const pyRes = spawnSync(process.env.PYTHON || 'python3', [quickSearchScript, ...rest], {
+    stdio: 'inherit',
+  });
+  if (pyRes.error) {
+    console.error(`[agy-moyu search] Failed to invoke python3: ${pyRes.error.message}`);
+    process.exit(1);
+  }
+  process.exit(pyRes.status ?? 1);
 }
 
 const route = ROUTES[cmd];

@@ -556,11 +556,11 @@ export const PLAYBOOK_GRAPHS = {
   },
 
   'quick-research': {
-    topologyLabel: '两轮极简流水线 · 并行速搜 + 一手核实 → 对比表交付',
+    topologyLabel: '单命令沙漏速查 · 多源并发 + RRF 共识 → 动态对比表',
     rows: [
-      [{ id: 'search', type: 'step', label: '1. 前置检查 + 分簇并行摸底', sub: '核查 scientific-literature，并行 ops/web.py (Parallel/Exa) + ops/eng.py', mounts: ['ops/web.py', 'ops/eng.py'] }],
-      [{ id: 'verify', type: 'step', label: '2. Top 3–5 候选一手核实', sub: '并行 repo 查真实活跃度/README 或 fetch 实测原文', mounts: ['prove-it-works'] }],
-      [{ id: 'synthesize', type: 'step', label: '3. 汇总对比表、避坑点与推荐', sub: '按高差异与闪光点动态设列输出对比表与推荐，不污染工作区', mounts: ['/unslop'] }],
+      [{ id: 'search', type: 'step', label: '1. 构造意图并单命令沙漏速查', sub: 'objective + 2–4 英文 queries，并发 Parallel/Exa/GitHub/HN，超时熔断', mounts: ['/quick-research', 'ops/quick.py'] }],
+      [{ id: 'verify', type: 'step', label: '2. Top-3 仓库自动验真 / 按需钻取', sub: '自动拉取实时 star/README 摘录；分歧时补 fetch 或 quick.py read', mounts: ['prove-it-works'] }],
+      [{ id: 'synthesize', type: 'step', label: '3. 输出动态对比表、避坑点与推荐', sub: '按高差异与闪光点动态设列（禁固定四列），长会话可子代理隔离', mounts: ['/unslop'] }],
       [{ id: 'escalate', type: 'decision', label: '4. 是否存在高风险分歧或需论文级溯源？' }],
       [
         { id: 'done', type: 'step', label: '直接结束并交付聊天结论', sub: '覆盖 80% 日常选型与速查' },

@@ -48,6 +48,7 @@ PRICES = {
     "parallel/extract": 0.001,
     "exa/search-lite": 0.004,
     "exa/search-auto": 0.007,
+    "exa/search-deep": 0.015,
     "exa/contents": 0.001,
     "deepseek/search": 0.00075,
     "jina/search": 0.05e-6,
@@ -90,8 +91,9 @@ _local = threading.local()
 ARXIV_ID = r"(?:\d{4}\.\d{4,5}|[a-z][a-z.\-]*/\d{7})"
 TRACKING = re.compile(r"^(utm_\w+|ref|ref_src|fbclid|gclid)$")
 ITEM_ORDER = (
-    "kind", "id", "title", "url", "published", "updated", "source", "sources",
-    "snippet", "authors", "venue", "metrics", "links", "extra",
+    "evidence_id", "kind", "id", "title", "url", "canonical_url", "published", "updated",
+    "source", "sources", "multi_source_hits", "rrf_score", "question_ids",
+    "snippet", "readme_excerpt", "excerpts", "authors", "venue", "metrics", "links", "extra",
 )
 
 
@@ -325,7 +327,7 @@ def _error_text(raw: bytes) -> str:
 
 
 def http(url: str, *, method="GET", params=None, headers=None, body=None, timeout=TIMEOUT,
-         accept="application/json") -> Resp:
+         accept="application/json", retries: int | None = None) -> Resp:
     if params:
         query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
         url = f"{url}{'&' if '?' in url else '?'}{query}"
@@ -335,7 +337,8 @@ def http(url: str, *, method="GET", params=None, headers=None, body=None, timeou
         hdrs["Content-Type"] = "application/json"
     hdrs.update(headers or {})
     host = urllib.parse.urlsplit(url).hostname or url
-    for attempt in range(MAX_RETRIES + 1):
+    max_retries = MAX_RETRIES if retries is None else max(0, retries)
+    for attempt in range(max_retries + 1):
         request = urllib.request.Request(url, data=data, headers=hdrs, method=method)
         try:
             with host_slot(host), urllib.request.urlopen(request, timeout=timeout) as r:
@@ -344,7 +347,7 @@ def http(url: str, *, method="GET", params=None, headers=None, body=None, timeou
             return resp
         except urllib.error.HTTPError as e:
             raw = e.read() or b""
-            if (e.code == 429 or e.code >= 500) and attempt < MAX_RETRIES:
+            if (e.code == 429 or e.code >= 500) and attempt < max_retries:
                 wait = _retry_after(e.headers)
                 wait = 2.0 * (attempt + 1) if wait is None else wait
                 if wait <= MAX_RETRY_WAIT:
@@ -387,10 +390,11 @@ def mcp_text(result: dict) -> str:
     return "\n".join(c.get("text", "") for c in result.get("content") or [] if c.get("type") == "text")
 
 
-def mcp(endpoint: str, method: str, params: dict | None = None, timeout=TIMEOUT, headers=None) -> dict:
+def mcp(endpoint: str, method: str, params: dict | None = None, timeout=TIMEOUT, headers=None,
+        retries: int | None = None) -> dict:
     message = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
     resp = http(endpoint, method="POST", body=message, timeout=timeout, headers=headers,
-                accept="application/json, text/event-stream")
+                accept="application/json, text/event-stream", retries=retries)
     account(endpoint=f"mcp:{(params or {}).get('name') or method}")
     if "text/event-stream" in (resp.headers.get("Content-Type") or ""):
         events = [json.loads(line[5:]) for line in resp.text.splitlines()
@@ -407,8 +411,9 @@ def mcp(endpoint: str, method: str, params: dict | None = None, timeout=TIMEOUT,
     return result
 
 
-def mcp_tool(endpoint: str, tool: str, args: dict, timeout=TIMEOUT, headers=None) -> dict:
-    return mcp(endpoint, "tools/call", {"name": tool, "arguments": args}, timeout, headers)
+def mcp_tool(endpoint: str, tool: str, args: dict, timeout=TIMEOUT, headers=None,
+             retries: int | None = None) -> dict:
+    return mcp(endpoint, "tools/call", {"name": tool, "arguments": args}, timeout, headers, retries=retries)
 
 
 def run_chain(choice: str, backends, spec):

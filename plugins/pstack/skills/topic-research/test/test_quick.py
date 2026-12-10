@@ -1,0 +1,463 @@
+#!/usr/bin/env python3
+"""Unit tests for ops/quick.py Hourglass Multi-Source Quick Research operator.
+
+All network calls are mocked; zero real HTTP requests are made.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import redirect_stdout
+from types import SimpleNamespace
+from unittest import mock
+
+OPS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "scripts", "ops"))
+if OPS_DIR not in sys.path:
+    sys.path.insert(0, OPS_DIR)
+
+import _core as core
+import quick
+
+
+def _run_quick_main(argv: list[str]) -> tuple[int, dict, str]:
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        code = quick.main(argv)
+    raw = buf.getvalue()
+    return code, json.loads(raw), raw
+
+
+class QuickResearchUnitTests(unittest.TestCase):
+    def setUp(self):
+        core.WARNINGS.clear()
+        core.CALLS.clear()
+
+    def test_url_canonicalization_and_dedup_key(self):
+        u1 = "http://www.Example.com/blog/vllm/?utm_source=hn&b=2&fbclid=abc&a=1#section"
+        u2 = "https://example.com/blog/vllm?a=1&b=2&ref=twitter"
+        self.assertEqual(quick.canonicalize_url(u1), "https://example.com/blog/vllm?a=1&b=2")
+        self.assertEqual(quick.canonicalize_url(u1), quick.canonicalize_url(u2))
+        self.assertEqual(quick.dedup_key(u1), quick.dedup_key(u2))
+
+        # GitHub repo URL normalization (.git, trailing slash, case, tracking)
+        g1 = "http://www.github.com/VLLM-Project/vLLM.git/?utm_medium=social"
+        g2 = "https://github.com/vllm-project/vllm"
+        self.assertEqual(quick.canonicalize_url(g1), "https://github.com/vllm-project/vllm")
+        self.assertEqual(quick.dedup_key(g1), "gh:vllm-project/vllm")
+        self.assertEqual(quick.dedup_key(g1), quick.dedup_key(g2))
+
+        # arXiv / alphaXiv / HF paper dedup key
+        a1 = "https://arxiv.org/abs/2401.12345v2"
+        a2 = "https://www.alphaxiv.org/abs/2401.12345"
+        a3 = "https://huggingface.co/papers/2401.12345"
+        self.assertEqual(quick.dedup_key(a1), "arxiv:2401.12345")
+        self.assertEqual(quick.dedup_key(a1), quick.dedup_key(a2))
+        self.assertEqual(quick.dedup_key(a1), quick.dedup_key(a3))
+
+    def test_rrf_consensus_boost_and_cross_source_dedup(self):
+        # Consensus URL appears at rank 2 in parallel and rank 2 in exa and rank 1 in hn -> beats rank 1 single-source
+        results = {
+            "parallel": [
+                {
+                    "kind": "web",
+                    "url": "https://only-parallel.dev/post?utm_source=x",
+                    "title": "Single Source Top",
+                    "source": "parallel",
+                    "snippet": "Only parallel mentions KV cache latency.",
+                },
+                {
+                    "kind": "web",
+                    "url": "http://www.consensus.dev/bench/?ref=p",
+                    "title": "Consensus Bench",
+                    "source": "parallel",
+                    "snippet": "KV cache latency dropped by 42% on H100.",
+                },
+            ],
+            "exa": [
+                {
+                    "kind": "web",
+                    "url": "https://only-exa.dev/post",
+                    "title": "Only Exa Top",
+                    "source": "exa",
+                    "snippet": "Exa only note about KV cache latency.",
+                },
+                {
+                    "kind": "web",
+                    "url": "https://consensus.dev/bench?fbclid=999",
+                    "title": "Consensus Bench Full Title",
+                    "source": "exa",
+                    "snippet": "Tail p99 latency under 128k context improved by 35%.",
+                    "published": "2026-02-10",
+                },
+            ],
+            "hn": [
+                {
+                    "kind": "web",
+                    "url": "https://consensus.dev/bench/",
+                    "title": "Consensus Bench",
+                    "source": "hn",
+                    "snippet": "HN discussion confirms p99 latency win.",
+                    "metrics": {"hn_points": 320, "comments": 95},
+                },
+            ],
+        }
+        ranked = quick.merge_and_rank(results, objective="KV cache latency benchmark")
+        self.assertEqual(len(ranked), 3)
+        top = ranked[0]
+        self.assertEqual(top["canonical_url"], "https://consensus.dev/bench")
+        self.assertEqual(top["sources"], ["parallel", "exa", "hn"])
+        self.assertEqual(top["multi_source_hits"], 3)
+        self.assertEqual(top["metrics"]["hn_points"], 320)
+        self.assertEqual(top["published"], "2026-02-10")
+        self.assertGreater(top["rrf_score"], ranked[1]["rrf_score"])
+
+    def test_concurrent_fanout_and_hard_timeout_circuit_breaker(self):
+        release_slow = threading.Event()
+
+        def fast_parallel(intent, timeout):
+            return [
+                {
+                    "kind": "web",
+                    "url": "https://fast.dev/doc",
+                    "title": "Fast Doc",
+                    "source": "parallel",
+                    "snippet": "Fast result on radix attention memory reuse.",
+                }
+            ]
+
+        def slow_exa(intent, timeout):
+            # Blocks far longer than hard timeout; must NOT block completion
+            release_slow.wait(timeout=3.0)
+            return []
+
+        def broken_github(intent, timeout):
+            raise core.Fail("rate limited 403")
+
+        def fast_hn(intent, timeout):
+            return [
+                {
+                    "kind": "web",
+                    "url": "https://fast.dev/doc?utm_source=hn",
+                    "title": "Fast Doc",
+                    "source": "hn",
+                    "snippet": "HN thread discussing radix attention.",
+                    "metrics": {"hn_points": 150},
+                }
+            ]
+
+        fake_runners = {
+            "parallel": fast_parallel,
+            "exa": slow_exa,
+            "github": broken_github,
+            "hn": fast_hn,
+        }
+        intent = SimpleNamespace(
+            objective="radix attention memory reuse",
+            queries=["radix attention"],
+            entities=[],
+            english_terms=["radix attention"],
+            deep=False,
+            top=5,
+        )
+        t0 = time.monotonic()
+        try:
+            res_by_ch, status = quick.run_channels_concurrently(
+                ["parallel", "exa", "github", "hn"],
+                intent,
+                timeout=0.25,
+                runners=fake_runners,
+            )
+            elapsed = time.monotonic() - t0
+        finally:
+            release_slow.set()
+
+        # Circuit breaker must finish promptly instead of waiting 3.0s for slow_exa
+        self.assertLess(elapsed, 1.0, f"Timed-out channel blocked execution ({elapsed:.2f}s)")
+        self.assertEqual(status["parallel"]["status"], "ok")
+        self.assertEqual(status["hn"]["status"], "ok")
+        self.assertEqual(status["exa"]["status"], "timeout")
+        self.assertEqual(status["github"]["status"], "error")
+        self.assertIn("parallel", res_by_ch)
+        self.assertIn("hn", res_by_ch)
+        self.assertTrue(any("exa" in w and "timed out" in w for w in core.WARNINGS))
+        self.assertTrue(any("github" in w and "rate limited" in w for w in core.WARNINGS))
+
+    def test_objective_anchored_verbatim_snippet_ignores_rewritten_queries(self):
+        source_text = (
+            "Welcome to our company blog with newsletter signups and navigation links. "
+            "SGLang introduces RadixAttention for prefix caching across multi-turn prompts. "
+            "On Llama-3-70B, cold-start container boot time takes 18 seconds in Kubernetes. "
+            "Under 128k shared-prefix workloads, KV cache hit rate reaches 89% and cuts p99 latency by 3.1x. "
+            "Footer copyright 2026 All rights reserved."
+        )
+        # Objective asks specifically about Kubernetes cold-start boot time, NOT prefix caching
+        objective = "Kubernetes cold-start container boot time on Llama-3-70B"
+        snippet, score = quick.extract_verbatim_snippet(source_text, objective, max_chars=140)
+        self.assertGreater(score, 0.0)
+        self.assertIn("cold-start container boot time takes 18 seconds in Kubernetes", snippet)
+        # Every selected sentence must be verbatim from source_text
+        for piece in [p.strip() for p in snippet.split("...") if p.strip()]:
+            self.assertIn(piece.rstrip("…"), source_text)
+
+    def test_english_term_projection_blocks_raw_chinese_for_github_hn(self):
+        objective = "请对比 vLLM 和 SGLang 在多轮对话 KV Cache 复用时的吞吐量与显存瓶颈"
+        queries = ["vllm sglang benchmark", "多轮对话 KV cache 复用优化"]
+        entities = ["vllm-project/vllm", "sgl-project/sglang"]
+        terms = quick.project_english_terms(objective, queries, entities)
+        self.assertTrue(len(terms) >= 2)
+        for t in terms:
+            self.assertIsNone(quick.CJK_RE.search(t), f"CJK leaked into English term: {t!r}")
+        self.assertIn("vllm-project/vllm", terms)
+        self.assertIn("vllm sglang benchmark", terms)
+
+    def test_top3_github_auto_verification_and_stdout_budget_cap(self):
+        fake_channels = {
+            "parallel": lambda intent, timeout: [
+                {
+                    "kind": "web",
+                    "url": "https://github.com/acme/alpha-engine",
+                    "title": "acme/alpha-engine",
+                    "source": "parallel",
+                    "snippet": "Alpha engine delivers 2.4x inference throughput on H100. " + ("Extra filler text. " * 60),
+                },
+                {
+                    "kind": "web",
+                    "url": "https://docs.example.org/guide",
+                    "title": "Guide",
+                    "source": "parallel",
+                    "snippet": "Guide details inference throughput tuning. " + ("Long documentation body. " * 60),
+                },
+                {
+                    "kind": "web",
+                    "url": "https://github.com/acme/beta-engine",
+                    "title": "acme/beta-engine",
+                    "source": "parallel",
+                    "snippet": "Beta engine benchmarks. " + ("More details here. " * 60),
+                },
+                {
+                    "kind": "web",
+                    "url": "https://github.com/acme/rank4-repo",
+                    "title": "acme/rank4-repo",
+                    "source": "parallel",
+                    "snippet": "Rank 4 repo should NOT trigger top-3 auto-verify.",
+                },
+            ],
+            "exa": lambda intent, timeout: [
+                {
+                    "kind": "web",
+                    "url": "https://github.com/acme/alpha-engine?utm_source=exa",
+                    "title": "acme/alpha-engine",
+                    "source": "exa",
+                    "snippet": "Alpha engine supports FP8 KV quantization.",
+                }
+            ],
+            "github": lambda intent, timeout: [],
+            "hn": lambda intent, timeout: [],
+        }
+
+        verified_calls: list[tuple[str, str]] = []
+
+        def fake_verify(owner: str, repo: str, timeout: float):
+            verified_calls.append((owner, repo))
+            return {
+                "item": {
+                    "kind": "repo",
+                    "id": f"gh:{owner}/{repo}",
+                    "title": f"{owner}/{repo}",
+                    "url": f"https://github.com/{owner}/{repo}",
+                    "updated": "2026-11-28",
+                    "metrics": {"stars": 12450, "forks": 980},
+                    "extra": {"language": "Python", "license": "Apache-2.0"},
+                },
+                "readme": (
+                    "# Engine\n"
+                    "Installation instructions for Linux.\n"
+                    "Benchmark: Alpha engine achieves 2.4x inference throughput with FP8 KV quantization on H100.\n"
+                    "License Apache 2.0."
+                ),
+            }
+
+        with mock.patch.dict(quick.CHANNEL_RUNNERS, fake_channels), mock.patch.object(
+            quick, "verify_github_repo", side_effect=fake_verify
+        ):
+            code, data, raw_stdout = _run_quick_main([
+                "--objective", "inference throughput FP8 KV quantization",
+                "--queries", "q1", "q2", "q3", "q4", "q5",
+                "--sources", "web,github,hn",
+                "--max-chars", "2200",
+                "--top", "4",
+            ])
+
+        self.assertEqual(code, 0)
+        # 5 queries should warn and cap at 4
+        self.assertEqual(len(data["queries"]), 4)
+        self.assertTrue(any("capped from 5 to 4" in w for w in data["warnings"]))
+        # Top-3 GitHub auto-verify should hit alpha-engine and beta-engine, NOT rank4-repo
+        self.assertIn(("acme", "alpha-engine"), verified_calls)
+        self.assertIn(("acme", "beta-engine"), verified_calls)
+        self.assertNotIn(("acme", "rank4-repo"), verified_calls)
+        # First item has live verified stars and updated date
+        first = data["items"][0]
+        self.assertEqual(first["metrics"]["stars"], 12450)
+        self.assertEqual(first["updated"], "2026-11-28")
+        # Strict stdout budget enforced
+        self.assertLessEqual(len(raw_stdout), 2200, f"stdout exceeded budget: {len(raw_stdout)}")
+
+    def test_save_store_cross_run_dedup_and_zero_network_read_drilldown(self):
+        with tempfile.TemporaryDirectory(prefix="quick-ev-") as tmpdir:
+            run1_channels = {
+                "parallel": lambda intent, timeout: [
+                    {
+                        "kind": "web",
+                        "url": "https://bench.ai/report?utm_source=parallel",
+                        "title": "Bench Report",
+                        "source": "parallel",
+                        "snippet": (
+                            "Intro paragraph setting up the hardware testbed on 8xH100. "
+                            "Memory footprint dropped from 64GB to 28GB using paged attention. "
+                            "Latency remained stable at 14ms per output token across 32 concurrent users. "
+                            "Closing notes on deployment."
+                        ),
+                    }
+                ],
+                "exa": lambda intent, timeout: [
+                    {
+                        "kind": "web",
+                        "url": "https://other.ai/pitfalls",
+                        "title": "Production Pitfalls",
+                        "source": "exa",
+                        "snippet": "OOM crashes occur when max_num_batched_tokens exceeds 65536 without chunked prefill.",
+                    }
+                ],
+            }
+            with mock.patch.dict(quick.CHANNEL_RUNNERS, run1_channels):
+                code1, out1, _ = _run_quick_main([
+                    "--objective", "paged attention memory footprint",
+                    "--sources", "web",
+                    "--save-store", tmpdir,
+                    "--question-id", "Q1",
+                ])
+            self.assertEqual(code1, 0)
+            self.assertEqual(out1["store_count"], 2)
+            ids_run1 = {it["canonical_url"]: it["evidence_id"] for it in out1["items"]}
+            self.assertEqual(set(ids_run1.values()), {"E01", "E02"})
+            bench_eid = ids_run1["https://bench.ai/report"]
+
+            # Run 2: same canonical URL with different tracking param, new source (hn), new question-id Q3, extra text
+            run2_channels = {
+                "hn": lambda intent, timeout: [
+                    {
+                        "kind": "web",
+                        "url": "http://www.bench.ai/report/?fbclid=xyz",
+                        "title": "Bench Report",
+                        "source": "hn",
+                        "snippet": (
+                            "Operators reported CUDA graph warmup adds 45 seconds during pod restart. "
+                            "Disable enforce_eager only after verifying GPU memory headroom."
+                        ),
+                        "metrics": {"hn_points": 210},
+                    }
+                ],
+            }
+            with mock.patch.dict(quick.CHANNEL_RUNNERS, run2_channels):
+                code2, out2, _ = _run_quick_main([
+                    "--objective", "CUDA graph warmup pod restart",
+                    "--sources", "hn",
+                    "--save-store", tmpdir,
+                    "--question-id", "Q3",
+                ])
+            self.assertEqual(code2, 0)
+            # Still 2 unique records on disk (no duplicates!)
+            self.assertEqual(out2["store_count"], 2)
+            # Stable evidence_id preserved and question_ids merged
+            self.assertEqual(out2["items"][0]["evidence_id"], bench_eid)
+            self.assertEqual(out2["items"][0]["question_ids"], ["Q1", "Q3"])
+
+            # Verify evidence.jsonl on disk has 2 lines and preserved BOTH run1 + run2 raw_text
+            store_file = os.path.join(tmpdir, "evidence.jsonl")
+            with open(store_file, encoding="utf-8") as f:
+                disk_rows = [json.loads(line) for line in f if line.strip()]
+            self.assertEqual(len(disk_rows), 2)
+            merged_rec = next(r for r in disk_rows if r["evidence_id"] == bench_eid)
+            self.assertEqual(merged_rec["question_ids"], ["Q1", "Q3"])
+            self.assertEqual(merged_rec["sources"], ["parallel", "hn"])
+            self.assertIn("64GB to 28GB", merged_rec["raw_text"])
+            self.assertIn("CUDA graph warmup adds 45 seconds", merged_rec["raw_text"])
+
+            # Zero-network drill-down (`read` by --id and by --question-id): fail hard if any HTTP is called!
+            with mock.patch.object(core, "http", side_effect=AssertionError("read must not call network")):
+                code_r1, read1, raw_r1 = _run_quick_main([
+                    "read",
+                    "--store", tmpdir,
+                    "--id", bench_eid,
+                    "--goal", "memory footprint 28GB paged attention",
+                    "--max-chars", "1600",
+                    "--window", "1",
+                ])
+                self.assertEqual(code_r1, 0)
+                self.assertEqual(read1["matched"], 1)
+                self.assertEqual(read1["items"][0]["evidence_id"], bench_eid)
+                self.assertIn("Memory footprint dropped from 64GB to 28GB", read1["items"][0]["snippet"])
+                # +-1 context window should include neighbor sentence (Intro or Latency)
+                self.assertTrue(
+                    "8xH100" in read1["items"][0]["snippet"] or "14ms per output token" in read1["items"][0]["snippet"]
+                )
+                self.assertLessEqual(len(raw_r1), 1600)
+
+                # Drill-down alias + --question-id filter
+                code_r2, read2, _ = _run_quick_main([
+                    "drill-down",
+                    "--store", tmpdir,
+                    "--question-id", "Q3",
+                    "--goal", "CUDA graph warmup pod restart",
+                    "--max-chars", "1400",
+                ])
+                self.assertEqual(code_r2, 0)
+                self.assertEqual(read2["matched"], 1)
+                self.assertIn("CUDA graph warmup adds 45 seconds", read2["items"][0]["snippet"])
+
+    def test_channel_projections_parallel_exa_deep_and_positional_query(self):
+        captured: dict[str, dict] = {}
+
+        def fake_post(url, body, **kw):
+            if "api.parallel.ai" in url:
+                captured["parallel"] = {"body": body, "timeout": kw.get("timeout"), "retries": kw.get("retries")}
+                return {"results": [{"url": "https://p.dev/a", "title": "P", "excerpts": ["Parallel hit"]}]}
+            if "api.exa.ai" in url:
+                captured["exa"] = {"body": body, "timeout": kw.get("timeout"), "retries": kw.get("retries")}
+                return {"results": [{"url": "https://e.dev/b", "title": "E", "highlights": ["Exa hit"]}]}
+            raise AssertionError(f"unexpected URL {url}")
+
+        with mock.patch.object(core, "secret", side_effect=lambda k: "test-key" if k in ("PARALLEL_API_KEY", "EXA_API_KEY") else None), \
+             mock.patch.object(core, "post_json", side_effect=fake_post), \
+             mock.patch.object(core, "account"):
+            # Positional query fallback + default fast mode (Exa auto)
+            code1, out1, _ = _run_quick_main(["vllm vs sglang", "--sources", "web", "--timeout", "1.5"])
+            self.assertEqual(code1, 0)
+            self.assertEqual(out1["objective"], "vllm vs sglang")
+            self.assertEqual(out1["mode"], "fast")
+            self.assertEqual(captured["exa"]["body"]["type"], "auto")
+            self.assertEqual(captured["parallel"]["body"]["search_queries"], ["vllm vs sglang"])
+            self.assertEqual(captured["parallel"]["retries"], 0)
+
+            # Explicit --deep + multi-query single-request Parallel fan-out
+            code2, out2, _ = _run_quick_main([
+                "--objective", "compare prefix caching",
+                "--queries", "radix attention", "paged attention",
+                "--sources", "web",
+                "--deep",
+            ])
+            self.assertEqual(code2, 0)
+            self.assertEqual(out2["mode"], "deep")
+            self.assertEqual(captured["exa"]["body"]["type"], "deep")
+            self.assertEqual(captured["parallel"]["body"]["search_queries"], ["radix attention", "paged attention"])
+
+
+if __name__ == "__main__":
+    unittest.main()

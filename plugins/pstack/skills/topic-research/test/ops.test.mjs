@@ -27,6 +27,7 @@ test('all topic-research Python scripts and top-level-await workflows compile cl
     path.join(opsDir, 'eng.py'),
     path.join(opsDir, 'alphaxiv.py'),
     path.join(opsDir, 'doctor.py'),
+    path.join(opsDir, 'quick.py'),
     path.join(scriptsDir, 'report.py'),
   ];
   execFileSync('python3', ['-m', 'py_compile', ...cliFiles], { stdio: 'pipe' });
@@ -83,7 +84,7 @@ test('ops/doctor.py prereqs detects missing vs ready scientific-literature plugi
 });
 
 test('ops CLIs expose clean help and JSON error contract on bad args', () => {
-  for (const name of ['web.py', 'eng.py', 'alphaxiv.py', 'doctor.py']) {
+  for (const name of ['web.py', 'eng.py', 'alphaxiv.py', 'doctor.py', 'quick.py']) {
     const help = runPy(path.join(opsDir, name), ['--help']);
     assert.equal(help.status, 0, `${name} --help failed: ${help.stderr}`);
 
@@ -92,6 +93,11 @@ test('ops CLIs expose clean help and JSON error contract on bad args', () => {
     const parsed = JSON.parse(bad.stdout);
     assert.ok(parsed.error, `${name} error JSON missing error field`);
   }
+});
+
+test('ops/quick.py unit test suite passes (mocked fan-out, timeout breaker, RRF, snippet budget, evidence store & read)', () => {
+  const res = runPy(path.join(__dirname, 'test_quick.py'), ['-v']);
+  assert.equal(res.status, 0, `test_quick.py failed:\n${res.stdout}\n${res.stderr}`);
 });
 
 test('ops/doctor.py check --offline and ledger run cleanly without network', () => {
@@ -276,6 +282,7 @@ test('report.py check flags rigid What/Why/How/Result tables and explicit bullet
 
 test('research playbooks and skills enforce scientific-literature prerequisite and drop legacy research.py', () => {
   const docs = [
+    path.join(pstackDir, 'skills', 'quick-research', 'SKILL.md'),
     path.join(pstackDir, 'skills', 'poteto-mode', 'playbooks', 'quick-research.md'),
     path.join(pstackDir, 'skills', 'poteto-mode', 'playbooks', 'topic-research.md'),
     path.join(pstackDir, 'skills', 'topic-research-plan', 'SKILL.md'),
@@ -289,6 +296,23 @@ test('research playbooks and skills enforce scientific-literature prerequisite a
   }
 });
 
+test('quick-research top-level skill and thin playbook pointer maintain contract', () => {
+  const skillMd = readFileSync(path.join(pstackDir, 'skills', 'quick-research', 'SKILL.md'), 'utf8');
+  assert.match(skillMd, /^---\n[\s\S]*name:\s*quick-research[\s\S]*---/);
+  assert.match(skillMd, /ops\/quick\.py/);
+  assert.match(skillMd, /agy-moyu search/);
+  assert.match(skillMd, /--objective/);
+  assert.match(skillMd, /--queries/);
+  assert.match(skillMd, /--entities/);
+  assert.match(skillMd, /--save-store/);
+  assert.match(skillMd, /subagent/i);
+
+  const pbMd = readFileSync(path.join(pstackDir, 'skills', 'poteto-mode', 'playbooks', 'quick-research.md'), 'utf8');
+  assert.match(pbMd, /\.\.\/\.\.\/quick-research\/SKILL\.md/);
+  assert.match(pbMd, /\/quick-research/);
+  assert.ok(pbMd.split('\n').length <= 16, 'playbooks/quick-research.md should stay a thin pointer');
+});
+
 test('research skills, playbooks, and unslop enforce implicit WWHR prose flow and dynamic comparison columns', () => {
   const checkedFiles = [
     path.join(skillDir, 'SKILL.md'),
@@ -297,6 +321,7 @@ test('research skills, playbooks, and unslop enforce implicit WWHR prose flow an
     path.join(skillDir, 'references', 'reviewer.md'),
     path.join(scriptsDir, 'synthesize_verify_workflow.py'),
     path.join(pstackDir, 'skills', 'unslop', 'SKILL.md'),
+    path.join(pstackDir, 'skills', 'quick-research', 'SKILL.md'),
     path.join(pstackDir, 'skills', 'poteto-mode', 'playbooks', 'topic-research.md'),
     path.join(pstackDir, 'skills', 'poteto-mode', 'playbooks', 'quick-research.md'),
     path.join(pstackDir, 'skills', 'poteto-mode', 'playbooks', 'html-brief.md'),

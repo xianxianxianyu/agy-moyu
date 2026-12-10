@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Unified Antigravity plugin suite monorepo (focus, pstack, pele) with shared 6h update checking, safe ff-only auto-updates, and zero-dependency runtime bundles.",
   "scripts": {
+    "search": "node scripts/agy-moyu.mjs search",
     "test": "node scripts/doctor.mjs --test",
     "doctor": "node scripts/doctor.mjs",
     "install:plugins": "node scripts/install.mjs",

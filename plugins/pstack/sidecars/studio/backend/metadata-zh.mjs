@@ -6,7 +6,7 @@
  *   and dignified software-engineering Chinese — zero colloquial slang and
  *   zero marketing buzzwords.
  * - Preserves canonical English titles (`titleEn`) and slash/slug identifiers
- *   across all 25 Playbooks, 36 Skills, 24 Principles, and 12 Presets.
+ *   across all 25 Playbooks, 37 Skills, 24 Principles, and 12 Presets.
  */
 
 export const SCENARIOS = [
@@ -834,17 +834,17 @@ export const PLAYBOOK_META = {
     author: 'xianxianxianyu',
     scenario: 'understand',
     intensity: 'light',
-    intensityLabel: '并行速查',
-    shortDesc: '并行调用 Parallel 与 Exa 速查并输出优劣对比表',
-    whenToUse: '日常工具、开源库、Skill 或方案初筛，1 分钟内完成并行检索、一手核实并直接在聊天输出对比表格与选型建议。',
+    intensityLabel: '沙漏速查',
+    shortDesc: '单命令沙漏多源并行速查并输出动态对比表',
+    whenToUse: '日常工具、开源库、Skill 或方案初筛，通过 /quick-research 单命令沙漏并发检索 Parallel/Exa/GitHub/HN 并自动核验 Top-3 仓库，直接在聊天输出高差异对比表与选型建议。',
     vsHint: { text: '若需论文精读、多源冲突核证或落盘带引用报告：', targetType: 'playbook', targetId: 'topic-research', targetLabel: '升级为 深度主题调研 (Topic Research)' },
-    deliverable: '带原链接的横向对比表、2–3 条避坑/权衡点与明确推荐方案',
+    deliverable: '带原链接的高差异动态对比表、2–3 条避坑/权衡点与明确推荐方案',
     stepsZh: [
-      { title: '前置检查与分簇并行检索', detail: '先核查 scientific-literature 学术簇，再并行调用 ops/web.py (Parallel/Exa) 与 ops/eng.py (GitHub/HN)', mounts: ['ops/web.py', 'ops/eng.py'] },
-      { title: 'Top 候选轻量一手核实', detail: '对前 3–5 个候选并行核查 repo 活跃度/README 或抓取 1–2 篇实测对比原文防幻觉', mounts: ['prove-it-works'] },
-      { title: '汇总对比表与优劣建议', detail: '按高差异特征与闪光点动态设列（禁固定 What/Why/How/Result 列头），直接聊天输出对比表、避坑点与落地建议', mounts: ['/unslop'] },
+      { title: '上下文模式与单命令沙漏检索', detail: '独立问答直跑、长会话子代理隔离；构造 objective + 2–4 路正交英文 queries，一次调用 ops/quick.py (agy-moyu search)', mounts: ['/quick-research', 'ops/quick.py'] },
+      { title: 'Top-3 仓库自动验真与按需钻取', detail: '自动补拉 Top-3 GitHub 实时 star/活跃度/README 摘录；遇分歧补一次 web.py fetch 或零网络 quick.py read 钻取', mounts: ['prove-it-works'] },
+      { title: '输出动态对比表与落地推荐', detail: '按高差异轴与闪光点动态设列（禁固定 What/Why/How/Result 列头），直接聊天输出对比表、避坑点与建议', mounts: ['/unslop'] },
     ],
-    builtinSkills: ['topic-research', 'unslop'],
+    builtinSkills: ['quick-research', 'topic-research', 'unslop'],
     builtinPrinciples: ['principle-prove-it-works', 'principle-guard-the-context-window'],
     subagents: [],
     nativeTools: [],
@@ -1286,6 +1286,19 @@ export const SKILL_META = {
     vsHint: { text: '若是从历史重复犯错出发、补齐缺失的结构约束：', targetType: 'skill', targetId: 'correct', targetLabel: '搭配或切换至 结构化防呆 (/correct)' },
     recommendedPairs: ['correct'],
     examplePrompt: '/no-prose 审计本仓库给 Agent 看的规则与技能文档，将可检查条款转为代码或测试，其余通过盲测消融决定去留。',
+  },
+  'quick-research': {
+    titleZh: '轻量联网速查',
+    titleEn: 'Quick Research',
+    author: 'xianxianxianyu',
+    shortDesc: '单命令沙漏多源并行速查并输出动态对比表',
+    scenario: 'understand',
+    line: 'understand',
+    roleTag: '极速速查',
+    whenToUse: '工具、开源库或技术方案快速横向初筛：用 ops/quick.py（agy-moyu search）一次并发检索 Parallel/Exa/GitHub/HN/arXiv，RRF 共识排序、自动核验 Top-3 仓库并严控输出长度。',
+    vsHint: { text: '若需论文精读、冲突裁决或落盘可溯源报告：', targetType: 'skill', targetId: 'topic-research', targetLabel: '升级至 深度调研 (/topic-research)' },
+    recommendedPairs: ['unslop', 'topic-research'],
+    examplePrompt: '/quick-research 对比 <方案A> 与 <方案B> 在生产环境的延迟、成本与主要坑点，给出动态对比表与推荐。',
   },
   'topic-research-plan': {
     titleZh: '深度调研 · 第一钻：探索与定纲',

@@ -69,7 +69,7 @@ New here? Open **`pstack Studio`** in the Auxiliary Side Pane (`sidecars/studio/
 | Playbook | Purpose |
 |---|---|
 | [investigation](./skills/poteto-mode/playbooks/investigation.md) | Read-only subsystem or root-cause questions. |
-| [quick research](./skills/poteto-mode/playbooks/quick-research.md) | Fast parallel web/repo lookup with one-hop primary checks and an in-chat comparison table. |
+| [quick research](./skills/poteto-mode/playbooks/quick-research.md) | Thin pointer to `/quick-research`: single-command hourglass search (`ops/quick.py` / `agy-moyu search`), top-3 GitHub auto-verification, and an in-chat dynamic comparison table. |
 | [topic research](./skills/poteto-mode/playbooks/topic-research.md) | Double-diamond deep research with single-document evidence extraction and dual-track audit (`report.md`). |
 | [html brief](./skills/poteto-mode/playbooks/html-brief.md) | Turn heavy PRDs, feasibility reports, deep research, or option comparisons into a plain-language, zero-dependency interactive HTML decision brief. |
 | [bug fix](./skills/poteto-mode/playbooks/bug-fix.md) | Reproduce a defect on the real surface, binary-search root cause, fix with runtime evidence. |
@@ -96,7 +96,7 @@ New here? Open **`pstack Studio`** in the Auxiliary Side Pane (`sidecars/studio/
 
 </details>
 
-### 34 Workflow Skills + 24 Principle Skills
+### 37 Workflow Skills + 24 Principle Skills
 
 <details>
 <summary>All workflow skills</summary>
@@ -137,6 +137,9 @@ New here? Open **`pstack Studio`** in the Auxiliary Side Pane (`sidecars/studio/
 | [`/reflect`](./skills/reflect/SKILL.md) | Mine the current conversation for durable skill edits (pairs with native `/learn`). |
 | [`/correct`](./skills/correct/SKILL.md) | Eliminate recurring agent mistake classes via architecture, types, lints, and tests. |
 | [`/no-prose`](./skills/no-prose/SKILL.md) | Audit agent-facing markdown bloat, encode enforceable rules in code/types/lints/tests, and prune surviving prose by blinded ablation. |
+| [`/quick-research`](./skills/quick-research/SKILL.md) | Single-command hourglass search across Parallel, Exa, GitHub, HN, and optional arXiv (`ops/quick.py` / `agy-moyu search`) with RRF consensus ranking, top-3 GitHub auto-verification, and dynamic comparison tables. |
+| [`/topic-research-plan`](./skills/topic-research-plan/SKILL.md) | Diamond 1 of deep research: adaptive object anchoring, orthogonal exploration, and 3-bucket Judge outline (`outline.md`). |
+| [`/topic-research`](./skills/topic-research/SKILL.md) | Diamond 2 of deep research: single-document evidence gathering, dual-track audit, and cited `report.md` delivery. |
 
 </details>
 
