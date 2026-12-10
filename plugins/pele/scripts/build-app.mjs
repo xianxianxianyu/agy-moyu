@@ -63,6 +63,7 @@ async function build() {
           <option value="dark">Theme: Dark</option>
         </select>
         <button id="btn-refresh" type="button" class="btn" title="Refresh latest diagram"><svg class="icon-refresh" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67L13.5 5.75"/><path d="M13.5 2.5v3.25h-3.25"/></svg><span>Refresh</span></button>
+        <button id="btn-undo" type="button" class="btn hidden" title="Undo last node edit (Ctrl/Cmd+Z)">↩ Undo</button>
         <button id="btn-editor" type="button" class="btn" title="Toggle Mermaid source editor">Source</button>
         <button id="btn-history" type="button" class="btn" title="Toggle diagram history">History <span id="history-count" class="count-pill">0</span></button>
         <button id="btn-copy" type="button" class="btn" title="Copy Mermaid source">Copy</button>
@@ -90,6 +91,45 @@ async function build() {
           </div>
 
           <div id="canvas-banner" class="canvas-banner hidden" role="status"></div>
+          <div id="pivot-chip" class="pivot-chip hidden" role="status" aria-live="polite">
+            <span class="pivot-chip-star" aria-hidden="true">★</span>
+            <span id="pivot-chip-text" class="pivot-chip-text"></span>
+            <button id="btn-clear-pivot" type="button" class="pivot-chip-clear" title="Clear pivot marker">×</button>
+          </div>
+          <div id="node-popover" class="node-popover hidden" role="dialog" aria-label="Edit flowchart node">
+            <div class="popover-header">
+              <div class="popover-title-group">
+                <span id="popover-node-id" class="popover-node-id"></span>
+                <span id="popover-pivot-tag" class="popover-pivot-tag hidden">★ Pivot</span>
+              </div>
+              <button id="popover-close" type="button" class="btn icon-only popover-close" title="Close (Esc)">×</button>
+            </div>
+            <form id="popover-label-form" class="popover-label-form">
+              <input id="popover-label-input" class="popover-input" type="text" placeholder="编辑问题 / 节点标签…" autocomplete="off" />
+              <button type="submit" class="btn primary popover-save-btn">保存</button>
+            </form>
+            <div class="popover-actions">
+              <button id="popover-btn-upstream" type="button" class="btn popover-action-btn">+ 前置问题</button>
+              <button id="popover-btn-downstream" type="button" class="btn popover-action-btn">+ 衍生问题</button>
+              <button id="popover-btn-pivot" type="button" class="btn popover-action-btn popover-pivot-btn">★ 设为 Pivot 中心</button>
+              <button id="popover-btn-delete" type="button" class="btn popover-action-btn danger">✕ 删除节点</button>
+            </div>
+            <form id="popover-link-form" class="popover-link-form hidden">
+              <div id="popover-link-heading" class="popover-link-heading"></div>
+              <input id="popover-link-label" class="popover-input" type="text" placeholder="新节点问题 / 标签…" autocomplete="off" />
+              <div class="popover-link-row">
+                <input id="popover-link-edge" class="popover-input" type="text" placeholder="关系标签（可选）" autocomplete="off" />
+                <label id="popover-link-dashed-wrap" class="popover-dashed-toggle" title="Use dashed edge (-.->)">
+                  <input id="popover-link-dashed" type="checkbox" />
+                  <span>虚线</span>
+                </label>
+              </div>
+              <div class="popover-link-footer">
+                <button id="popover-link-cancel" type="button" class="btn">取消</button>
+                <button id="popover-link-submit" type="submit" class="btn primary">添加</button>
+              </div>
+            </form>
+          </div>
           <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
           <div class="zoom-bar" aria-label="Zoom controls">
