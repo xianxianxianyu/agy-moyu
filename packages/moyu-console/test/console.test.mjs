@@ -1204,6 +1204,7 @@ describe("packages/moyu-console local server & API", () => {
       assert.equal(helpRes.status, 0, helpRes.stderr);
       assert.ok(helpRes.stdout.includes(instance.url));
       assert.ok(helpRes.stdout.includes("moyu recall"));
+      assert.ok(helpRes.stdout.includes("moyu self-update"));
 
       // capabilities --json (uses baked-in origin automatically!)
       const capRes = await runPy(["capabilities", "--json"]);
@@ -1329,9 +1330,95 @@ describe("packages/moyu-console local server & API", () => {
       assert.equal((await lstat(claudeLink)).isSymbolicLink(), true);
       assert.equal((await lstat(orcaLink)).isSymbolicLink(), true);
       assert.equal(await readlink(claudeLink), path.join(installHome, ".moyu", "skills", "moyu-cli"));
+
+      // 5. Remote CLI `moyu self-update` atomically replaces script + refreshes SKILL.md
+      const updateHome = path.join(clientTmp, "self-update-home");
+      const updateBin = path.join(updateHome, ".local", "bin", "moyu");
+      const updateSkill = path.join(updateHome, ".moyu", "skills", "moyu-cli", "SKILL.md");
+      await mkdir(path.dirname(updateBin), { recursive: true });
+      await mkdir(path.dirname(updateSkill), { recursive: true });
+      await writeFile(updateBin, `${moyuPy}\n# STALE_SENTINEL_MARKER\n`, "utf8");
+      await chmod(updateBin, 0o755);
+      await writeFile(updateSkill, "STALE SKILL CONTENT\n", "utf8");
+
+      const selfUpdateRes = await runAsync(process.env.PYTHON || "python3", [updateBin, "self-update"], {
+        env: { ...process.env, HOME: updateHome },
+      });
+      assert.equal(selfUpdateRes.status, 0, selfUpdateRes.stderr || selfUpdateRes.stdout);
+      const selfUpdateJson = JSON.parse(selfUpdateRes.stdout);
+      assert.equal(selfUpdateJson.ok, true);
+      assert.equal(selfUpdateJson.remote, instance.url);
+      assert.equal(selfUpdateJson.skillUpdated, true);
+      assert.equal(path.basename(selfUpdateJson.updated), "moyu");
+
+      const updatedScript = await readFile(updateBin, "utf8");
+      assert.doesNotMatch(updatedScript, /STALE_SENTINEL_MARKER/);
+      assert.ok(updatedScript.startsWith("#!/usr/bin/env python3"));
+      const updatedMode = (await stat(updateBin)).mode & 0o777;
+      assert.equal(updatedMode, 0o755);
+
+      const refreshedSkill = await readFile(updateSkill, "utf8");
+      assert.doesNotMatch(refreshedSkill, /STALE SKILL CONTENT/);
+      assert.match(refreshedSkill, /moyu/i);
     } finally {
       await rm(clientTmp, { recursive: true, force: true });
     }
+  });
+
+  it("serves installable PWA assets: manifest.webmanifest, crisp PNG/SVG icons, sw.js, and index.html links", async () => {
+    const manifestRes = await fetch(`${instance.url}/manifest.webmanifest`);
+    assert.equal(manifestRes.status, 200);
+    assert.match(manifestRes.headers.get("content-type") || "", /application\/manifest\+json/i);
+    const manifest = await manifestRes.json();
+    assert.equal(manifest.display, "standalone");
+    assert.equal(manifest.start_url, "/");
+    assert.equal(manifest.scope, "/");
+    assert.equal(manifest.theme_color, "#2563eb");
+    assert.ok(manifest.icons.some((i) => i.src === "/icon-192.png" && i.sizes === "192x192"));
+    assert.ok(manifest.icons.some((i) => i.src === "/icon-512.png" && i.sizes === "512x512"));
+    assert.ok(manifest.icons.some((i) => i.src === "/icon.svg" && i.type === "image/svg+xml"));
+
+    for (const [iconPath, expectedSize] of [
+      ["/icon-192.png", 192],
+      ["/icon-512.png", 512],
+    ]) {
+      const res = await fetch(`${instance.url}${iconPath}`);
+      assert.equal(res.status, 200, `Expected 200 for ${iconPath}`);
+      assert.match(res.headers.get("content-type") || "", /image\/png/i);
+      const buf = Buffer.from(await res.arrayBuffer());
+      // PNG magic bytes: 89 50 4E 47 0D 0A 1A 0A
+      assert.deepEqual(
+        Array.from(buf.subarray(0, 8)),
+        [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+        `${iconPath} must have valid PNG magic bytes`
+      );
+      // IHDR width & height at bytes 16..23
+      assert.equal(buf.readUInt32BE(16), expectedSize, `${iconPath} width`);
+      assert.equal(buf.readUInt32BE(20), expectedSize, `${iconPath} height`);
+    }
+
+    const svgRes = await fetch(`${instance.url}/icon.svg`);
+    assert.equal(svgRes.status, 200);
+    assert.match(svgRes.headers.get("content-type") || "", /image\/svg\+xml/i);
+    assert.match(await svgRes.text(), /<svg\b/);
+
+    const swRes = await fetch(`${instance.url}/sw.js`);
+    assert.equal(swRes.status, 200);
+    assert.match(swRes.headers.get("content-type") || "", /application\/javascript/i);
+    const swText = await swRes.text();
+    assert.match(swText, /\/api\//);
+    assert.match(swText, /\/mcp/);
+    assert.match(swText, /\/studio\//);
+    assert.match(swText, /\/client\//);
+
+    const htmlRes = await fetch(`${instance.url}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.match(html, /rel="manifest"\s+href="\/manifest\.webmanifest"/);
+    assert.match(html, /rel="icon"\s+type="image\/svg\+xml"\s+href="\/icon\.svg"/);
+    assert.match(html, /rel="apple-touch-icon"\s+href="\/icon-192\.png"/);
+    assert.match(html, /name="theme-color"\s+content="#2563eb"/);
+    assert.match(html, /name="apple-mobile-web-app-capable"\s+content="yes"/);
   });
 });
 

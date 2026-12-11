@@ -5,6 +5,8 @@
  * Subcommands:
  *   moyu ui [--port 3847] [--vault-root ~/.moyu/vault] [--token <secret>] [--tailscale] [--open]
  *                                                  Launch local web knowledge vault, Tailnet Hub & plugin governance console
+ *   moyu service <install|status|restart|logs|uninstall>
+ *                                                  Manage 7x24 OS daemon (launchd / systemd) & Tailscale Serve
  *   moyu recall "<query>" [--top 5]                Fast (<100ms) local or remote Hub vault recall
  *   moyu search <query|--objective ...|read ...>   Fast multi-source hourglass search & evidence drill-down
  *   moyu qgraph <sync|plan|record|index|pivot|merge-pivot|check-report|vaults|focus|reuse-check>
@@ -33,6 +35,7 @@ import { fileURLToPath } from 'node:url';
 
 import { buildCapabilitiesManifest } from './lib/capabilities.mjs';
 import { runRecallCli } from './lib/recall-cli.mjs';
+import { runServiceCli } from './lib/service-cli.mjs';
 import {
   extractRemoteArgs,
   REMOTE_FORWARD_COMMANDS,
@@ -97,9 +100,9 @@ function printAgentHelp() {
    moyu pele edit --file <graph.mmd> --op update|add-up|add-down|delete|pivot --node Q1 --label "<text>"
 5. Host-adaptive HTML brief (Orca inline <512KB or standalone):
    moyu brief render --input <report.md> [--store <vault_dir>] --target orca-visual|standalone --out <out.html>
-6. Web vault console, Orca bot skills & readiness:
-   moyu ui [--port 3847] [--open]  |  moyu orca setup --bot <name>
-   moyu capabilities --json`);
+6. Web vault console, 7x24 daemon, Orca bot skills & readiness:
+   moyu ui [--port 3847] [--open]  |  moyu service <install|status|restart|logs|uninstall>
+   moyu orca setup --bot <name>  |  moyu capabilities --json`);
 }
 
 function emitErrorHint(error, fix) {
@@ -117,6 +120,8 @@ Commands:
   recall "<query>" [--top 5]     Fast (<100ms) pure-Node local vault recall with causal links & evidence
   ui [--port 3847] [--vault-root ...] [--token <secret>] [--tailscale] [--open]
                                  Launch local web knowledge vault, Tailnet Hub & plugin governance console
+  service <install|status|restart|logs|uninstall> [--port 3847] [--tailscale] [--dry-run] [--json]
+                                 Manage 7x24 OS daemon (launchd / systemd) & Tailscale Serve
   search <query|--objective ...> Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv (auto-reuses local cache)
   qgraph <subcommand> [...]      Mermaid question-graph vault engine (sync/plan/record/index/pivot/merge-pivot/check-report/vaults/focus/reuse-check)
   pele <render|edit|get|list>    Headless obsidianmd/pele SVG/PNG/Orca-HTML renderer & flowchart editor
@@ -135,8 +140,12 @@ Commands:
 
 async function main() {
   const rawArgv = process.argv.slice(2);
-  // Preserve raw flags (including --token and --tailscale) untouched for `moyu ui`
+  // Preserve raw flags (including --token and --tailscale) untouched for `moyu ui` and `moyu service`
   const firstRaw = rawArgv[0];
+  if (firstRaw === 'service') {
+    const exitCode = await runServiceCli(rawArgv.slice(1), { repoRoot });
+    process.exit(exitCode);
+  }
   if (firstRaw === 'ui') {
     const uiRest = rawArgv.slice(1);
     if (!existsSync(consoleServerScript)) {
@@ -249,6 +258,7 @@ async function main() {
       'brief',
       'orca',
       'ui',
+      'service',
       'capabilities',
       ...Object.keys(ROUTES).filter((k) => !['pele', 'brief', 'orca'].includes(k)),
     ];

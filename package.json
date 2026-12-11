@@ -1,15 +1,44 @@
 {
   "name": "agy-moyu",
   "version": "1.0.0",
-  "private": true,
   "type": "module",
+  "license": "MIT",
+  "description": "Unified Antigravity & Orca plugin suite, knowledge vault console, Tailnet Hub, and host-agnostic CLI (moyu / agy-moyu) with zero runtime npm dependencies.",
+  "engines": {
+    "node": ">=20"
+  },
   "bin": {
     "moyu": "./scripts/agy-moyu.mjs",
     "agy-moyu": "./scripts/agy-moyu.mjs"
   },
-  "description": "Unified Antigravity plugin suite monorepo (focus, pstack, pele) with shared 6h update checking, safe ff-only auto-updates, and zero-dependency runtime bundles.",
+  "files": [
+    "scripts/",
+    "!scripts/test/**",
+    "packages/moyu-console/",
+    "!packages/moyu-console/test/**",
+    "packages/agy-updater/index.mjs",
+    "plugins/pstack/",
+    "!plugins/pstack/**/test/**",
+    "!plugins/pstack/**/*.test.ts",
+    "!plugins/pstack/**/*.test-helper.ts",
+    "plugins/pele/",
+    "!plugins/pele/test/**",
+    "!plugins/pele/node_modules/**",
+    "plugins/focus/",
+    "!plugins/focus/**/test/**",
+    "registry.json",
+    "README.md",
+    "LICENSE",
+    "!**/__pycache__/**",
+    "!**/*.pyc",
+    "!**/*.tmp",
+    "!**/*.log",
+    "!**/.DS_Store",
+    "!**/node_modules/**"
+  ],
   "scripts": {
     "search": "node scripts/agy-moyu.mjs search",
+    "service": "node scripts/agy-moyu.mjs service",
     "test": "node scripts/doctor.mjs --test",
     "doctor": "node scripts/doctor.mjs",
     "install:plugins": "node scripts/install.mjs",

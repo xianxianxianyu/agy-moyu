@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
 import { existsSync, watch as fsWatch } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
@@ -10,6 +10,11 @@ import { fileURLToPath } from "node:url";
 
 import { createStudioRequestHandler } from "../../plugins/pstack/sidecars/studio/standalone.mjs";
 import { setupOrcaBot } from "../../scripts/lib/orca-cli.mjs";
+import {
+  findTailscaleBinary,
+  getTailscaleServeStatus,
+  getTailscaleStatus,
+} from "../../scripts/lib/tailscale.mjs";
 import { createHubRpc } from "./lib/hub-rpc.mjs";
 import { createMcpHandler } from "./lib/mcp-handler.mjs";
 import {
@@ -41,6 +46,7 @@ const MIME_TYPES = {
   ".js": "application/javascript; charset=utf-8",
   ".mjs": "application/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".ico": "image/x-icon",
@@ -724,40 +730,28 @@ function openUrlInBrowser(url) {
 }
 
 export function printTailscaleHint(port = 3847) {
-  const tsCheck = spawnSync("tailscale", ["status", "--json"], {
-    encoding: "utf8",
-    timeout: 2500,
-  });
-  if (tsCheck.error || tsCheck.status !== 0) {
+  const tsBin = findTailscaleBinary();
+  const tsStatus = getTailscaleStatus(tsBin);
+  if (!tsStatus.available) {
     console.log("[moyu-console] Tailscale CLI not detected or not logged in.");
     console.log(`[moyu-console] Once Tailscale is active, expose this Hub tailnet-only via:`);
     console.log(`  tailscale serve --bg --https=${port} http://127.0.0.1:${port}`);
     return;
   }
 
-  let dnsName = "";
-  try {
-    const parsed = JSON.parse(tsCheck.stdout || "{}");
-    dnsName = String(parsed?.Self?.DNSName || "").replace(/\.$/, "");
-  } catch {
-    // ignore JSON parse issues
-  }
-
-  const serveCheck = spawnSync("tailscale", ["serve", "status"], {
-    encoding: "utf8",
-    timeout: 2500,
-  });
-  const serveStatus = (serveCheck.stdout || "").trim();
-  if (dnsName) {
-    console.log(`[moyu-console] Tailscale peer: https://${dnsName}:${port}`);
-    console.log(`[moyu-console] Remote CLI install: curl -fsSL https://${dnsName}:${port}/client/install.sh | sh`);
-    console.log(`[moyu-console] Remote MCP endpoint: https://${dnsName}:${port}/mcp`);
+  const serveInfo = getTailscaleServeStatus(tsBin, port);
+  const serveStatus = serveInfo.raw;
+  const peerUrl = serveInfo.tailscaleUrl || (tsStatus.dnsName ? `https://${tsStatus.dnsName}:${port}` : "");
+  if (peerUrl) {
+    console.log(`[moyu-console] Tailscale peer: ${peerUrl}`);
+    console.log(`[moyu-console] Remote CLI install: curl -fsSL ${peerUrl}/client/install.sh | sh`);
+    console.log(`[moyu-console] Remote MCP endpoint: ${peerUrl}/mcp`);
   }
   if (serveStatus && !/No serve config/i.test(serveStatus)) {
     console.log(`[moyu-console] Tailscale Serve status:\n${serveStatus}`);
   } else {
     console.log(`[moyu-console] To expose this Hub tailnet-only via Tailscale Serve, run:`);
-    console.log(`  tailscale serve --bg --https=${port} http://127.0.0.1:${port}`);
+    console.log(`  ${tsBin} serve --bg --https=${port} http://127.0.0.1:${port}`);
   }
 }
 

@@ -2646,11 +2646,23 @@ function setupEvents() {
    Bootstrap
    ========================================================================== */
 
+function registerServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  const { protocol, hostname } = window.location;
+  const isSecureContext =
+    protocol === "https:" || hostname === "localhost" || hostname === "127.0.0.1";
+  if (!isSecureContext) return;
+  navigator.serviceWorker.register("/sw.js").catch(() => {
+    // Silent catch to avoid console noise when Service Workers are disabled or restricted.
+  });
+}
+
 async function bootstrap() {
   applyTheme(state.theme, false);
   setupCanvasInteractions();
   setupRightResizer();
   setupEvents();
+  registerServiceWorker();
   connectSSE();
 
   try {

@@ -12,6 +12,18 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 
 import { createConsoleServer } from '../../packages/moyu-console/server.mjs';
 import {
+  buildLaunchAgentPlist,
+  buildSystemdUnit,
+  DEFAULT_SERVICE_LABEL,
+  parseLaunchctlPid,
+  parseSystemctlShow,
+} from '../lib/service-cli.mjs';
+import {
+  findTailscaleBinary,
+  MACOS_TAILSCALE_APP_BIN,
+  parseTailscaleServeUrl,
+} from '../lib/tailscale.mjs';
+import {
   initKeysFile,
   inspectKeysStatus,
   maskSecret,
@@ -764,7 +776,7 @@ describe('moyu agent ergonomics (help --agent, Error-as-Hint fix, install CLI bi
       const lines = text.split(/\r?\n/);
       assert.ok(lines.length >= 15 && lines.length <= 22, `Expected 15-22 lines for ${args.join(' ')}, got ${lines.length}`);
       assert.ok(text.length < 1800, `Agent help too long (${text.length} chars)`);
-      for (const needle of ['moyu recall', 'moyu search', 'moyu qgraph', 'moyu pele', 'moyu brief', 'moyu ui', 'moyu orca setup']) {
+      for (const needle of ['moyu recall', 'moyu search', 'moyu qgraph', 'moyu pele', 'moyu brief', 'moyu ui', 'moyu service', 'moyu orca setup']) {
         assert.ok(text.includes(needle), `Agent help missing ${needle}`);
       }
     }
@@ -781,6 +793,8 @@ describe('moyu agent ergonomics (help --agent, Error-as-Hint fix, install CLI bi
       ['brief', 'render'],
       ['orca'],
       ['orca', 'setup'],
+      ['service'],
+      ['service', 'nonexistent-action'],
       ['nonexistent-subcommand'],
     ];
     for (const args of cases) {
@@ -937,6 +951,170 @@ describe('moyu MOYU_REMOTE transparent Hub forwarding', () => {
       assert.match(uiHelp.stdout, /--tailscale/);
     } finally {
       await hub.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('moyu service 7x24 OS daemon manager, Tailscale detection & npm packaging', () => {
+  it('generates valid macOS LaunchAgent plist via CLI --dry-run --json without writing to disk', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-service-dryrun-'));
+    const fakeServiceDir = path.join(tmp, 'LaunchAgents');
+    try {
+      const res = spawnSync(
+        process.execPath,
+        [
+          cliPath,
+          'service',
+          'install',
+          '--port',
+          '3947',
+          '--host',
+          '127.0.0.1',
+          '--vault-root',
+          path.join(tmp, 'vault'),
+          '--token',
+          'secret-hub-token',
+          '--tailscale',
+          '--service-dir',
+          fakeServiceDir,
+          '--dry-run',
+          '--json',
+        ],
+        { encoding: 'utf8' }
+      );
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      const data = JSON.parse(res.stdout);
+      assert.equal(data.ok, true);
+      assert.equal(data.dryRun, true);
+      assert.equal(data.platform, process.platform);
+      assert.ok(data.servicePath.startsWith(fakeServiceDir));
+      assert.equal(existsSync(data.servicePath), false, '--dry-run must not write service file');
+      assert.equal(existsSync(fakeServiceDir), false, '--dry-run must not create service dir');
+      assert.match(data.tailscaleCommand, /serve --bg --https=3947 http:\/\/127\.0\.0\.1:3947/);
+
+      if (process.platform === 'darwin') {
+        assert.match(data.content, /<string>com\.moyu\.hub<\/string>/);
+        assert.match(data.content, /<key>RunAtLoad<\/key>\s*<true\/>/);
+        assert.match(data.content, /<key>KeepAlive<\/key>\s*<true\/>/);
+        assert.match(data.content, /<key>HOME<\/key>/);
+        assert.match(data.content, /<key>PATH<\/key>/);
+        assert.match(data.content, /\/opt\/homebrew\/bin/);
+        assert.match(data.content, /<string>--token<\/string>\s*<string>secret-hub-token<\/string>/);
+      } else {
+        assert.match(data.content, /Restart=always/);
+        assert.match(data.content, /WantedBy=default\.target/);
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('pure buildLaunchAgentPlist & buildSystemdUnit generators produce valid configs for both platforms', () => {
+    const plist = buildLaunchAgentPlist({
+      nodePath: '/opt/homebrew/bin/node',
+      cliPath: '/opt/agy-moyu/scripts/agy-moyu.mjs',
+      port: 3847,
+      host: '127.0.0.1',
+      vaultRoot: '/Users/alice/.moyu/vault',
+      token: 'tok&1<2>',
+      logFile: '/Users/alice/.moyu/logs/hub.log',
+      envPath: '/custom/bin',
+      homeDir: '/Users/alice',
+    });
+    assert.match(plist, new RegExp(`<string>${DEFAULT_SERVICE_LABEL}</string>`));
+    assert.match(plist, /<key>RunAtLoad<\/key>\s*<true\/>/);
+    assert.match(plist, /<key>KeepAlive<\/key>\s*<true\/>/);
+    assert.match(plist, /<key>HOME<\/key>\s*<string>\/Users\/alice<\/string>/);
+    assert.match(plist, /\/opt\/homebrew\/bin:\/usr\/local\/bin:\/Users\/alice\/\.local\/bin:\/custom\/bin/);
+    assert.match(plist, /<string>tok&amp;1&lt;2&gt;<\/string>/);
+    assert.match(plist, /<key>StandardOutPath<\/key>\s*<string>\/Users\/alice\/\.moyu\/logs\/hub\.log<\/string>/);
+    assert.match(plist, /<key>StandardErrorPath<\/key>\s*<string>\/Users\/alice\/\.moyu\/logs\/hub\.log<\/string>/);
+
+    const plistNoToken = buildLaunchAgentPlist({
+      nodePath: '/opt/homebrew/bin/node',
+      cliPath: '/opt/agy-moyu/scripts/agy-moyu.mjs',
+      port: 3847,
+      host: '127.0.0.1',
+      vaultRoot: '/Users/alice/.moyu/vault',
+      homeDir: '/Users/alice',
+    });
+    assert.doesNotMatch(plistNoToken, /--token/);
+
+    const unit = buildSystemdUnit({
+      nodePath: '/usr/bin/node',
+      cliPath: '/home/bob/agy-moyu/scripts/agy-moyu.mjs',
+      port: 3847,
+      host: '127.0.0.1',
+      vaultRoot: '/home/bob/.moyu/vault',
+      token: 'linux-secret',
+      logFile: '/home/bob/.moyu/logs/hub.log',
+      homeDir: '/home/bob',
+    });
+    assert.match(unit, /\[Unit\]/);
+    assert.match(unit, /\[Service\]/);
+    assert.match(unit, /ExecStart=\/usr\/bin\/node \/home\/bob\/agy-moyu\/scripts\/agy-moyu\.mjs ui --port 3847 --host 127\.0\.0\.1 --vault-root \/home\/bob\/\.moyu\/vault --token linux-secret/);
+    assert.match(unit, /Restart=always/);
+    assert.match(unit, /RestartSec=3/);
+    assert.match(unit, /Environment="HOME=\/home\/bob"/);
+    assert.match(unit, /Environment="PATH=[^"]*\/home\/bob\/\.local\/bin/);
+    assert.match(unit, /\[Install\]/);
+    assert.match(unit, /WantedBy=default\.target/);
+
+    // Helper parsers
+    assert.equal(parseLaunchctlPid('{\n\t"PID" = 4219;\n\t"Label" = "com.moyu.hub";\n}'), 4219);
+    assert.equal(parseLaunchctlPid('{\n\t"Label" = "com.moyu.hub";\n}'), null);
+    assert.deepEqual(parseSystemctlShow('ActiveState=active\nMainPID=9876\n'), {
+      running: true,
+      activeState: 'active',
+      pid: 9876,
+    });
+  });
+
+  it('detects macOS Tailscale app binary fallback and parses multi-port tailscale serve status', () => {
+    const detected = findTailscaleBinary({
+      env: { PATH: '/usr/bin:/bin' },
+      platform: 'darwin',
+      pathExists: (p) => p === MACOS_TAILSCALE_APP_BIN,
+    });
+    assert.equal(detected, MACOS_TAILSCALE_APP_BIN);
+
+    const serveText = [
+      'https://mac-mini.tail8ad092.ts.net:3847 (tailnet only)',
+      '|-- / proxy http://127.0.0.1:3847',
+      '',
+      'https://mac-mini.tail8ad092.ts.net (tailnet only)',
+      '|-- / proxy http://127.0.0.1:8777',
+    ].join('\n');
+    assert.equal(parseTailscaleServeUrl(serveText, 3847), 'https://mac-mini.tail8ad092.ts.net:3847');
+    assert.equal(parseTailscaleServeUrl(serveText, 8777), 'https://mac-mini.tail8ad092.ts.net');
+    assert.equal(parseTailscaleServeUrl(serveText, 9999), null);
+    assert.equal(parseTailscaleServeUrl('No serve config', 3847), null);
+  });
+
+  it('reads tail lines via `moyu service logs`, advertises service in capabilities, and keeps package.json pack-ready', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-service-logs-'));
+    try {
+      const logPath = path.join(tmp, 'hub.log');
+      writeFileSync(logPath, 'line1\nline2\nline3\nline4\n', 'utf8');
+      const res = spawnSync(
+        process.execPath,
+        [cliPath, 'service', 'logs', '--log-file', logPath, '--lines', '2'],
+        { encoding: 'utf8' }
+      );
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.stdout.trim(), 'line3\nline4');
+
+      const capRes = spawnSync(process.execPath, [cliPath, 'capabilities', '--json'], { encoding: 'utf8' });
+      assert.equal(capRes.status, 0, capRes.stderr);
+      const cap = JSON.parse(capRes.stdout);
+      assert.deepEqual(cap.commands.service.subcommands, ['install', 'status', 'restart', 'logs', 'uninstall']);
+
+      const pkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+      assert.equal(pkg.engines.node, '>=20');
+      assert.ok(Array.isArray(pkg.files) && pkg.files.includes('scripts/') && pkg.files.includes('packages/moyu-console/'));
+      assert.ok(existsSync(path.join(repoRoot, 'LICENSE')));
+    } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
   });

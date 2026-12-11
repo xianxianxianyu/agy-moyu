@@ -86,6 +86,11 @@ export function buildCapabilitiesManifest(env = process.env, { repoRoot = DEFAUL
         description: 'Launch local web knowledge vault & plugin governance console (moyu-console)',
         options: ['--port', '--host', '--vault-root', '--extra-roots', '--token', '--tailscale', '--open'],
       },
+      service: {
+        description: 'Manage 7x24 OS daemon (launchd / systemd) & optional Tailscale Serve',
+        subcommands: ['install', 'status', 'restart', 'logs', 'uninstall'],
+        options: ['--port', '--host', '--vault-root', '--token', '--tailscale', '--service-dir', '--dry-run', '--lines', '--json'],
+      },
       search: {
         description: 'Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv with cross-vault reuse & drill-down',
         subcommands: ['search', 'read', 'drill-down'],

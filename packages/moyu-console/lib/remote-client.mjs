@@ -43,8 +43,10 @@ import base64
 import json
 import os
 import pathlib
+import py_compile
 import ssl
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 
@@ -195,6 +197,34 @@ def hub_request(remote: str, method: str, endpoint: str, payload: dict | None = 
         }
 
 
+def hub_fetch_text(remote: str, endpoint: str, token: str = "", timeout: int = 30) -> tuple[int, str, str]:
+    url = f"{remote}{endpoint}"
+    headers = {
+        "User-Agent": "moyu-remote-cli/1.0",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    ctx = ssl.create_default_context() if url.startswith("https://") else None
+    handlers: list = []
+    if not os.environ.get("MOYU_USE_PROXY"):
+        handlers.append(urllib.request.ProxyHandler({}))
+    if ctx is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=ctx))
+    opener = urllib.request.build_opener(*handlers)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace"), ""
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8", errors="replace")
+        return err.code, "", f"HTTP {err.code}: {raw[:240]}"
+    except urllib.error.URLError as err:
+        return 0, "", f"Cannot reach Moyu Hub at {remote}: {err.reason}"
+    except Exception as err:
+        return 0, "", f"Hub download failed: {err}"
+
+
 def parse_cli_flags(argv: list[str], bool_flags: set[str], multi_flags: set[str] | None = None) -> tuple[dict, list[str]]:
     multi = multi_flags or set()
     flags: dict = {}
@@ -256,8 +286,8 @@ def print_agent_help(remote: str) -> None:
    moyu pele edit --file <graph.mmd> --op update|add-up|add-down|delete|pivot --node Q1 --label "<text>"
 5. Host-adaptive HTML brief (Orca inline <512KB or standalone):
    moyu brief render --input <report.md> [--store <slug>] --target orca-visual|standalone --out <out.html>
-6. Hub readiness & capabilities:
-   moyu capabilities --json""")
+6. Hub readiness, capabilities & self-update:
+   moyu capabilities --json  |  moyu self-update""")
 
 
 def print_help(remote: str) -> None:
@@ -274,7 +304,8 @@ Commands:
   qgraph <subcommand> [...]      Mermaid question-graph vault engine on Hub
   pele <render|edit|get|list>    Headless obsidianmd/pele renderer & flowchart editor
   brief render --input <md> ...  Host-adaptive HTML brief renderer (orca-visual|standalone)
-  capabilities [--json]          Hub capabilities, endpoints, and provider readiness""")
+  capabilities [--json]          Hub capabilities, endpoints, and provider readiness
+  self-update                    Update remote moyu CLI and SKILL.md from the connected Hub""")
 
 
 def read_local_text(file_arg: str) -> tuple[str | None, str | None]:
@@ -665,6 +696,103 @@ def cmd_brief(remote: str, token: str, args: list[str]) -> int:
     return 0
 
 
+def cmd_self_update(remote: str, token: str, args: list[str]) -> int:
+    if args and args[0] in ("-h", "--help", "help"):
+        print("Usage: moyu [--remote <url>] self-update")
+        return 0
+
+    status, script_text, err = hub_fetch_text(remote, "/client/moyu", token=token, timeout=30)
+    if status != 200 or not script_text.strip():
+        return emit_error(
+            err or f"Failed to download remote CLI from {remote}/client/moyu (HTTP {status}).",
+            "moyu capabilities --json",
+        )
+    if not script_text.startswith("#!"):
+        return emit_error(
+            f"Downloaded script from {remote}/client/moyu is missing a shebang line.",
+            "moyu capabilities --json",
+        )
+
+    script_path = pathlib.Path(__file__).resolve()
+    script_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = ""
+    pyc_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(script_path.parent),
+            prefix=".moyu-self-update-",
+            suffix=".py.tmp",
+            delete=False,
+        ) as tf:
+            tf.write(script_text)
+            tmp_path = tf.name
+        pyc_path = f"{tmp_path}c"
+        py_compile.compile(tmp_path, cfile=pyc_path, doraise=True)
+        os.chmod(tmp_path, 0o755)
+        os.replace(tmp_path, script_path)
+        tmp_path = ""
+    except py_compile.PyCompileError as comp_err:
+        return emit_error(
+            f"Downloaded CLI failed Python syntax validation: {comp_err}",
+            "moyu capabilities --json",
+        )
+    except Exception as exc:
+        return emit_error(
+            f"Failed to replace {script_path}: {exc}",
+            "moyu self-update",
+        )
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        if pyc_path:
+            try:
+                os.unlink(pyc_path)
+            except OSError:
+                pass
+
+    skill_updated = False
+    skill_status, skill_text, _ = hub_fetch_text(remote, "/client/SKILL.md", token=token, timeout=30)
+    if skill_status == 200 and skill_text.strip():
+        skill_path = pathlib.Path.home() / ".moyu" / "skills" / "moyu-cli" / "SKILL.md"
+        skill_path.parent.mkdir(parents=True, exist_ok=True)
+        skill_tmp = ""
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(skill_path.parent),
+                prefix=".moyu-skill-",
+                suffix=".md.tmp",
+                delete=False,
+            ) as stf:
+                stf.write(skill_text)
+                skill_tmp = stf.name
+            os.replace(skill_tmp, skill_path)
+            skill_tmp = ""
+            skill_updated = True
+        except Exception:
+            skill_updated = False
+        finally:
+            if skill_tmp:
+                try:
+                    os.unlink(skill_tmp)
+                except OSError:
+                    pass
+
+    emit_json({
+        "ok": True,
+        "updated": str(script_path),
+        "remote": remote,
+        "skillUpdated": skill_updated,
+    })
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = sys.argv[1:] if argv is None else list(argv)
     remote_arg, token_arg, rest = extract_global_flags(raw)
@@ -695,9 +823,11 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_pele(remote, token, sub_args)
     if cmd == "brief":
         return cmd_brief(remote, token, sub_args)
+    if cmd == "self-update":
+        return cmd_self_update(remote, token, sub_args)
 
     return emit_error(
-        f'Unknown command: "{cmd}". Expected one of: recall, search, qgraph, pele, brief, capabilities, help.',
+        f'Unknown command: "{cmd}". Expected one of: recall, search, qgraph, pele, brief, capabilities, self-update, help.',
         "moyu help --agent",
     )
 
