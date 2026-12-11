@@ -238,6 +238,8 @@ describe("packages/moyu-console local server & API", () => {
       peleDataDir,
       secretsFile,
       botsRoot,
+      studioUserDir: path.join(tmpDir, "studio-user"),
+      studioGeminiConfigDir: path.join(tmpDir, "studio-gemini"),
       repoRoot: REPO_ROOT,
       port: 0,
       host: "127.0.0.1",
@@ -562,11 +564,13 @@ describe("packages/moyu-console local server & API", () => {
     assert.equal(detail.evidence[0].reused_from, "kv-cache-serving");
   });
 
-  it("renders unified moyu Home page with 检索库 hero, plugin links, provider modal, and Tailnet card", async () => {
+  it("renders unified moyu Home page with 检索库 hero, real pstack Studio embed frame, provider modal, and Tailnet card", async () => {
     const html = await (await fetch(`${instance.url}/`)).text();
     assert.match(html, /id="view-home" class="home-view active"/);
     assert.match(html, /id="btn-brand-home"/);
     assert.match(html, /进入检索库/);
+    assert.match(html, /id="pstack-studio-frame"/);
+    assert.doesNotMatch(html, /id="pstack-detail-stage"|id="pstack-filter"/);
     assert.match(html, /id="provider-modal"/);
     assert.match(html, /id="tailnet-hub-card"/);
     assert.match(html, /Tailnet 远程接入/);
@@ -578,8 +582,8 @@ describe("packages/moyu-console local server & API", () => {
     assert.ok(homePos > 0 && cardPos > homePos && cardPos < vaultsPos, "Tailnet card must live inside #view-home");
   });
 
-  it("serves real interactive pstack, pele, and focus plugin APIs with Pele SVG workflow graphs and path-traversal protection", async () => {
-    // 1. pstack catalog
+  it("mounts the REAL interactive pstack Studio under /studio/pstack/ alongside pele and focus plugin APIs", async () => {
+    // 1. Lightweight pstack catalog metadata for Home & ⌘K search
     const pstackRes = await fetch(`${instance.url}/api/plugins/pstack`);
     assert.equal(pstackRes.status, 200);
     const pstack = await pstackRes.json();
@@ -590,32 +594,96 @@ describe("packages/moyu-console local server & API", () => {
     const qgPb = pstack.playbooks.find((p) => p.id === "question-graph");
     assert.ok(qgPb && qgPb.titleZh && qgPb.hasGraph);
 
-    // 2. pstack playbook detail with real Pele SVG + markdown
-    const itemRes = await fetch(`${instance.url}/api/plugins/pstack/item/playbook/question-graph?theme=paper`);
-    assert.equal(itemRes.status, 200);
-    const item = await itemRes.json();
-    assert.equal(item.kind, "playbook");
-    assert.equal(item.name, "question-graph");
-    assert.match(item.svg, /<svg\b[^>]*class="pele pele-flowchart"/);
-    assert.match(item.mermaid, /^flowchart TD/);
-    assert.ok(item.markdown.length > 200);
-    assert.equal(item.command, "/poteto-mode question-graph");
-
-    // 3. pstack skill & principle detail
-    const skillRes = await fetch(`${instance.url}/api/plugins/pstack/item/skill/quick-research`);
-    assert.equal(skillRes.status, 200);
-    const skillItem = await skillRes.json();
-    assert.equal(skillItem.kind, "skill");
-    assert.equal(skillItem.command, "/quick-research");
-    assert.ok(skillItem.markdown.length > 100);
-
-    // 4. Path traversal rejection -> HTTP 400
-    for (const badName of ["../README", "../../etc/passwd", "a/b", "..foo"]) {
-      const badRes = await fetch(
-        `${instance.url}/api/plugins/pstack/item/playbook/${encodeURIComponent(badName)}`,
-      );
-      assert.equal(badRes.status, 400, `must reject path traversal "${badName}"`);
+    // 2. Real pstack Studio frontend assets served cleanly under /studio/pstack/
+    for (const studioPath of [
+      "/studio/pstack",
+      "/studio/pstack/",
+      "/studio/pstack/styles.css",
+      "/studio/pstack/app.js",
+      "/studio/pstack/preload.js",
+      "/studio/pstack/avatars/poteto.svg",
+      "/studio/pstack/avatars/xianxianxianyu.svg",
+      "/studio/pstack/shared/prompt-composer.mjs",
+      "/studio/pstack/shared/flowchart-svg.mjs",
+      "/studio/pstack/shared/markdown-wysiwyg.mjs",
+    ]) {
+      const res = await fetch(`${instance.url}${studioPath}`);
+      assert.equal(res.status, 200, `Expected HTTP 200 for ${studioPath}`);
+      const text = await res.text();
+      assert.ok(text.length > 50, `Expected non-empty body for ${studioPath}`);
+      if (studioPath === "/studio/pstack/") {
+        assert.match(text, /src="\/studio\/pstack\/preload\.js"/);
+        assert.match(text, /href="\/studio\/pstack\/styles\.css"/);
+        assert.match(text, /src="\/studio\/pstack\/app\.js"/);
+      }
+      if (studioPath === "/studio/pstack/preload.js") {
+        assert.match(text, /BASE = "\/studio\/pstack"/);
+      }
+      if (studioPath === "/studio/pstack/app.js") {
+        assert.doesNotMatch(text, /^\s*(?:import|export)\s+/m);
+        new Function(text);
+      }
     }
+
+    // 3. Real pstack Studio backend API routes under /studio/pstack/api/*
+    const studioCatRes = await fetch(`${instance.url}/studio/pstack/api/catalog`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceUris: [] }),
+    });
+    assert.equal(studioCatRes.status, 200);
+    const studioCat = await studioCatRes.json();
+    assert.equal(studioCat.counts.playbooks, 26);
+    assert.equal(studioCat.counts.skills, 37);
+    assert.equal(studioCat.counts.principles, 24);
+    const studioQg = studioCat.playbooks.find((p) => p.id === "question-graph");
+    assert.ok(studioQg && studioQg.graph && Array.isArray(studioQg.graph.rows) && studioQg.graph.rows.length >= 4);
+
+    // Studio source endpoint + path traversal protection
+    const studioSrcRes = await fetch(`${instance.url}/studio/pstack/api/source`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ relPath: "skills/poteto-mode/playbooks/question-graph.md" }),
+    });
+    assert.equal(studioSrcRes.status, 200);
+    const studioSrc = await studioSrcRes.json();
+    assert.match(studioSrc.content, /question-graph|问题图谱/i);
+
+    const badStudioSrc = await fetch(`${instance.url}/studio/pstack/api/source`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ relPath: "../../etc/passwd" }),
+    });
+    assert.equal(badStudioSrc.status, 500, "Studio /api/source must reject path traversal");
+
+    // Studio health, settings, and usage composer endpoints
+    const healthRes = await fetch(`${instance.url}/studio/pstack/api/health`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceUris: [] }),
+    });
+    assert.equal(healthRes.status, 200);
+
+    const settingsRes = await fetch(`${instance.url}/studio/pstack/api/settings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(settingsRes.status, 200);
+    const settingsJson = await settingsRes.json();
+    assert.ok(settingsJson.settings && settingsJson.usage);
+
+    const usageRes = await fetch(`${instance.url}/studio/pstack/api/usage/record`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ playbookId: "question-graph", skillIds: ["quick-research"] }),
+    });
+    assert.equal(usageRes.status, 200);
+    const usageJson = await usageRes.json();
+    assert.equal(usageJson.ok, true);
+    assert.equal(usageJson.usage.playbooks["question-graph"], 1);
+
+    // 4. Pele diagram path traversal rejection -> HTTP 400
     const badPeleDiag = await fetch(`${instance.url}/api/plugins/pele/diagrams/${encodeURIComponent("../secret")}`);
     assert.equal(badPeleDiag.status, 400, "must reject Pele diagram id traversal");
 

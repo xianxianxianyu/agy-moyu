@@ -8,13 +8,13 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { createStudioRequestHandler } from "../../plugins/pstack/sidecars/studio/standalone.mjs";
 import { setupOrcaBot } from "../../scripts/lib/orca-cli.mjs";
 import { createHubRpc } from "./lib/hub-rpc.mjs";
 import { createMcpHandler } from "./lib/mcp-handler.mjs";
 import {
   getPeleDiagramDetail,
   getPluginDetail,
-  getPstackItemDetail,
 } from "./lib/plugin-catalog.mjs";
 import {
   getProvidersStatus,
@@ -207,6 +207,14 @@ export async function createConsoleServer(options = {}) {
     broadcast,
   });
   const mcpHandler = createMcpHandler(hubRpc);
+  const pstackStudio = createStudioRequestHandler({
+    basePath: "/studio/pstack",
+    host,
+    pluginRoot: path.join(repoRoot, "plugins", "pstack"),
+    workspacePath: repoRoot,
+    ...(options.studioUserDir ? { userDir: expandHome(options.studioUserDir) } : {}),
+    ...(options.studioGeminiConfigDir ? { geminiConfigDir: expandHome(options.studioGeminiConfigDir) } : {}),
+  });
 
   // Debounced live file watcher + lightweight fallback polling
   const watchers = [];
@@ -485,17 +493,6 @@ export async function createConsoleServer(options = {}) {
       return;
     }
 
-    // pstack item detail: GET /api/plugins/pstack/item/:kind/:name
-    const pstackItemMatch = pathname.match(/^\/api\/plugins\/pstack\/item\/([^/]+)\/(.+)$/);
-    if (method === "GET" && pstackItemMatch) {
-      const kind = decodeURIComponent(pstackItemMatch[1]);
-      const name = decodeURIComponent(pstackItemMatch[2]);
-      const theme = parsedUrl.searchParams.get("theme") || "paper";
-      const item = await getPstackItemDetail(kind, name, { repoRoot, theme });
-      sendJson(res, 200, item);
-      return;
-    }
-
     // Pele saved diagram detail: GET /api/plugins/pele/diagrams/:id
     const peleDiagramMatch = pathname.match(/^\/api\/plugins\/pele\/diagrams\/(.+)$/);
     if (method === "GET" && peleDiagramMatch) {
@@ -645,6 +642,8 @@ export async function createConsoleServer(options = {}) {
 
       if (pathname === "/mcp") {
         await handleMcpEndpoint(req, res);
+      } else if (pathname === "/studio/pstack" || pathname.startsWith("/studio/pstack/")) {
+        pstackStudio.handleRequest(req, res);
       } else if (pathname.startsWith("/client/")) {
         await handleClientDistribution(req, res, pathname);
       } else if (pathname.startsWith("/api/")) {

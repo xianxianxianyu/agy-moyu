@@ -77,11 +77,8 @@ const state = {
 
   // Plugin explorer cache & state
   pstackCatalog: null,
-  pstackKind: "playbook",
-  pstackFilter: "",
-  pstackActiveItem: null,
-  pstackDiagramScale: 1,
-  pstackShowMermaid: false,
+  pstackStudioLoaded: false,
+  pstackStudioPendingNav: null,
 
   peleCatalog: null,
   peleActiveDiagramId: null,
@@ -196,10 +193,7 @@ const el = {
 
   // Plugin explorer elements
   pluginPstackPane: document.getElementById("plugin-pstack-pane"),
-  pstackFilter: document.getElementById("pstack-filter"),
-  pstackSegTabs: document.querySelectorAll("#plugin-pstack-pane .seg-tab"),
-  pstackItemList: document.getElementById("pstack-item-list"),
-  pstackDetailStage: document.getElementById("pstack-detail-stage"),
+  pstackStudioFrame: document.getElementById("pstack-studio-frame"),
 
   pluginPelePane: document.getElementById("plugin-pele-pane"),
   peleStoreHint: document.getElementById("pele-store-hint"),
@@ -435,14 +429,13 @@ function applyTheme(theme, reloadSvg = false) {
   el.root.dataset.theme = state.theme;
   el.themeIcon.innerHTML = state.theme === "dark" ? ICON_MOON : ICON_SUN;
   localStorage.setItem("moyu.theme", state.theme);
+  syncPstackStudioTheme();
   if (!reloadSvg) return;
 
   if (state.route.view === "vault" && state.activeSlug) {
     void loadVault(state.activeSlug, { preserveSelection: true, preserveTransform: true });
   } else if (state.route.view === "plugin") {
-    if (state.route.pluginId === "pstack" && state.pstackActiveItem) {
-      void loadPstackItem(state.pstackActiveItem.kind, state.pstackActiveItem.name);
-    } else if (state.route.pluginId === "pele" && state.peleActiveDiagramId && state.peleActiveDiagramId !== "__docs__") {
+    if (state.route.pluginId === "pele" && state.peleActiveDiagramId && state.peleActiveDiagramId !== "__docs__") {
       void loadPeleDiagram(state.peleActiveDiagramId);
     }
   }
@@ -892,25 +885,63 @@ async function ensurePstackCatalog() {
   return state.pstackCatalog;
 }
 
+function getStudioThemeName() {
+  return state.theme === "dark" ? "dark" : "light";
+}
+
+function buildPstackStudioUrl(route = {}) {
+  const params = new URLSearchParams();
+  params.set("embed", "moyu");
+  params.set("theme", getStudioThemeName());
+  if (route.itemName) {
+    const key = route.kind === "skill" ? "skill" : route.kind === "principle" ? "principle" : "playbook";
+    params.set(key, route.itemName);
+  }
+  return `/studio/pstack/?${params.toString()}`;
+}
+
+function postToPstackStudio(payload) {
+  const win = el.pstackStudioFrame?.contentWindow;
+  if (!win || !state.pstackStudioLoaded) return false;
+  win.postMessage(payload, window.location.origin);
+  return true;
+}
+
+function syncPstackStudioTheme() {
+  postToPstackStudio({ type: "moyu-theme", theme: getStudioThemeName() });
+}
+
+function openPstackStudio(route) {
+  if (!el.pstackStudioFrame) return;
+  const navPayload = route.itemName
+    ? { type: "moyu-navigate", kind: route.kind || "playbook", id: route.itemName }
+    : null;
+
+  if (!el.pstackStudioFrame.getAttribute("src")) {
+    state.pstackStudioLoaded = false;
+    state.pstackStudioPendingNav = null;
+    el.pstackStudioFrame.src = buildPstackStudioUrl(route);
+    return;
+  }
+
+  if (!state.pstackStudioLoaded) {
+    state.pstackStudioPendingNav = navPayload;
+    return;
+  }
+
+  syncPstackStudioTheme();
+  if (navPayload) {
+    postToPstackStudio(navPayload);
+  }
+}
+
 async function enterPluginRoute(route) {
   el.pluginPstackPane.classList.toggle("hidden", route.pluginId !== "pstack");
   el.pluginPelePane.classList.toggle("hidden", route.pluginId !== "pele");
   el.pluginFocusPane.classList.toggle("hidden", route.pluginId !== "focus");
 
   if (route.pluginId === "pstack") {
-    try {
-      const catalog = await ensurePstackCatalog();
-      state.pstackKind = route.kind || "playbook";
-      el.pstackSegTabs.forEach((t) => t.classList.toggle("active", t.dataset.kind === state.pstackKind));
-      const list = getPstackListForKind(catalog, state.pstackKind);
-      const targetName = route.itemName || (state.pstackKind === "playbook" && list.some((x) => x.name === "question-graph") ? "question-graph" : list[0]?.name);
-      renderPstackList(targetName);
-      if (targetName) {
-        await loadPstackItem(state.pstackKind, targetName);
-      }
-    } catch (err) {
-      el.pstackDetailStage.innerHTML = `<div class="md-empty">加载 pstack 目录失败：${escapeHtml(err.message)}</div>`;
-    }
+    openPstackStudio(route);
     return;
   }
 
@@ -943,162 +974,6 @@ async function enterPluginRoute(route) {
       el.focusDetailStage.innerHTML = `<div class="md-empty">加载 focus 插件失败：${escapeHtml(err.message)}</div>`;
     }
   }
-}
-
-function getPstackListForKind(catalog, kind) {
-  if (!catalog) return [];
-  if (kind === "skill") return catalog.skills || [];
-  if (kind === "principle") return catalog.principles || [];
-  return catalog.playbooks || [];
-}
-
-function renderPstackList(activeNameOverride = null) {
-  const catalog = state.pstackCatalog;
-  if (!catalog) return;
-  const activeName = activeNameOverride || state.pstackActiveItem?.name || null;
-  const all = getPstackListForKind(catalog, state.pstackKind);
-  const q = state.pstackFilter.trim().toLowerCase();
-  const filtered = q
-    ? all.filter(
-        (item) =>
-          item.name.toLowerCase().includes(q) ||
-          (item.title || "").toLowerCase().includes(q) ||
-          (item.summary || "").toLowerCase().includes(q),
-      )
-    : all;
-
-  if (filtered.length === 0) {
-    el.pstackItemList.innerHTML = '<div class="rail-empty">没有匹配的条目。</div>';
-    return;
-  }
-
-  el.pstackItemList.innerHTML = filtered
-    .map((item) => {
-      const active = item.name === activeName ? " active" : "";
-      return `
-        <button class="plugin-list-item${active}" type="button" data-item-name="${escapeHtml(item.name)}">
-          <div class="plugin-list-item-top">
-            <span class="plugin-list-title">${escapeHtml(item.title || item.name)}</span>
-            <span class="plugin-list-slug">${escapeHtml(item.name)}</span>
-          </div>
-          <span class="plugin-list-summary">${escapeHtml(item.summary || "")}</span>
-        </button>`;
-    })
-    .join("");
-
-  el.pstackItemList.querySelectorAll("[data-item-name]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const name = btn.dataset.itemName;
-      if (name) {
-        navigate(`#/plugin/pstack/${encodeURIComponent(state.pstackKind)}/${encodeURIComponent(name)}`);
-      }
-    });
-  });
-
-  const activeEl = el.pstackItemList.querySelector(".plugin-list-item.active");
-  if (activeEl) {
-    activeEl.scrollIntoView({ block: "center", behavior: "instant" });
-  }
-}
-
-async function loadPstackItem(kind, name) {
-  el.pstackDetailStage.innerHTML = '<div class="plugin-detail-inner"><div class="md-empty">正在加载详情与流程图…</div></div>';
-  try {
-    const item = await apiJson(
-      `/api/plugins/pstack/item/${encodeURIComponent(kind)}/${encodeURIComponent(name)}?theme=${encodeURIComponent(state.theme)}`,
-    );
-    state.pstackActiveItem = item;
-    state.pstackDiagramScale = 1;
-    state.pstackShowMermaid = false;
-    renderPstackList(item.name);
-    renderPstackDetail(item);
-  } catch (err) {
-    el.pstackDetailStage.innerHTML = `<div class="plugin-detail-inner"><div class="md-empty">加载失败：${escapeHtml(err.message)}</div></div>`;
-  }
-}
-
-function renderPstackDetail(item) {
-  const kindLabels = { playbook: "Playbook", skill: "Skill", principle: "Principle" };
-  const svgSection = item.svg
-    ? `
-      <div class="workflow-diagram-card">
-        <div class="workflow-diagram-bar">
-          <div class="workflow-diagram-title">
-            <span>工作流图谱</span>
-            ${item.topologyLabel ? `<span class="muted-text">· ${escapeHtml(item.topologyLabel)}</span>` : ""}
-          </div>
-          <div class="workflow-diagram-controls">
-            <button class="bar-btn icon-only" type="button" id="pb-zoom-out" title="缩小">−</button>
-            <button class="bar-btn" type="button" id="pb-zoom-fit" title="重置缩放">适应</button>
-            <button class="bar-btn icon-only" type="button" id="pb-zoom-in" title="放大">+</button>
-            <div class="bar-divider"></div>
-            <button class="bar-btn" type="button" id="pb-toggle-mmd">Mermaid 源码</button>
-            <button class="bar-btn" type="button" id="pb-copy-mmd">复制源码</button>
-          </div>
-        </div>
-        <div class="workflow-svg-viewport">
-          <div id="pb-svg-inner" class="workflow-svg-inner">${item.svg}</div>
-        </div>
-        <pre id="pb-mmd-pre" class="workflow-mermaid-box hidden"><code>${escapeHtml(item.mermaid || "")}</code></pre>
-      </div>`
-    : "";
-
-  const metaTags = [];
-  if (item.category) metaTags.push(`<span class="badge-chip cobalt">${escapeHtml(item.category)}</span>`);
-  metaTags.push(`<span class="badge-chip neutral">${escapeHtml(kindLabels[item.kind] || item.kind)}</span>`);
-  if (item.filePath) metaTags.push(`<span class="muted-text mono" style="font-size:11.5px;">${escapeHtml(item.filePath)}</span>`);
-
-  el.pstackDetailStage.innerHTML = `
-    <div class="plugin-detail-inner">
-      <header class="plugin-detail-header">
-        <div class="plugin-detail-meta">${metaTags.join("")}</div>
-        <div class="plugin-detail-title-row">
-          <h1 class="plugin-detail-title">
-            ${escapeHtml(item.title || item.name)}
-            ${item.titleEn && item.titleEn !== item.title ? `<span class="plugin-detail-en">${escapeHtml(item.titleEn)}</span>` : ""}
-          </h1>
-          <button class="command-pill" type="button" id="pb-copy-cmd" title="复制触发指令">
-            <span>${escapeHtml(item.command || item.name)}</span>
-            <span class="command-pill-copy">复制</span>
-          </button>
-        </div>
-        ${
-          item.whenToUse || item.summary
-            ? `<p class="plugin-detail-summary">${escapeHtml(item.whenToUse || item.summary)}</p>`
-            : ""
-        }
-      </header>
-      ${svgSection}
-      <section class="plugin-doc-card">
-        <article class="editorial-md">${renderMarkdown(item.markdown || "")}</article>
-      </section>
-    </div>`;
-
-  el.pstackDetailStage.querySelector("#pb-copy-cmd")?.addEventListener("click", () => {
-    void copyText(item.command || item.name, `已复制 ${item.command || item.name}`);
-  });
-
-  const svgInner = el.pstackDetailStage.querySelector("#pb-svg-inner");
-  const applyScale = (next) => {
-    state.pstackDiagramScale = Math.max(0.5, Math.min(2.2, next));
-    if (svgInner) {
-      svgInner.classList.toggle("zoomed", Math.abs(state.pstackDiagramScale - 1) > 0.01);
-      svgInner.style.transform =
-        Math.abs(state.pstackDiagramScale - 1) > 0.01
-          ? `scale(${state.pstackDiagramScale.toFixed(2)})`
-          : "";
-    }
-  };
-  el.pstackDetailStage.querySelector("#pb-zoom-out")?.addEventListener("click", () => applyScale(state.pstackDiagramScale * 0.85));
-  el.pstackDetailStage.querySelector("#pb-zoom-in")?.addEventListener("click", () => applyScale(state.pstackDiagramScale * 1.18));
-  el.pstackDetailStage.querySelector("#pb-zoom-fit")?.addEventListener("click", () => applyScale(1));
-  el.pstackDetailStage.querySelector("#pb-toggle-mmd")?.addEventListener("click", () => {
-    const pre = el.pstackDetailStage.querySelector("#pb-mmd-pre");
-    pre?.classList.toggle("hidden");
-  });
-  el.pstackDetailStage.querySelector("#pb-copy-mmd")?.addEventListener("click", () => {
-    void copyText(item.mermaid || "", "已复制 Playbook Mermaid 源码");
-  });
 }
 
 function renderPeleList() {
@@ -1189,7 +1064,13 @@ async function loadPeleDiagram(diagramId) {
     const svgInner = el.peleDetailStage.querySelector("#pele-svg-inner");
     const applyScale = (next) => {
       state.peleDiagramScale = Math.max(0.5, Math.min(2.2, next));
-      if (svgInner) svgInner.style.transform = `scale(${state.peleDiagramScale.toFixed(2)})`;
+      if (svgInner) {
+        svgInner.classList.toggle("zoomed", Math.abs(state.peleDiagramScale - 1) > 0.01);
+        svgInner.style.transform =
+          Math.abs(state.peleDiagramScale - 1) > 0.01
+            ? `scale(${state.peleDiagramScale.toFixed(2)})`
+            : "";
+      }
     };
     el.peleDetailStage.querySelector("#pele-zoom-out")?.addEventListener("click", () => applyScale(state.peleDiagramScale * 0.85));
     el.peleDetailStage.querySelector("#pele-zoom-in")?.addEventListener("click", () => applyScale(state.peleDiagramScale * 1.18));
@@ -2333,25 +2214,23 @@ function setupEvents() {
     void applyRoute(parseRouteFromHash(window.location.hash));
   });
 
-  // pstack Explorer segmented tabs & filter
-  el.pstackSegTabs.forEach((tab) => {
-    tab.addEventListener("click", () => {
-      const kind = tab.dataset.kind;
-      if (!kind || kind === state.pstackKind) return;
-      state.pstackKind = kind;
-      el.pstackSegTabs.forEach((t) => t.classList.toggle("active", t.dataset.kind === kind));
-      const list = getPstackListForKind(state.pstackCatalog, kind);
-      if (list[0]) {
-        navigate(`#/plugin/pstack/${encodeURIComponent(kind)}/${encodeURIComponent(list[0].name)}`);
-      } else {
-        renderPstackList();
-      }
-    });
+  // Embedded pstack Studio lifecycle & cross-frame bridge
+  el.pstackStudioFrame?.addEventListener("load", () => {
+    if (!el.pstackStudioFrame.getAttribute("src")) return;
+    state.pstackStudioLoaded = true;
+    syncPstackStudioTheme();
+    if (state.pstackStudioPendingNav) {
+      const pending = state.pstackStudioPendingNav;
+      state.pstackStudioPendingNav = null;
+      postToPstackStudio(pending);
+    }
   });
 
-  el.pstackFilter.addEventListener("input", () => {
-    state.pstackFilter = el.pstackFilter.value;
-    renderPstackList();
+  window.addEventListener("message", (ev) => {
+    if (ev.origin !== window.location.origin) return;
+    if (ev.data?.type === "moyu-open-search") {
+      openSearchPalette();
+    }
   });
 
   // Provider Config Modal

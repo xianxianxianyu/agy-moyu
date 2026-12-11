@@ -30,9 +30,25 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const FRONTEND_DIR = join(__dirname, 'frontend');
 const SHARED_DIR = join(__dirname, 'shared');
 
-function buildStandalonePreloadJs(defaultWorkspaceUri) {
+function normalizeBasePath(basePath) {
+  const raw = String(basePath || '').trim();
+  if (!raw || raw === '/') return '';
+  const withLead = raw.startsWith('/') ? raw : `/${raw}`;
+  return withLead.replace(/\/+$/, '');
+}
+
+function buildStandalonePreloadJs(defaultWorkspaceUri, basePath = '') {
+  const cleanBase = normalizeBasePath(basePath);
   return `
 (function() {
+  const BASE = ${JSON.stringify(cleanBase)};
+  const withBase = (u) => {
+    if (!BASE || typeof u !== 'string' || !u.startsWith('/')) return u;
+    if (u === BASE || u.startsWith(BASE + '/')) return u;
+    return BASE + u;
+  };
+  window.__STUDIO_BASE_PATH__ = BASE;
+
   const wsList = ${JSON.stringify(defaultWorkspaceUri ? [defaultWorkspaceUri] : [])};
   const listeners = new Set();
   window.__standaloneDispatched = [];
@@ -43,7 +59,7 @@ function buildStandalonePreloadJs(defaultWorkspaceUri) {
     fetch(url, options = {}) {
       const headers = new Headers(options.headers || {});
       if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
-      return fetch(url, { ...options, headers });
+      return fetch(withBase(url), { ...options, headers });
     },
     async getWorkspaceUris() {
       return [...wsList];
@@ -57,7 +73,7 @@ function buildStandalonePreloadJs(defaultWorkspaceUri) {
     },
     agent: {
       async sendMessage(message, convId) {
-        const res = await fetch('/_sidecar/send-message', {
+        const res = await fetch(withBase('/_sidecar/send-message'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ conversationId: convId || 'standalone-preview-conv', message })
@@ -68,7 +84,7 @@ function buildStandalonePreloadJs(defaultWorkspaceUri) {
         return json;
       },
       async startConversation(message, title) {
-        const res = await fetch('/api/new-conversation', {
+        const res = await fetch(withBase('/api/new-conversation'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ message, title })
@@ -92,14 +108,24 @@ function buildStandalonePreloadJs(defaultWorkspaceUri) {
 `;
 }
 
-export function createStandaloneStudioServer({
+function rewriteIndexHtmlForBasePath(html, basePath) {
+  const cleanBase = normalizeBasePath(basePath);
+  if (!cleanBase) return html;
+  return html
+    .replace('src="/preload.js"', `src="${cleanBase}/preload.js"`)
+    .replace('href="/styles.css"', `href="${cleanBase}/styles.css"`)
+    .replace('src="/app.js"', `src="${cleanBase}/app.js"`);
+}
+
+export function createStudioRequestHandler({
+  basePath = '',
   host = '127.0.0.1',
-  port = 0,
   pluginRoot = DEFAULT_PLUGIN_ROOT,
   workspacePath = DEFAULT_PLUGIN_ROOT,
   userDir,
   geminiConfigDir,
 } = {}) {
+  const cleanBase = normalizeBasePath(basePath);
   const dispatchedMessages = [];
   const defaultWsUri = workspacePath ? `file://${workspacePath}` : '';
   const buildCatalogOpts = (data = {}) => ({
@@ -109,8 +135,19 @@ export function createStandaloneStudioServer({
     fallbackWorkspacePath: workspacePath,
   });
 
-  const server = createServer((req, res) => {
-    const url = new URL(req.url || '/', `http://${host}`);
+  function handleRequest(req, res) {
+    const url = new URL(req.url || '/', `http://${req.headers?.host || host}`);
+    let pathname = url.pathname;
+    if (cleanBase) {
+      if (pathname === cleanBase) {
+        pathname = '/';
+      } else if (pathname.startsWith(`${cleanBase}/`)) {
+        pathname = pathname.slice(cleanBase.length) || '/';
+      } else {
+        return false;
+      }
+    }
+
     const sendJson = (status, payload) => {
       res.writeHead(status, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -118,58 +155,74 @@ export function createStandaloneStudioServer({
       });
       res.end(JSON.stringify(payload));
     };
-    const sendFile = (absPath, contentType) => {
+    const sendFile = (absPath, contentType, transform) => {
       if (!existsSync(absPath)) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('Not found');
         return;
       }
+      const raw = readFileSync(absPath, 'utf-8');
       res.writeHead(200, {
         'Content-Type': contentType,
         'Cache-Control': 'no-store, no-cache, must-revalidate',
       });
-      res.end(readFileSync(absPath, 'utf-8'));
+      res.end(typeof transform === 'function' ? transform(raw) : raw);
     };
 
     if (req.method === 'GET') {
-      if (url.pathname === '/') return sendFile(join(FRONTEND_DIR, 'index.html'), 'text/html; charset=utf-8');
-      if (url.pathname === '/styles.css') return sendFile(join(FRONTEND_DIR, 'styles.css'), 'text/css; charset=utf-8');
-      if (url.pathname === '/avatars/poteto.svg') {
-        return sendFile(join(FRONTEND_DIR, 'avatars', 'poteto.svg'), 'image/svg+xml; charset=utf-8');
+      if (pathname === '/') {
+        sendFile(join(FRONTEND_DIR, 'index.html'), 'text/html; charset=utf-8', (html) =>
+          rewriteIndexHtmlForBasePath(html, cleanBase)
+        );
+        return true;
       }
-      if (url.pathname === '/avatars/xianxianxianyu.svg') {
-        return sendFile(join(FRONTEND_DIR, 'avatars', 'xianxianxianyu.svg'), 'image/svg+xml; charset=utf-8');
+      if (pathname === '/styles.css') {
+        sendFile(join(FRONTEND_DIR, 'styles.css'), 'text/css; charset=utf-8');
+        return true;
       }
-      if (url.pathname === '/app.js') {
+      if (pathname === '/avatars/poteto.svg') {
+        sendFile(join(FRONTEND_DIR, 'avatars', 'poteto.svg'), 'image/svg+xml; charset=utf-8');
+        return true;
+      }
+      if (pathname === '/avatars/xianxianxianyu.svg') {
+        sendFile(join(FRONTEND_DIR, 'avatars', 'xianxianxianyu.svg'), 'image/svg+xml; charset=utf-8');
+        return true;
+      }
+      if (pathname === '/app.js') {
         res.writeHead(200, {
           'Content-Type': 'application/javascript; charset=utf-8',
           'Cache-Control': 'no-store, no-cache, must-revalidate',
         });
         res.end(buildClassicAppBundle(__dirname));
-        return;
+        return true;
       }
-      if (url.pathname === '/shared/prompt-composer.mjs') {
-        return sendFile(join(SHARED_DIR, 'prompt-composer.mjs'), 'application/javascript; charset=utf-8');
+      if (pathname === '/shared/prompt-composer.mjs') {
+        sendFile(join(SHARED_DIR, 'prompt-composer.mjs'), 'application/javascript; charset=utf-8');
+        return true;
       }
-      if (url.pathname === '/shared/flowchart-svg.mjs') {
-        return sendFile(join(SHARED_DIR, 'flowchart-svg.mjs'), 'application/javascript; charset=utf-8');
+      if (pathname === '/shared/flowchart-svg.mjs') {
+        sendFile(join(SHARED_DIR, 'flowchart-svg.mjs'), 'application/javascript; charset=utf-8');
+        return true;
       }
-      if (url.pathname === '/shared/markdown-wysiwyg.mjs') {
-        return sendFile(join(SHARED_DIR, 'markdown-wysiwyg.mjs'), 'application/javascript; charset=utf-8');
+      if (pathname === '/shared/markdown-wysiwyg.mjs') {
+        sendFile(join(SHARED_DIR, 'markdown-wysiwyg.mjs'), 'application/javascript; charset=utf-8');
+        return true;
       }
-      if (url.pathname === '/preload.js') {
+      if (pathname === '/preload.js') {
         res.writeHead(200, {
           'Content-Type': 'application/javascript; charset=utf-8',
           'Cache-Control': 'no-store',
         });
-        res.end(buildStandalonePreloadJs(defaultWsUri));
-        return;
+        res.end(buildStandalonePreloadJs(defaultWsUri, cleanBase));
+        return true;
       }
-      if (url.pathname === '/api/catalog') {
-        return sendJson(200, buildCatalog(pluginRoot, buildCatalogOpts()));
+      if (pathname === '/api/catalog') {
+        sendJson(200, buildCatalog(pluginRoot, buildCatalogOpts()));
+        return true;
       }
-      if (url.pathname === '/api/debug-dispatched') {
-        return sendJson(200, { items: dispatchedMessages });
+      if (pathname === '/api/debug-dispatched') {
+        sendJson(200, { items: dispatchedMessages });
+        return true;
       }
     }
 
@@ -182,10 +235,10 @@ export function createStandaloneStudioServer({
         try {
           const data = body ? JSON.parse(body) : {};
           const opts = buildCatalogOpts(data);
-          if (url.pathname === '/api/catalog') {
+          if (pathname === '/api/catalog') {
             return sendJson(200, buildCatalog(pluginRoot, opts));
           }
-          if (url.pathname === '/api/health') {
+          if (pathname === '/api/health') {
             return sendJson(
               200,
               checkWorkspaceHealth({
@@ -194,16 +247,16 @@ export function createStandaloneStudioServer({
               })
             );
           }
-          if (url.pathname === '/api/source') {
+          if (pathname === '/api/source') {
             return sendJson(200, readCatalogSourceFile(data.relPath, pluginRoot, opts));
           }
-          if (url.pathname === '/api/settings') {
+          if (pathname === '/api/settings') {
             return sendJson(200, {
               settings: readUserConfig(userDir),
               usage: readUsageStats(userDir),
             });
           }
-          if (url.pathname === '/api/settings/ui') {
+          if (pathname === '/api/settings/ui') {
             const settings = updateUiSettings(data || {}, userDir);
             return sendJson(200, {
               ok: true,
@@ -211,7 +264,7 @@ export function createStandaloneStudioServer({
               catalog: buildCatalog(pluginRoot, opts),
             });
           }
-          if (url.pathname === '/api/settings/skill-dirs/add') {
+          if (pathname === '/api/settings/skill-dirs/add') {
             const added = addSkillDir({ path: data?.path, label: data?.label }, userDir);
             return sendJson(200, {
               ok: true,
@@ -219,7 +272,7 @@ export function createStandaloneStudioServer({
               catalog: buildCatalog(pluginRoot, opts),
             });
           }
-          if (url.pathname === '/api/settings/skill-dirs/remove') {
+          if (pathname === '/api/settings/skill-dirs/remove') {
             const settings = removeSkillDir(data?.path, userDir);
             return sendJson(200, {
               ok: true,
@@ -227,7 +280,7 @@ export function createStandaloneStudioServer({
               catalog: buildCatalog(pluginRoot, opts),
             });
           }
-          if (url.pathname === '/api/settings/create-principle') {
+          if (pathname === '/api/settings/create-principle') {
             const created = createUserPrinciple(data || {}, userDir);
             return sendJson(200, {
               ok: true,
@@ -235,7 +288,7 @@ export function createStandaloneStudioServer({
               catalog: buildCatalog(pluginRoot, opts),
             });
           }
-          if (url.pathname === '/api/settings/delete-item') {
+          if (pathname === '/api/settings/delete-item') {
             const removed = deleteUserItem({ kind: data?.kind, id: data?.id }, userDir);
             return sendJson(200, {
               ok: true,
@@ -243,15 +296,15 @@ export function createStandaloneStudioServer({
               catalog: buildCatalog(pluginRoot, opts),
             });
           }
-          if (url.pathname === '/api/usage/record') {
+          if (pathname === '/api/usage/record') {
             const usage = recordUsage(data || {}, userDir);
             return sendJson(200, { ok: true, usage });
           }
-          if (url.pathname === '/api/usage/reset') {
+          if (pathname === '/api/usage/reset') {
             const usage = resetUsageStats(userDir);
             return sendJson(200, { ok: true, usage });
           }
-          if (url.pathname === '/api/update/check') {
+          if (pathname === '/api/update/check') {
             checkForPluginUpdate({
               pluginRoot,
               userDir,
@@ -261,10 +314,10 @@ export function createStandaloneStudioServer({
               .catch((err) => sendJson(500, { error: err.message }));
             return;
           }
-          if (url.pathname === '/api/update/dismiss') {
+          if (pathname === '/api/update/dismiss') {
             return sendJson(200, dismissPluginUpdate({ target: data?.target || '', userDir }));
           }
-          if (url.pathname === '/api/update/apply') {
+          if (pathname === '/api/update/apply') {
             applyPluginUpdate({ pluginRoot, userDir })
               .then((result) => {
                 const catalog = buildCatalog(pluginRoot, opts);
@@ -273,7 +326,7 @@ export function createStandaloneStudioServer({
               .catch((err) => sendJson(500, { error: err.message }));
             return;
           }
-          if (url.pathname === '/_sidecar/send-message') {
+          if (pathname === '/_sidecar/send-message') {
             const entry = {
               mode: 'standalone-preview',
               action: 'send-message',
@@ -284,7 +337,7 @@ export function createStandaloneStudioServer({
             dispatchedMessages.push(entry);
             return sendJson(200, { ok: true, preview: true, entry });
           }
-          if (url.pathname === '/api/new-conversation') {
+          if (pathname === '/api/new-conversation') {
             const entry = {
               mode: 'standalone-preview',
               action: 'new-conversation',
@@ -301,11 +354,36 @@ export function createStandaloneStudioServer({
           return sendJson(500, { error: err.message });
         }
       });
-      return;
+      return true;
     }
 
     res.writeHead(404);
     res.end('Not found');
+    return true;
+  }
+
+  return { handleRequest, dispatchedMessages };
+}
+
+export function createStandaloneStudioServer({
+  host = '127.0.0.1',
+  port = 0,
+  pluginRoot = DEFAULT_PLUGIN_ROOT,
+  workspacePath = DEFAULT_PLUGIN_ROOT,
+  userDir,
+  geminiConfigDir,
+} = {}) {
+  const { handleRequest, dispatchedMessages } = createStudioRequestHandler({
+    basePath: '',
+    host,
+    pluginRoot,
+    workspacePath,
+    userDir,
+    geminiConfigDir,
+  });
+
+  const server = createServer((req, res) => {
+    handleRequest(req, res);
   });
 
   return {

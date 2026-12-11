@@ -88,6 +88,58 @@
   --ps-warn: #f59e0b;
 }
 
+/* Seamless embedded mode inside moyu-console (Paper Light & Obsidian Dark) */
+:root[data-embed="moyu"] {
+  --background: #f7f7f5;
+  --card: #ffffff;
+  --foreground: #18181b;
+  --secondary-foreground: #3f3f46;
+  --muted-foreground: #71717a;
+  --border: #e8e8e3;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+}
+
+:root[data-embed="moyu"][data-theme="dark"] {
+  --background: #0f1116;
+  --card: #181c26;
+  --foreground: #f1f5f9;
+  --secondary-foreground: #cbd5e1;
+  --muted-foreground: #8b95a7;
+  --border: #232836;
+  --primary: #4f8ff7;
+  --primary-foreground: #0b111d;
+}
+
+:root[data-embed="moyu"] .topbar {
+  height: 36px;
+  padding: 0 14px;
+  background: var(--ps-sidebar);
+}
+
+:root[data-embed="moyu"] .topbar-left {
+  min-width: 0;
+  flex: 1;
+}
+
+:root[data-embed="moyu"] .topbar-right {
+  flex: 0 0 auto;
+}
+
+:root[data-embed="moyu"] .embed-subbar-label {
+  font-size: 12px;
+  color: var(--ps-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root[data-embed="moyu"] .quiet-icon-btn {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
 *,
 *::before,
 *::after {

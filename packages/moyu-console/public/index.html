@@ -302,20 +302,13 @@
 
     <!-- View 3: Real Interactive Plugin & Playbook Explorer (#/plugin/<id>) -->
     <main id="view-plugin" class="plugin-view">
-      <!-- pstack Explorer (2-pane Studio-style) -->
-      <div id="plugin-pstack-pane" class="plugin-split hidden">
-        <aside class="plugin-rail" aria-label="pstack 目录">
-          <div class="plugin-rail-head">
-            <input id="pstack-filter" class="input-compact" type="search" placeholder="筛选 Playbook / Skill / Principle…" autocomplete="off" />
-            <div class="segmented-tabs" role="tablist" aria-label="pstack 分类">
-              <button class="seg-tab active" type="button" data-kind="playbook">Playbooks</button>
-              <button class="seg-tab" type="button" data-kind="skill">Skills</button>
-              <button class="seg-tab" type="button" data-kind="principle">Principles</button>
-            </div>
-          </div>
-          <div id="pstack-item-list" class="plugin-item-list"></div>
-        </aside>
-        <section id="pstack-detail-stage" class="plugin-detail-stage" aria-label="Playbook 与技能详情"></section>
+      <!-- Real Interactive pstack Studio (Full-Bleed Embedded Frame) -->
+      <div id="plugin-pstack-pane" class="plugin-studio-pane hidden">
+        <iframe
+          id="pstack-studio-frame"
+          class="plugin-studio-frame"
+          title="pstack Studio · 交互式 Playbook 流程与指令编排工作台"
+        ></iframe>
       </div>
 
       <!-- agy-pele Explorer (2-pane Diagram Gallery) -->

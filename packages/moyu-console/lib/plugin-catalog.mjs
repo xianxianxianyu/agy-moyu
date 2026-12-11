@@ -6,7 +6,6 @@ import { pathToFileURL } from "node:url";
 import { readDiagramStore, resolvePeleDataDir } from "../../../scripts/lib/pele-cli.mjs";
 import { renderMermaidSvg } from "./pele-renderer.mjs";
 
-const SAFE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/;
 const SAFE_DIAGRAM_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 
 const studioCache = new Map();
@@ -106,120 +105,10 @@ export function parseFrontmatter(markdown) {
   return { data, body };
 }
 
-function sanitizeMermaidLabel(raw, maxLen = 64) {
-  const cleaned = String(raw || "")
-    .replace(/"/g, "'")
-    .replace(/[<>]/g, "")
-    .replace(/\r?\n+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (cleaned.length <= maxLen) return cleaned;
-  return `${cleaned.slice(0, maxLen - 1)}…`;
-}
-
-function sanitizeEdgeLabel(raw, maxLen = 34) {
-  return sanitizeMermaidLabel(raw, maxLen).replace(/\|/g, "/");
-}
-
-function formatNodeDeclaration(node) {
-  const id = String(node.id || "n").replace(/[^A-Za-z0-9_]/g, "_");
-  const mainLabel = sanitizeMermaidLabel(node.label || id, 46);
-  const mounts = Array.isArray(node.mounts) && node.mounts.length > 0 ? node.mounts.slice(0, 3).join(" · ") : "";
-  const subRaw = mounts || (node.sub ? sanitizeMermaidLabel(node.sub, 38) : "");
-  const fullLabel = subRaw && node.type !== "decision" ? `${mainLabel}<br/>${sanitizeMermaidLabel(subRaw, 42)}` : mainLabel;
-
-  if (node.type === "decision") {
-    return `${id}{"${mainLabel}"}`;
-  }
-  if (node.type === "subroutine") {
-    return `${id}[["${fullLabel}"]]`;
-  }
-  return `${id}["${fullLabel}"]`;
-}
-
-/**
- * Convert a Studio PLAYBOOK_GRAPHS entry into valid obsidianmd/pele Mermaid flowchart syntax.
- */
-export function playbookGraphToMermaid(graph) {
-  if (!graph || !Array.isArray(graph.rows) || graph.rows.length === 0) {
-    return null;
-  }
-
-  const lines = ["flowchart TD"];
-  const rows = graph.rows;
-  const subgraphs = Array.isArray(graph.subgraphs) ? graph.subgraphs : [];
-
-  // Map row index -> non-overlapping subgraph
-  const rowToSubgraph = new Map();
-  const orderedSubgraphs = [];
-  for (const sg of subgraphs) {
-    const fromRow = Math.max(0, Number(sg.fromRow ?? 0));
-    const toRow = Math.min(rows.length - 1, Number(sg.toRow ?? fromRow));
-    if (toRow < fromRow) continue;
-    let overlaps = false;
-    for (let r = fromRow; r <= toRow; r += 1) {
-      if (rowToSubgraph.has(r)) {
-        overlaps = true;
-        break;
-      }
-    }
-    if (overlaps) continue;
-    const entry = {
-      id: String(sg.id || `sg_${orderedSubgraphs.length}`).replace(/[^A-Za-z0-9_]/g, "_"),
-      label: sanitizeMermaidLabel(sg.label || sg.id || "Workflow", 52),
-      fromRow,
-      toRow,
-    };
-    orderedSubgraphs.push(entry);
-    for (let r = fromRow; r <= toRow; r += 1) {
-      rowToSubgraph.set(r, entry);
-    }
-  }
-
-  let openSg = null;
-  for (let r = 0; r < rows.length; r += 1) {
-    const sg = rowToSubgraph.get(r) || null;
-    if (openSg && (!sg || sg.id !== openSg.id)) {
-      lines.push("  end");
-      openSg = null;
-    }
-    if (sg && !openSg) {
-      lines.push(`  subgraph ${sg.id}["${sg.label}"]`);
-      openSg = sg;
-    }
-    const indent = openSg ? "    " : "  ";
-    for (const node of rows[r] || []) {
-      lines.push(`${indent}${formatNodeDeclaration(node)}`);
-    }
-  }
-  if (openSg) {
-    lines.push("  end");
-  }
-
-  for (const edge of graph.edges || []) {
-    const fromId = String(edge.from || "").replace(/[^A-Za-z0-9_]/g, "_");
-    const toId = String(edge.to || "").replace(/[^A-Za-z0-9_]/g, "_");
-    if (!fromId || !toId) continue;
-    const arrow = edge.style === "loop" || edge.style === "dashed" ? "-.->" : "-->";
-    const edgeLabel = edge.label ? sanitizeEdgeLabel(edge.label) : "";
-    if (edgeLabel) {
-      lines.push(`  ${fromId} ${arrow}|"${edgeLabel}"| ${toId}`);
-    } else {
-      lines.push(`  ${fromId} ${arrow} ${toId}`);
-    }
-  }
-
-  return lines.join("\n");
-}
-
 function makeHttpError(statusCode, message) {
   const err = new Error(message);
   err.statusCode = statusCode;
   return err;
-}
-
-export function isValidCatalogName(name) {
-  return typeof name === "string" && SAFE_NAME_RE.test(name) && !name.includes("..");
 }
 
 function extractFirstParagraph(markdown) {
@@ -411,112 +300,6 @@ export async function getPluginDetail(pluginId, { repoRoot, peleDataDir } = {}) 
     skillDescription: fm.description || "",
     skillMarkdown: skillBody.trim(),
     readmeMarkdown: (readmeRaw || "").trim(),
-  };
-}
-
-export async function getPstackItemDetail(kind, name, { repoRoot, theme = "paper" } = {}) {
-  const cleanKind = String(kind || "").trim().toLowerCase();
-  if (!["playbook", "skill", "principle"].includes(cleanKind)) {
-    throw makeHttpError(400, `Invalid item kind "${kind}". Expected playbook, skill, or principle.`);
-  }
-  if (!isValidCatalogName(name)) {
-    throw makeHttpError(400, `Invalid item name "${name}". Only letters, digits, "_", and "-" are allowed.`);
-  }
-
-  const pstackSkillsRoot = path.resolve(repoRoot, "plugins", "pstack", "skills");
-  let targetFile;
-  if (cleanKind === "playbook") {
-    targetFile = path.resolve(pstackSkillsRoot, "poteto-mode", "playbooks", `${name}.md`);
-  } else {
-    targetFile = path.resolve(pstackSkillsRoot, name, "SKILL.md");
-  }
-
-  if (!targetFile.startsWith(pstackSkillsRoot + path.sep)) {
-    throw makeHttpError(400, "Invalid path.");
-  }
-
-  const raw = await readTextSafe(targetFile);
-  if (raw === null) {
-    throw makeHttpError(404, `pstack ${cleanKind} "${name}" not found.`);
-  }
-
-  const studio = await loadStudioModules(repoRoot);
-  const scenarioMap = buildScenarioMap(studio.SCENARIOS);
-  const { data: fm, body } = parseFrontmatter(raw);
-  const relFilePath = path.relative(repoRoot, targetFile).replace(/\\/g, "/");
-
-  if (cleanKind === "playbook") {
-    const meta = studio.PLAYBOOK_META[name] || null;
-    const scenarioObj = meta?.scenario ? scenarioMap.get(meta.scenario) : null;
-    const graphDef = studio.PLAYBOOK_GRAPHS[name] || null;
-    const mermaid = graphDef ? playbookGraphToMermaid(graphDef) : null;
-    let svg = null;
-    let svgWidth = 0;
-    let svgHeight = 0;
-
-    if (mermaid) {
-      const rendered = await renderMermaidSvg(mermaid, { theme });
-      svg = rendered.svg;
-      svgWidth = rendered.width;
-      svgHeight = rendered.height;
-    }
-
-    return {
-      kind: "playbook",
-      name,
-      title: meta?.titleZh || extractH1(body, name),
-      titleEn: meta?.titleEn || extractH1(body, name),
-      summary: meta?.shortDesc || extractFirstParagraph(body),
-      category: scenarioObj?.titleZh || meta?.intensityLabel || "Playbook",
-      whenToUse: meta?.whenToUse || "",
-      deliverable: meta?.deliverable || "",
-      topologyLabel: graphDef?.topologyLabel || "",
-      builtinSkills: meta?.builtinSkills || [],
-      builtinPrinciples: meta?.builtinPrinciples || [],
-      command: `/poteto-mode ${name}`,
-      markdown: body.trim(),
-      mermaid,
-      svg,
-      svgWidth,
-      svgHeight,
-      filePath: relFilePath,
-    };
-  }
-
-  if (cleanKind === "principle") {
-    const meta = studio.PRINCIPLE_META[name] || null;
-    return {
-      kind: "principle",
-      name,
-      title: meta?.titleZh || fm.name || name,
-      titleEn: meta?.titleEn || name,
-      summary: meta?.summary || fm.description || extractFirstParagraph(body),
-      category: meta?.groupLabel || "工程原则",
-      command: name,
-      markdown: body.trim(),
-      mermaid: null,
-      svg: null,
-      filePath: relFilePath,
-    };
-  }
-
-  // skill
-  const meta = studio.SKILL_META[name] || null;
-  const scenarioObj = meta?.scenario ? scenarioMap.get(meta.scenario) : null;
-  return {
-    kind: "skill",
-    name,
-    title: meta?.titleZh || fm.name || name,
-    titleEn: meta?.titleEn || fm.name || name,
-    summary: meta?.shortDesc || fm.description || extractFirstParagraph(body),
-    category: scenarioObj?.titleZh || meta?.roleTag || "Skill",
-    whenToUse: meta?.whenToUse || "",
-    examplePrompt: meta?.examplePrompt || "",
-    command: `/${name}`,
-    markdown: body.trim(),
-    mermaid: null,
-    svg: null,
-    filePath: relFilePath,
   };
 }
 

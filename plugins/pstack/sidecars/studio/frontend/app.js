@@ -88,6 +88,17 @@ const SETTINGS_TABS = [
   { id: 'principles', title: '原则', sub: 'Principles' },
 ];
 
+const urlParams = new URLSearchParams(window.location.search);
+const isMoyuEmbed = urlParams.get('embed') === 'moyu';
+const initialThemeParam = urlParams.get('theme');
+const initialPlaybookParam = urlParams.get('playbook');
+const initialSkillParam = urlParams.get('skill');
+const initialPrincipleParam = urlParams.get('principle');
+
+if (isMoyuEmbed) {
+  document.documentElement.setAttribute('data-embed', 'moyu');
+}
+
 function loadSavedLaunchMode() {
   try {
     const saved = window.localStorage?.getItem('pstack_studio_launch_mode');
@@ -95,7 +106,7 @@ function loadSavedLaunchMode() {
   } catch {
     // Ignore restricted storage
   }
-  return 'send-current';
+  return isMoyuEmbed ? 'copy-to-chat' : 'send-current';
 }
 
 function loadLocalUiPrefs() {
@@ -152,6 +163,12 @@ function saveLocalUsage(usage) {
 }
 
 const initialUiPrefs = loadLocalUiPrefs();
+const resolvedInitialThemeMode =
+  isMoyuEmbed && initialThemeParam
+    ? initialThemeParam === 'dark'
+      ? 'dark'
+      : 'light'
+    : initialUiPrefs.themeMode;
 
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
@@ -163,7 +180,7 @@ const state = {
   updateApplying: false,
   workspaceUris: [],
   resolvedProjectId: '',
-  themeMode: initialUiPrefs.themeMode, // 'auto' | 'light' | 'dark'
+  themeMode: resolvedInitialThemeMode, // 'auto' | 'light' | 'dark'
   fontFamily: initialUiPrefs.fontFamily, // 'system' | 'sans-cn' | 'mono' | 'serif'
   fontSize: initialUiPrefs.fontSize, // 12..16
   settingsOpen: false,
@@ -223,13 +240,21 @@ function esc(val) {
     .replace(/'/g, '&#39;');
 }
 
+function resolveStudioUrl(url) {
+  const base = String(window.__STUDIO_BASE_PATH__ || '').replace(/\/+$/, '');
+  if (!base || typeof url !== 'string' || !url.startsWith('/')) return url;
+  if (url === base || url.startsWith(`${base}/`)) return url;
+  return `${base}${url}`;
+}
+
 function apiFetch(url, options = {}) {
+  const targetUrl = resolveStudioUrl(url);
   if (window.sidecar?.fetch) {
-    return window.sidecar.fetch(url, options);
+    return window.sidecar.fetch(targetUrl, options);
   }
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
-  return fetch(url, { ...options, headers });
+  return fetch(targetUrl, { ...options, headers });
 }
 
 let toastTimer = null;
@@ -566,10 +591,16 @@ function renderSkillPillWithHoverCard(s) {
 
 function mountShell() {
   const root = document.getElementById('studio-root');
+  const pbCount = state.catalog?.counts?.playbooks || 26;
+  const skCount = state.catalog?.counts?.skills || 37;
+  const prCount = state.catalog?.counts?.principles || 24;
+  const topbarLeftHtml = isMoyuEmbed
+    ? `<span class="embed-subbar-label">pstack Studio · ${pbCount} Playbooks · ${skCount} Skills · ${prCount} Principles · 点击流程节点可定位并组装指令</span>`
+    : `<span class="brand">pstack</span>`;
   root.innerHTML = `
     <header class="topbar">
       <div class="topbar-left">
-        <span class="brand">pstack</span>
+        ${topbarLeftHtml}
       </div>
 
       <div class="topbar-right">
@@ -831,7 +862,7 @@ function renderAuthorPlaque(attribution) {
     Boolean(attr.authorName) &&
     displayName.toLowerCase() !== authorSlug.toLowerCase();
   const fallbackInitial = (displayName || authorSlug || 'A').slice(0, 1).toUpperCase();
-  const avatarUrl = String(attr.avatarUrl || '').trim();
+  const avatarUrl = resolveStudioUrl(String(attr.avatarUrl || '').trim());
 
   const avatarHtml = avatarUrl
     ? `<span class="plaque-avatar">
@@ -3368,6 +3399,11 @@ function handleDelegatedClick(e) {
 }
 
 function handleGlobalKeydown(e) {
+  if (isMoyuEmbed && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    window.parent?.postMessage({ type: 'moyu-open-search' }, '*');
+    return;
+  }
   if (e.key === 'Escape') {
     if (state.modal) {
       state.modal = null;
@@ -3378,6 +3414,27 @@ function handleGlobalKeydown(e) {
       void refreshCatalogLive(false);
     }
   }
+}
+
+function applyExternalSelection(kind, id) {
+  if (!state.catalog || !id) return;
+  state.settingsOpen = false;
+  syncSettingsVisibility();
+  if (kind === 'playbook' && findPlaybook(id)) {
+    selectPlaybook(id);
+  } else if (kind === 'skill' && findSkill(id)) {
+    selectSkill(id);
+  } else if (kind === 'principle' && findPrinciple(id)) {
+    state.viewingPrincipleId = id;
+    state.mobileDetailOpen = true;
+    renderSidebarList();
+    renderStageRegion();
+    syncMobileClass();
+    document.getElementById('stage-scroll')?.scrollTo({ top: 0 });
+  }
+  requestAnimationFrame(() => {
+    document.querySelector('#sidebar-list .nav-item.active')?.scrollIntoView({ block: 'nearest' });
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -3414,6 +3471,11 @@ async function init() {
   window.addEventListener('message', (ev) => {
     if (ev.data?.type === 'theme-change') {
       requestAnimationFrame(applyThemeAttr);
+    } else if (ev.data?.type === 'moyu-theme') {
+      state.themeMode = ev.data.theme === 'dark' ? 'dark' : 'light';
+      applyThemeAttr();
+    } else if (ev.data?.type === 'moyu-navigate') {
+      applyExternalSelection(ev.data.kind || 'playbook', ev.data.id || '');
     }
   });
   applyUiPreferences();
@@ -3443,7 +3505,9 @@ async function init() {
 
   // Hydrate persisted UI preferences & usage counters from user store
   if (state.catalog?.settings?.ui) {
-    state.themeMode = state.catalog.settings.ui.themeMode || state.themeMode;
+    if (!isMoyuEmbed || !initialThemeParam) {
+      state.themeMode = state.catalog.settings.ui.themeMode || state.themeMode;
+    }
     state.fontFamily = state.catalog.settings.ui.fontFamily || state.fontFamily;
     state.fontSize = state.catalog.settings.ui.fontSize || state.fontSize;
     saveLocalUiPrefs({
@@ -3459,6 +3523,14 @@ async function init() {
 
   mountShell();
   renderAll();
+
+  if (initialPlaybookParam && findPlaybook(initialPlaybookParam)) {
+    applyExternalSelection('playbook', initialPlaybookParam);
+  } else if (initialSkillParam && findSkill(initialSkillParam)) {
+    applyExternalSelection('skill', initialSkillParam);
+  } else if (initialPrincipleParam && findPrinciple(initialPrincipleParam)) {
+    applyExternalSelection('principle', initialPrincipleParam);
+  }
 
   void resolveProjectId();
   void checkPluginUpdate({ force: false, silent: true });
