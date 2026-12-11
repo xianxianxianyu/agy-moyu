@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>moyu · 知识库与插件治理工作台</title>
+  <title>moyu · 检索库与插件工作台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect x='2' y='2' width='16' height='16' rx='4.5' fill='%232563eb'/%3E%3Ccircle cx='7' cy='7.5' r='1.7' fill='%23fff'/%3E%3Ccircle cx='13' cy='7.5' r='1.7' fill='%23fff'/%3E%3Ccircle cx='10' cy='13' r='1.9' fill='%23fff'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -12,13 +12,14 @@
     <!-- Top Navigation Bar (52px) -->
     <header class="topbar">
       <div class="topbar-left">
-        <button id="btn-toggle-rail" class="icon-btn" type="button" title="折叠 / 展开左侧知识库列表" aria-label="切换知识库列表">
+        <button id="btn-toggle-rail" class="icon-btn hidden" type="button" title="折叠 / 展开左侧检索库列表" aria-label="切换检索库列表">
           <svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <rect x="2.25" y="3" width="13.5" height="12" rx="2.2"/>
             <path d="M6.75 3v12"/>
           </svg>
         </button>
-        <div class="brand">
+
+        <button id="btn-brand-home" class="brand-btn is-home" type="button" title="返回 moyu 首页">
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 20 20" width="18" height="18" fill="none">
               <rect x="2" y="2" width="16" height="16" rx="4.5" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-width="1.5"/>
@@ -29,26 +30,33 @@
             </svg>
           </span>
           <span class="brand-name">moyu</span>
-        </div>
-        <nav class="nav-tabs" aria-label="主工作区切换">
-          <button class="nav-tab active" type="button" data-view="vaults">知识库</button>
-          <button class="nav-tab" type="button" data-view="system">插件与治理</button>
+          <span class="brand-home-dot" aria-hidden="true"></span>
+        </button>
+
+        <nav id="topbar-breadcrumb" class="topbar-breadcrumb hidden" aria-label="当前位置">
+          <span class="crumb-sep">/</span>
+          <span id="crumb-label" class="crumb-label">检索库</span>
+          <button id="btn-back-home" class="crumb-back" type="button">← 返回首页</button>
         </nav>
       </div>
 
       <div class="topbar-center">
-        <button id="btn-open-search" class="search-trigger" type="button" aria-label="全库搜索 (Command+K)">
+        <button id="btn-open-search" class="search-trigger" type="button" aria-label="全局搜索 (Command+K)">
           <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
             <circle cx="8" cy="8" r="5.2"/>
             <path d="M12.1 12.1L15.4 15.4"/>
           </svg>
-          <span class="search-trigger-text">搜索…</span>
+          <span class="search-trigger-text">搜索检索库、Playbooks 与技能…</span>
           <kbd class="kbd-hint">⌘K</kbd>
         </button>
       </div>
 
       <div class="topbar-right">
-        <button id="btn-new-vault" class="btn btn-primary" type="button">
+        <button id="btn-enter-vaults" class="btn btn-primary" type="button">
+          <span>进入检索库</span>
+          <span aria-hidden="true">→</span>
+        </button>
+        <button id="btn-new-vault" class="btn btn-primary hidden" type="button">
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <path d="M8 3v10M3 8h10"/>
           </svg>
@@ -63,13 +71,84 @@
       </div>
     </header>
 
-    <!-- View 1: Knowledge Vault Workbench -->
-    <main id="view-vaults" class="workspace-view active">
-      <!-- Left Rail: Vault List -->
-      <aside id="left-rail" class="left-rail" aria-label="知识库列表">
+    <!-- View 1: Unified moyu Home Page (#/) -->
+    <main id="view-home" class="home-view active">
+      <div class="home-container">
+        <!-- Section 1: 检索库 Hero Card -->
+        <section class="home-hero-card" aria-label="检索库主入口">
+          <div class="home-hero-head">
+            <div class="home-hero-copy">
+              <h1 class="home-hero-title">检索库</h1>
+              <p class="home-hero-sub">多源检索与因果问题图工作台，跨问题自动复用一手证据</p>
+            </div>
+            <div class="home-hero-actions">
+              <button id="btn-home-new-vault" class="btn" type="button">+ 新建问题图</button>
+              <button id="btn-home-enter-vaults" class="btn btn-primary" type="button">进入检索库 →</button>
+            </div>
+          </div>
+          <div id="home-recent-vaults" class="home-recent-grid"></div>
+          <div id="home-vaults-footer" class="home-hero-footer hidden">
+            <button id="btn-home-all-vaults" class="link-btn subtle" type="button">查看全部检索库 →</button>
+          </div>
+        </section>
+
+        <!-- Section 2: 插件与 Playbook -->
+        <section class="home-section" aria-label="插件与 Playbook">
+          <div class="home-section-head">
+            <h2>插件与 Playbook</h2>
+            <span class="muted-text">点击进入交互式文档与实时流程图</span>
+          </div>
+          <div id="home-plugin-grid" class="home-plugin-grid"></div>
+          <div id="home-playbook-strip" class="home-playbook-strip"></div>
+        </section>
+
+        <!-- Section 3: 检索通道 -->
+        <section class="home-section" aria-label="检索通道配置">
+          <div class="home-section-head">
+            <h2>检索通道</h2>
+            <span class="muted-text">点击卡片配置 API Key 或测试连通性 · 密钥仅保存在本机 keys.env</span>
+          </div>
+          <div id="home-provider-grid" class="home-provider-grid"></div>
+        </section>
+
+        <!-- Section 4: 跨端与 Tailnet 双栏轻卡 -->
+        <section class="home-section" aria-label="跨端与 Tailnet">
+          <div class="home-section-head">
+            <h2>跨端与 Tailnet</h2>
+            <span id="tailnet-auth-hint" class="muted-text">API Keys 仅保留在本机 Hub</span>
+          </div>
+          <div class="home-dual-grid">
+            <div class="home-card">
+              <div class="home-card-head">
+                <div>
+                  <h3>Orca Bots 技能桥接</h3>
+                  <p id="orca-root-hint" class="home-card-sub">~/.orca/bots/*/skills</p>
+                </div>
+              </div>
+              <div id="home-orca-list" class="home-orca-list"></div>
+            </div>
+
+            <div class="home-card">
+              <div class="home-card-head">
+                <div>
+                  <h3>Tailnet 远程接入</h3>
+                  <p class="home-card-sub">跨设备免配置复用本机检索库与通道</p>
+                </div>
+              </div>
+              <div id="tailnet-hub-card" class="hub-connect-card"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- View 2: 检索库 Workbench (#/vault or #/vault/<slug>) -->
+    <main id="view-vaults" class="workspace-view">
+      <!-- Left Rail: 检索库列表 -->
+      <aside id="left-rail" class="left-rail" aria-label="检索库列表">
         <div class="rail-header">
           <div class="rail-title-row">
-            <span class="rail-title">知识库</span>
+            <span class="rail-title">检索库</span>
           </div>
           <div class="rail-filter-wrap">
             <input id="vault-filter" class="input-compact" type="search" placeholder="筛选主题…" autocomplete="off" />
@@ -91,7 +170,7 @@
           <button id="btn-undo" class="bar-btn hidden" type="button" disabled title="撤销上一步图谱编辑 (⌘Z)">撤销</button>
         </div>
 
-        <!-- Quiet Focus Mode Exit Pill (shown only when focused on a branch) -->
+        <!-- Quiet Focus Mode Exit Pill -->
         <button id="focus-exit-pill" class="focus-exit-pill hidden" type="button" title="返回完整问题图谱">
           <span class="focus-dot"></span>
           <span>正在聚焦此分支 · 返回全景</span>
@@ -111,8 +190,8 @@
           <div id="canvas-empty" class="canvas-empty hidden">
             <div class="empty-card">
               <div class="empty-icon">◈</div>
-              <h3>尚未选择或创建知识库</h3>
-              <p>点击右上角 <strong>+ 新建</strong>，或在终端运行 <code>qgraph.py sync</code>，图谱将自动同步呈现。</p>
+              <h3>尚未选择或创建检索库</h3>
+              <p>点击右上角 <strong>+ 新建</strong>，或在终端运行 <code>moyu qgraph sync</code>，图谱将自动同步呈现。</p>
               <button id="btn-empty-new" class="btn btn-primary" type="button">+ 新建</button>
             </div>
           </div>
@@ -221,79 +300,117 @@
       </aside>
     </main>
 
-    <!-- View 2: Plugins & Cross-Surface Governance -->
-    <main id="view-system" class="system-view">
-      <div class="system-container">
-        <div class="system-header">
-          <div>
-            <h1>插件与跨端治理</h1>
-            <p class="system-subtitle">实时检视 agy-moyu 插件生态、检索通道凭据状态与本地 Orca Bots 技能桥接。</p>
+    <!-- View 3: Real Interactive Plugin & Playbook Explorer (#/plugin/<id>) -->
+    <main id="view-plugin" class="plugin-view">
+      <!-- pstack Explorer (2-pane Studio-style) -->
+      <div id="plugin-pstack-pane" class="plugin-split hidden">
+        <aside class="plugin-rail" aria-label="pstack 目录">
+          <div class="plugin-rail-head">
+            <input id="pstack-filter" class="input-compact" type="search" placeholder="筛选 Playbook / Skill / Principle…" autocomplete="off" />
+            <div class="segmented-tabs" role="tablist" aria-label="pstack 分类">
+              <button class="seg-tab active" type="button" data-kind="playbook">Playbooks</button>
+              <button class="seg-tab" type="button" data-kind="skill">Skills</button>
+              <button class="seg-tab" type="button" data-kind="principle">Principles</button>
+            </div>
           </div>
-          <button id="btn-refresh-system" class="btn" type="button">刷新状态</button>
-        </div>
+          <div id="pstack-item-list" class="plugin-item-list"></div>
+        </aside>
+        <section id="pstack-detail-stage" class="plugin-detail-stage" aria-label="Playbook 与技能详情"></section>
+      </div>
 
-        <section class="sys-section">
-          <div class="sys-section-head">
-            <h2>检索通道健康度</h2>
-            <span id="sys-keys-hint" class="muted-text"></span>
+      <!-- agy-pele Explorer (2-pane Diagram Gallery) -->
+      <div id="plugin-pele-pane" class="plugin-split hidden">
+        <aside class="plugin-rail" aria-label="Pele 历史流程图">
+          <div class="plugin-rail-head">
+            <div class="rail-title-row">
+              <span class="rail-title">本地流程图画廊</span>
+            </div>
+            <div id="pele-store-hint" class="muted-text mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;">~/.cache/agy-pele</div>
           </div>
-          <div id="provider-grid" class="provider-grid"></div>
-        </section>
+          <div id="pele-diagram-list" class="plugin-item-list"></div>
+        </aside>
+        <section id="pele-detail-stage" class="plugin-detail-stage" aria-label="Pele 图表预览"></section>
+      </div>
 
-        <section class="sys-section">
-          <div class="sys-section-head">
-            <h2>插件矩阵</h2>
-            <span class="muted-text">plugins/pstack · plugins/pele · plugins/focus</span>
-          </div>
-          <div id="plugin-grid" class="plugin-grid"></div>
-        </section>
-
-        <section class="sys-section">
-          <div class="sys-section-head">
-            <h2>Orca Bots 技能桥接</h2>
-            <span id="orca-root-hint" class="muted-text">~/.orca/bots/*/skills</span>
-          </div>
-          <div id="orca-table-wrap" class="card-table-wrap"></div>
-        </section>
-
-        <section class="sys-section">
-          <div class="sys-section-head">
-            <h2>Tailnet 远程接入</h2>
-            <span id="tailnet-auth-hint" class="muted-text">API Keys 仅保留在本机 Hub</span>
-          </div>
-          <div id="tailnet-hub-card" class="hub-connect-card"></div>
-        </section>
-
-        <section class="sys-section">
-          <div class="sys-section-head">
-            <h2>pstack Playbooks 目录 <span id="playbooks-count" class="pill-count">0</span></h2>
-            <input id="playbook-filter" class="input-compact wide" type="search" placeholder="搜索 26 套剧本（如 question-graph, arena）…" autocomplete="off" />
-          </div>
-          <div id="playbook-grid" class="playbook-grid"></div>
-        </section>
+      <!-- focus Plugin Page -->
+      <div id="plugin-focus-pane" class="plugin-single hidden">
+        <div id="focus-detail-stage" class="plugin-single-inner"></div>
       </div>
     </main>
   </div>
 
   <!-- ⌘K Global Search Palette Modal -->
-  <div id="search-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="全库搜索">
+  <div id="search-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="全局搜索">
     <div class="search-palette">
       <div class="palette-input-row">
         <svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
           <circle cx="8" cy="8" r="5.2"/>
           <path d="M12.1 12.1L15.4 15.4"/>
         </svg>
-        <input id="palette-input" class="palette-input" type="text" placeholder="搜索跨知识库的问题、结论要点、报告与一手证据…" autocomplete="off" />
+        <input id="palette-input" class="palette-input" type="text" placeholder="搜索检索库、问题节点、一手证据，或 Playbooks / Skills…" autocomplete="off" />
         <kbd class="kbd-hint">ESC</kbd>
       </div>
       <div id="palette-results" class="palette-results">
-        <div class="palette-empty">输入关键词开始跨库检索，使用 ↑ ↓ 选择，Enter 直接跳转。</div>
+        <div class="palette-empty">输入关键词同时搜索检索库与 Playbook / 技能目录，使用 ↑ ↓ 选择，Enter 跳转。</div>
       </div>
       <div class="palette-footer">
         <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
-        <span><kbd>Enter</kbd> 跳转到知识库与节点</span>
+        <span><kbd>Enter</kbd> 直接打开</span>
         <span><kbd>Esc</kbd> 关闭</span>
       </div>
+    </div>
+  </div>
+
+  <!-- Provider Config / Auth Modal -->
+  <div id="provider-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="检索通道配置与鉴权">
+    <div class="modal-card provider-modal-card">
+      <div class="modal-head">
+        <div class="provider-modal-title-wrap">
+          <h3 id="provider-modal-name">配置检索通道</h3>
+          <code id="provider-modal-env" class="mono-pill"></code>
+        </div>
+        <button id="btn-close-provider-modal" class="icon-btn sm ghost" type="button" aria-label="关闭">×</button>
+      </div>
+      <form id="provider-config-form" class="modal-form">
+        <p id="provider-modal-hint" class="provider-modal-hint"></p>
+
+        <div class="provider-status-box">
+          <div class="provider-status-row">
+            <span class="provider-status-label">当前状态</span>
+            <span id="provider-modal-status" class="provider-status-val"></span>
+          </div>
+          <div class="provider-status-row">
+            <span class="provider-status-label">存储位置</span>
+            <span class="mono muted-text" style="font-size:11.5px;">~/.config/secrets/keys.env (chmod 600)</span>
+          </div>
+        </div>
+
+        <label class="field-label">
+          <div class="field-label-row">
+            <span>API Key / Token</span>
+            <a id="provider-modal-docs" class="link-btn subtle" href="#" target="_blank" rel="noopener noreferrer">获取凭据 ↗</a>
+          </div>
+          <div class="secret-input-wrap">
+            <input id="provider-key-input" class="input-field mono" type="password" placeholder="粘贴新的 API Key（留空则保持当前配置不变）" autocomplete="off" spellcheck="false" />
+            <button id="btn-toggle-secret" class="icon-btn sm ghost secret-eye-btn" type="button" title="显示 / 隐藏密钥" aria-label="显示或隐藏密钥">
+              <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M1.8 9s2.7-4.5 7.2-4.5S16.2 9 16.2 9s-2.7 4.5-7.2 4.5S1.8 9 1.8 9Z"/>
+                <circle cx="9" cy="9" r="2.1"/>
+              </svg>
+            </button>
+          </div>
+        </label>
+
+        <div id="provider-feedback" class="provider-feedback hidden" role="status"></div>
+
+        <div class="provider-modal-actions">
+          <button id="btn-provider-clear" class="link-btn danger" type="button">清除配置</button>
+          <div class="provider-modal-right-btns">
+            <button id="btn-provider-test" class="btn" type="button">测试连通性</button>
+            <button id="btn-provider-save" class="btn btn-primary" type="submit">保存配置</button>
+          </div>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -301,8 +418,8 @@
   <div id="new-vault-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="新建问题图">
     <div class="modal-card">
       <div class="modal-head">
-        <h3>新建知识库问题图</h3>
-        <button id="btn-close-new-modal" class="icon-btn sm" type="button">×</button>
+        <h3>新建检索库问题图</h3>
+        <button id="btn-close-new-modal" class="icon-btn sm ghost" type="button">×</button>
       </div>
       <form id="new-vault-form" class="modal-form">
         <div class="form-row-2">

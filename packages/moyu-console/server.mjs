@@ -8,15 +8,26 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { setupOrcaBot } from "../../scripts/lib/orca-cli.mjs";
 import { createHubRpc } from "./lib/hub-rpc.mjs";
 import { createMcpHandler } from "./lib/mcp-handler.mjs";
+import {
+  getPeleDiagramDetail,
+  getPluginDetail,
+  getPstackItemDetail,
+} from "./lib/plugin-catalog.mjs";
+import {
+  getProvidersStatus,
+  testProviderConnectivity,
+  updateProviderConfig,
+} from "./lib/provider-config.mjs";
 import {
   deriveHubOrigin,
   readClientSkillMarkdown,
   renderInstallScript,
   renderRemoteMoyuScript,
 } from "./lib/remote-client.mjs";
-import { getSystemStatus } from "./lib/system-info.mjs";
+import { getSystemStatus, scanOrcaBots } from "./lib/system-info.mjs";
 import { expandHome, isValidSlug, VaultManager } from "./lib/vault-store.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -71,7 +82,10 @@ function requiresAuth(method, pathname) {
   }
   if (
     (method === "POST" || method === "PUT" || method === "DELETE") &&
-    (pathname === "/api/vaults" || pathname.startsWith("/api/vaults/"))
+    (pathname === "/api/vaults" ||
+      pathname.startsWith("/api/vaults/") ||
+      pathname.startsWith("/api/providers/") ||
+      pathname === "/api/orca/setup")
   ) {
     return true;
   }
@@ -162,6 +176,8 @@ export async function createConsoleServer(options = {}) {
   const vaultRoot = expandHome(options.vaultRoot || path.join(os.homedir(), ".moyu", "vault"));
   const extraRoots = (options.extraRoots || []).filter(Boolean).map((r) => expandHome(r));
   const peleDataDir = options.peleDataDir ? expandHome(options.peleDataDir) : undefined;
+  const secretsFile = options.secretsFile ? expandHome(options.secretsFile) : undefined;
+  const botsRoot = options.botsRoot ? expandHome(options.botsRoot) : undefined;
   const host = options.host || "127.0.0.1";
   const requestedPort = options.port !== undefined ? Number(options.port) : 3847;
   const watchEnabled = options.watch !== false;
@@ -450,13 +466,95 @@ export async function createConsoleServer(options = {}) {
 
     // System / Plugins / Providers / Orca Bridge
     if (method === "GET" && pathname === "/api/system") {
-      const info = await getSystemStatus({ repoRoot, vaultRoot, extraRoots });
+      const info = await getSystemStatus({ repoRoot, vaultRoot, extraRoots, secretsFile, botsRoot });
       sendJson(res, 200, {
         ...info,
         hub: {
           authRequired: Boolean(token),
         },
       });
+      return;
+    }
+
+    // Plugin details: GET /api/plugins/:id
+    const pluginMatch = pathname.match(/^\/api\/plugins\/([^/]+)$/);
+    if (method === "GET" && pluginMatch) {
+      const pluginId = decodeURIComponent(pluginMatch[1]);
+      const detail = await getPluginDetail(pluginId, { repoRoot, peleDataDir });
+      sendJson(res, 200, detail);
+      return;
+    }
+
+    // pstack item detail: GET /api/plugins/pstack/item/:kind/:name
+    const pstackItemMatch = pathname.match(/^\/api\/plugins\/pstack\/item\/([^/]+)\/(.+)$/);
+    if (method === "GET" && pstackItemMatch) {
+      const kind = decodeURIComponent(pstackItemMatch[1]);
+      const name = decodeURIComponent(pstackItemMatch[2]);
+      const theme = parsedUrl.searchParams.get("theme") || "paper";
+      const item = await getPstackItemDetail(kind, name, { repoRoot, theme });
+      sendJson(res, 200, item);
+      return;
+    }
+
+    // Pele saved diagram detail: GET /api/plugins/pele/diagrams/:id
+    const peleDiagramMatch = pathname.match(/^\/api\/plugins\/pele\/diagrams\/(.+)$/);
+    if (method === "GET" && peleDiagramMatch) {
+      const diagramId = decodeURIComponent(peleDiagramMatch[1]);
+      const theme = parsedUrl.searchParams.get("theme") || "paper";
+      const diagram = await getPeleDiagramDetail(diagramId, { peleDataDir, theme });
+      sendJson(res, 200, diagram);
+      return;
+    }
+
+    // Search provider status (NEVER returns raw secrets)
+    if (method === "GET" && pathname === "/api/providers") {
+      const status = await getProvidersStatus({ secretsFile });
+      sendJson(res, 200, {
+        ok: true,
+        secretsFileExists: status.secretsFileExists,
+        providers: status.providers,
+      });
+      return;
+    }
+
+    // Search provider config update & connectivity test
+    const providerActionMatch = pathname.match(/^\/api\/providers\/([^/]+)\/(config|test)$/);
+    if (method === "POST" && providerActionMatch) {
+      const providerId = decodeURIComponent(providerActionMatch[1]);
+      const action = providerActionMatch[2];
+      if (action === "config") {
+        const body = await readJsonBody(req);
+        const result = await updateProviderConfig(providerId, body, { secretsFile });
+        sendJson(res, 200, result);
+        return;
+      }
+      if (action === "test") {
+        const result = await testProviderConnectivity(providerId, { secretsFile });
+        sendJson(res, 200, result);
+        return;
+      }
+    }
+
+    // Orca bot one-click setup: POST /api/orca/setup
+    if (method === "POST" && pathname === "/api/orca/setup") {
+      const body = await readJsonBody(req);
+      const bot = String(body?.bot || "").trim();
+      if (!bot || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(bot) || bot.includes("..")) {
+        sendJson(res, 400, { ok: false, error: `Invalid bot name "${bot}".` });
+        return;
+      }
+      const setupRes = setupOrcaBot({
+        bot,
+        skills: body?.skills,
+        repoRoot,
+        botsRoot,
+      });
+      if (!setupRes.ok) {
+        sendJson(res, 400, setupRes);
+        return;
+      }
+      const orca = await scanOrcaBots(os.homedir(), botsRoot);
+      sendJson(res, 200, { ok: true, result: setupRes, orca });
       return;
     }
 

@@ -6,6 +6,16 @@ const DEFAULT_NEW_MERMAID = `flowchart TD
   Q0 -->|"推导"| Q2["主流方案与关键权衡"]
   Q0 -.->|"待探索"| Q3["潜在演进方向"]`;
 
+const FLAGSHIP_PLAYBOOKS = [
+  { id: "question-graph", fallbackTitle: "问题图谱持久检索" },
+  { id: "quick-research", fallbackTitle: "轻量联网速查" },
+  { id: "topic-research", fallbackTitle: "深度专题调研" },
+  { id: "html-brief", fallbackTitle: "交互式 HTML 简报" },
+  { id: "architect", fallbackTitle: "架构与边界设计", kind: "skill" },
+  { id: "arena", fallbackTitle: "多方案竞技选优", kind: "skill" },
+  { id: "interrogate", fallbackTitle: "对抗式代码审查", kind: "skill" },
+];
+
 const STATUS_LABELS = {
   verified: "已核实",
   draft: "待检索",
@@ -25,6 +35,13 @@ const SOURCE_DISPLAY = {
   openalex: "OpenAlex",
 };
 
+const PROVIDER_SOURCE_LABELS = {
+  env: "环境变量",
+  "keys.env": "keys.env",
+  "gh-cli": "gh CLI",
+  none: "未配置",
+};
+
 const ICON_SUN = `<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="9" cy="9" r="3.2"/><path d="M9 2v1.6M9 14.4V16M2 9h1.6M14.4 9H16M4.05 4.05l1.13 1.13M12.82 12.82l1.13 1.13M13.95 4.05l-1.13 1.13M5.18 12.82l-1.13 1.13"/></svg>`;
 const ICON_MOON = `<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 11.2A5.8 5.8 0 0 1 6.8 3.5a6.2 6.2 0 1 0 7.7 7.7Z"/></svg>`;
 
@@ -34,28 +51,52 @@ function formatSourceLabel(raw) {
 }
 
 const state = {
-  view: "vaults", // "vaults" | "system"
+  route: { view: "home", slug: null, pluginId: null, kind: "playbook", itemName: null, diagramId: null },
   theme: localStorage.getItem("moyu.theme") === "dark" ? "dark" : "paper",
+
+  // Vaults
   vaults: [],
   vaultFilter: "",
   activeSlug: null,
   activeVault: null,
   selectedNodeId: null,
   focusNodeId: null,
-  focusDepth: 0, // 0 = full, 1 = 1-hop, 2 = 2-hop
-  inspectorTab: "report", // "report" | "evidence" | "pivots" | "source"
+  focusDepth: 0,
+  inspectorTab: "report",
   showAllEvidence: false,
   activeViewName: null,
   pivotSeed: null,
-  popoverLinkMode: null, // "add-up" | "add-down" | null
+  popoverLinkMode: null,
   hydratingNodeId: null,
+
+  // System / Home / Providers / Orca
   systemInfo: null,
-  playbookFilter: "",
-  // Pan & zoom transform
+  providers: [],
+  activeProviderId: null,
+  syncingBotName: null,
+
+  // Plugin explorer cache & state
+  pstackCatalog: null,
+  pstackKind: "playbook",
+  pstackFilter: "",
+  pstackActiveItem: null,
+  pstackDiagramScale: 1,
+  pstackShowMermaid: false,
+
+  peleCatalog: null,
+  peleActiveDiagramId: null,
+  peleActiveDiagram: null,
+  peleDiagramScale: 1,
+  peleShowMermaid: false,
+
+  focusCatalog: null,
+
+  // Canvas pan & zoom transform
   scale: 1,
   tx: 24,
   ty: 68,
   userTransformed: false,
+
   // ⌘K Palette
   paletteOpen: false,
   paletteResults: [],
@@ -66,20 +107,41 @@ const state = {
 const el = {
   root: document.documentElement,
   btnToggleRail: document.getElementById("btn-toggle-rail"),
-  leftRail: document.getElementById("left-rail"),
-  navTabs: document.querySelectorAll(".nav-tab"),
-  viewVaults: document.getElementById("view-vaults"),
-  viewSystem: document.getElementById("view-system"),
+  btnBrandHome: document.getElementById("btn-brand-home"),
+  topbarBreadcrumb: document.getElementById("topbar-breadcrumb"),
+  crumbLabel: document.getElementById("crumb-label"),
+  btnBackHome: document.getElementById("btn-back-home"),
   btnOpenSearch: document.getElementById("btn-open-search"),
+  btnEnterVaults: document.getElementById("btn-enter-vaults"),
   btnNewVault: document.getElementById("btn-new-vault"),
   btnEmptyNew: document.getElementById("btn-empty-new"),
   btnTheme: document.getElementById("btn-theme"),
   themeIcon: document.getElementById("theme-icon"),
   ssePill: document.getElementById("sse-pill"),
 
+  // Views
+  viewHome: document.getElementById("view-home"),
+  viewVaults: document.getElementById("view-vaults"),
+  viewPlugin: document.getElementById("view-plugin"),
+
+  // Home elements
+  btnHomeNewVault: document.getElementById("btn-home-new-vault"),
+  btnHomeEnterVaults: document.getElementById("btn-home-enter-vaults"),
+  btnHomeAllVaults: document.getElementById("btn-home-all-vaults"),
+  homeRecentVaults: document.getElementById("home-recent-vaults"),
+  homeVaultsFooter: document.getElementById("home-vaults-footer"),
+  homePluginGrid: document.getElementById("home-plugin-grid"),
+  homePlaybookStrip: document.getElementById("home-playbook-strip"),
+  homeProviderGrid: document.getElementById("home-provider-grid"),
+  orcaRootHint: document.getElementById("orca-root-hint"),
+  homeOrcaList: document.getElementById("home-orca-list"),
+  tailnetAuthHint: document.getElementById("tailnet-auth-hint"),
+  tailnetHubCard: document.getElementById("tailnet-hub-card"),
+
+  // Vault workbench elements
+  leftRail: document.getElementById("left-rail"),
   vaultFilter: document.getElementById("vault-filter"),
   vaultList: document.getElementById("vault-list"),
-
   canvasPane: document.getElementById("canvas-pane"),
   canvasViewport: document.getElementById("canvas-viewport"),
   canvasTransform: document.getElementById("canvas-transform"),
@@ -132,20 +194,38 @@ const el = {
   btnSourceReset: document.getElementById("btn-source-reset"),
   btnSourceSave: document.getElementById("btn-source-save"),
 
-  // System view
-  btnRefreshSystem: document.getElementById("btn-refresh-system"),
-  sysKeysHint: document.getElementById("sys-keys-hint"),
-  providerGrid: document.getElementById("provider-grid"),
-  pluginGrid: document.getElementById("plugin-grid"),
-  playbooksCount: document.getElementById("playbooks-count"),
-  playbookFilter: document.getElementById("playbook-filter"),
-  playbookGrid: document.getElementById("playbook-grid"),
-  orcaRootHint: document.getElementById("orca-root-hint"),
-  orcaTableWrap: document.getElementById("orca-table-wrap"),
-  tailnetAuthHint: document.getElementById("tailnet-auth-hint"),
-  tailnetHubCard: document.getElementById("tailnet-hub-card"),
+  // Plugin explorer elements
+  pluginPstackPane: document.getElementById("plugin-pstack-pane"),
+  pstackFilter: document.getElementById("pstack-filter"),
+  pstackSegTabs: document.querySelectorAll("#plugin-pstack-pane .seg-tab"),
+  pstackItemList: document.getElementById("pstack-item-list"),
+  pstackDetailStage: document.getElementById("pstack-detail-stage"),
 
-  // Modals & Toast
+  pluginPelePane: document.getElementById("plugin-pele-pane"),
+  peleStoreHint: document.getElementById("pele-store-hint"),
+  peleDiagramList: document.getElementById("pele-diagram-list"),
+  peleDetailStage: document.getElementById("pele-detail-stage"),
+
+  pluginFocusPane: document.getElementById("plugin-focus-pane"),
+  focusDetailStage: document.getElementById("focus-detail-stage"),
+
+  // Provider Config Modal
+  providerModal: document.getElementById("provider-modal"),
+  providerModalName: document.getElementById("provider-modal-name"),
+  providerModalEnv: document.getElementById("provider-modal-env"),
+  providerModalHint: document.getElementById("provider-modal-hint"),
+  providerModalStatus: document.getElementById("provider-modal-status"),
+  providerModalDocs: document.getElementById("provider-modal-docs"),
+  providerConfigForm: document.getElementById("provider-config-form"),
+  providerKeyInput: document.getElementById("provider-key-input"),
+  btnToggleSecret: document.getElementById("btn-toggle-secret"),
+  providerFeedback: document.getElementById("provider-feedback"),
+  btnCloseProviderModal: document.getElementById("btn-close-provider-modal"),
+  btnProviderClear: document.getElementById("btn-provider-clear"),
+  btnProviderTest: document.getElementById("btn-provider-test"),
+  btnProviderSave: document.getElementById("btn-provider-save"),
+
+  // Search & New Vault Modals + Toast
   searchModal: document.getElementById("search-modal"),
   paletteInput: document.getElementById("palette-input"),
   paletteResults: document.getElementById("palette-results"),
@@ -221,7 +301,133 @@ async function apiJson(url, options = {}) {
 }
 
 /* ==========================================================================
-   Theme & View Management
+   Hash Router (#/, #/vault[/<slug>], #/plugin/<id>[/...])
+   ========================================================================== */
+
+function parseRouteFromHash(rawHash = window.location.hash) {
+  const cleaned = String(rawHash || "")
+    .replace(/^#/, "")
+    .replace(/^\/+/, "");
+  if (!cleaned) {
+    return { view: "home", slug: null, pluginId: null, kind: "playbook", itemName: null, diagramId: null };
+  }
+  const segs = cleaned.split("/").map((s) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  });
+
+  if (segs[0] === "vault" || segs[0] === "vaults") {
+    return {
+      view: "vault",
+      slug: segs[1] || null,
+      pluginId: null,
+      kind: "playbook",
+      itemName: null,
+      diagramId: null,
+    };
+  }
+
+  if (segs[0] === "plugin") {
+    const pluginId = ["pstack", "pele", "focus"].includes(segs[1]) ? segs[1] : "pstack";
+    if (pluginId === "pstack") {
+      const kind = ["playbook", "skill", "principle"].includes(segs[2]) ? segs[2] : "playbook";
+      const itemName = segs[3] || null;
+      return { view: "plugin", slug: null, pluginId, kind, itemName, diagramId: null };
+    }
+    if (pluginId === "pele") {
+      return { view: "plugin", slug: null, pluginId, kind: "diagram", itemName: null, diagramId: segs[2] || null };
+    }
+    return { view: "plugin", slug: null, pluginId: "focus", kind: "skill", itemName: null, diagramId: null };
+  }
+
+  return { view: "home", slug: null, pluginId: null, kind: "playbook", itemName: null, diagramId: null };
+}
+
+function navigate(hashPath, { replace = false } = {}) {
+  const target = hashPath.startsWith("#") ? hashPath : `#${hashPath.startsWith("/") ? hashPath : `/${hashPath}`}`;
+  if (window.location.hash === target) {
+    void applyRoute(parseRouteFromHash(target));
+    return;
+  }
+  if (replace) {
+    window.history.replaceState(null, "", target);
+    void applyRoute(parseRouteFromHash(target));
+  } else {
+    window.location.hash = target;
+  }
+}
+
+function syncTopbarForRoute(route) {
+  const isHome = route.view === "home";
+  const isVault = route.view === "vault";
+  const isPlugin = route.view === "plugin";
+
+  el.btnBrandHome.classList.toggle("is-home", isHome);
+  el.btnToggleRail.classList.toggle("hidden", !isVault);
+  el.topbarBreadcrumb.classList.toggle("hidden", isHome);
+
+  if (isVault) {
+    el.crumbLabel.textContent = "检索库";
+  } else if (isPlugin) {
+    const pluginTitles = { pstack: "pstack", pele: "agy-pele", focus: "focus" };
+    el.crumbLabel.textContent = pluginTitles[route.pluginId] || route.pluginId;
+  }
+
+  el.btnEnterVaults.classList.toggle("hidden", isVault);
+  el.btnNewVault.classList.toggle("hidden", !isVault);
+
+  el.viewHome.classList.toggle("active", isHome);
+  el.viewVaults.classList.toggle("active", isVault);
+  el.viewPlugin.classList.toggle("active", isPlugin);
+}
+
+async function applyRoute(route) {
+  state.route = route;
+  closeNodePopover();
+  syncTopbarForRoute(route);
+
+  if (route.view === "home") {
+    if (!state.systemInfo) {
+      await loadSystemInfo();
+    } else {
+      renderHomeView();
+    }
+    return;
+  }
+
+  if (route.view === "vault") {
+    if (state.vaults.length === 0) {
+      await loadVaultList();
+    }
+    const targetSlug = route.slug || state.activeSlug || state.vaults[0]?.slug || null;
+    if (targetSlug) {
+      if (state.activeSlug !== targetSlug || !state.activeVault) {
+        state.focusNodeId = null;
+        state.focusDepth = 0;
+        state.selectedNodeId = null;
+        state.pivotSeed = null;
+        state.activeViewName = null;
+        state.showAllEvidence = false;
+        await loadVault(targetSlug);
+      } else {
+        requestAnimationFrame(() => fitToView());
+      }
+    } else {
+      renderActiveVault();
+    }
+    return;
+  }
+
+  if (route.view === "plugin") {
+    await enterPluginRoute(route);
+  }
+}
+
+/* ==========================================================================
+   Theme Management
    ========================================================================== */
 
 function applyTheme(theme, reloadSvg = false) {
@@ -229,20 +435,16 @@ function applyTheme(theme, reloadSvg = false) {
   el.root.dataset.theme = state.theme;
   el.themeIcon.innerHTML = state.theme === "dark" ? ICON_MOON : ICON_SUN;
   localStorage.setItem("moyu.theme", state.theme);
-  if (reloadSvg && state.activeSlug) {
-    void loadVault(state.activeSlug, { preserveSelection: true, preserveTransform: true });
-  }
-}
+  if (!reloadSvg) return;
 
-function switchMainView(viewName) {
-  state.view = viewName === "system" ? "system" : "vaults";
-  el.navTabs.forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.view === state.view);
-  });
-  el.viewVaults.classList.toggle("active", state.view === "vaults");
-  el.viewSystem.classList.toggle("active", state.view === "system");
-  if (state.view === "system" && !state.systemInfo) {
-    void loadSystemInfo();
+  if (state.route.view === "vault" && state.activeSlug) {
+    void loadVault(state.activeSlug, { preserveSelection: true, preserveTransform: true });
+  } else if (state.route.view === "plugin") {
+    if (state.route.pluginId === "pstack" && state.pstackActiveItem) {
+      void loadPstackItem(state.pstackActiveItem.kind, state.pstackActiveItem.name);
+    } else if (state.route.pluginId === "pele" && state.peleActiveDiagramId && state.peleActiveDiagramId !== "__docs__") {
+      void loadPeleDiagram(state.peleActiveDiagramId);
+    }
   }
 }
 
@@ -261,15 +463,834 @@ function switchInspectorTab(tabName) {
 }
 
 /* ==========================================================================
-   Vault List & Active Vault Loading
+   View 1: Unified moyu Home Page
+   ========================================================================== */
+
+async function loadSystemInfo() {
+  try {
+    const info = await apiJson("/api/system");
+    state.systemInfo = info;
+    state.providers = info.providers || [];
+    renderHomeView();
+  } catch (err) {
+    showToast(`加载首页状态失败：${err.message}`);
+  }
+}
+
+function renderHomeView() {
+  renderHomeRecentVaults();
+  renderHomePlugins();
+  renderHomeProviders();
+  renderHomeOrcaBots();
+  renderTailnetHubCard(state.systemInfo?.hub || {});
+}
+
+function renderHomeRecentVaults() {
+  const recent = state.vaults.slice(0, 4);
+  if (recent.length === 0) {
+    el.homeRecentVaults.innerHTML = `
+      <div class="md-empty" style="grid-column:1 / -1;">
+        还没有检索库，点击上方 <strong>+ 新建问题图</strong> 或运行 <code>moyu qgraph sync</code> 创建第一个专题。
+      </div>`;
+    el.homeVaultsFooter.classList.add("hidden");
+    return;
+  }
+
+  el.homeRecentVaults.innerHTML = recent
+    .map((v) => {
+      const subtitle = v.centerQuestion || (v.pivotNode ? "含延伸焦点专题" : "点击查看问题图与一手证据");
+      return `
+        <button class="home-vault-card" type="button" data-open-vault="${escapeHtml(v.slug)}">
+          <span class="home-vault-title">${escapeHtml(v.title)}</span>
+          <span class="home-vault-sub">${escapeHtml(subtitle)}</span>
+        </button>`;
+    })
+    .join("");
+
+  el.homeRecentVaults.querySelectorAll("[data-open-vault]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const slug = btn.dataset.openVault;
+      if (slug) navigate(`#/vault/${encodeURIComponent(slug)}`);
+    });
+  });
+
+  el.homeVaultsFooter.classList.toggle("hidden", state.vaults.length <= 4);
+}
+
+function renderHomePlugins() {
+  const plugins = state.systemInfo?.plugins || [
+    { id: "pstack", name: "pstack", description: "工程技能、原则体系与 26 套实战 Playbook。", capabilities: ["Playbooks", "Skills", "Principles"] },
+    { id: "pele", name: "agy-pele", description: "Mermaid 流程图渲染与本地历史画廊。", capabilities: ["Mermaid SVG", "Pivot 焦点", "历史画廊"] },
+    { id: "focus", name: "focus", description: "多仓库项目、Git Worktree 与工作区编排。", capabilities: ["Project CRUD", "Worktree 管理", "智能路由"] },
+  ];
+
+  const subtitleMap = {
+    pstack: "Playbooks · Skills · Principles",
+    pele: "Mermaid 流程图与历史画廊",
+    focus: "项目与工作区管理",
+  };
+
+  el.homePluginGrid.innerHTML = plugins
+    .map((pl) => {
+      const caps = pl.capabilities?.length ? pl.capabilities : [];
+      return `
+        <button class="home-plugin-card" type="button" data-open-plugin="${escapeHtml(pl.id)}">
+          <div class="home-plugin-top">
+            <span class="home-plugin-name">${escapeHtml(pl.name)}</span>
+            <span class="home-plugin-arrow">浏览 →</span>
+          </div>
+          <p class="home-plugin-desc">${escapeHtml(subtitleMap[pl.id] || pl.description)}</p>
+          <div class="home-plugin-tags">
+            ${caps.map((c) => `<span class="home-plugin-tag">${escapeHtml(c)}</span>`).join("")}
+          </div>
+        </button>`;
+    })
+    .join("");
+
+  el.homePluginGrid.querySelectorAll("[data-open-plugin]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pid = btn.dataset.openPlugin;
+      if (pid) navigate(`#/plugin/${encodeURIComponent(pid)}`);
+    });
+  });
+
+  // Flagship Playbook quick-launch strip
+  const pstack = plugins.find((p) => p.id === "pstack");
+  const playbookMap = new Map((pstack?.playbooks || []).map((pb) => [pb.id, pb]));
+  const totalPlaybooks = pstack?.playbooksCount || pstack?.playbooks?.length || 26;
+
+  const chipsHtml = FLAGSHIP_PLAYBOOKS.map((item) => {
+    const kind = item.kind || "playbook";
+    const meta = kind === "playbook" ? playbookMap.get(item.id) : null;
+    const label = meta?.titleZh || item.fallbackTitle;
+    return `
+      <button class="playbook-chip" type="button" data-pb-kind="${escapeHtml(kind)}" data-pb-id="${escapeHtml(item.id)}">
+        <span>${escapeHtml(label)}</span>
+        <span class="chip-slug">${escapeHtml(item.id)}</span>
+      </button>`;
+  }).join("");
+
+  el.homePlaybookStrip.innerHTML = `
+    <span class="playbook-strip-label">常用剧本</span>
+    ${chipsHtml}
+    <button class="playbook-chip playbook-chip-all" type="button" id="btn-all-playbooks">全部 ${totalPlaybooks} 个 Playbook →</button>
+  `;
+
+  el.homePlaybookStrip.querySelectorAll("[data-pb-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const kind = btn.dataset.pbKind || "playbook";
+      const id = btn.dataset.pbId;
+      navigate(`#/plugin/pstack/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`);
+    });
+  });
+  el.homePlaybookStrip.querySelector("#btn-all-playbooks")?.addEventListener("click", () => {
+    navigate("#/plugin/pstack");
+  });
+}
+
+function renderHomeProviders() {
+  const providers = state.providers || state.systemInfo?.providers || [];
+  el.homeProviderGrid.innerHTML = providers
+    .map((p) => {
+      const ready = Boolean(p.configured ?? p.ready);
+      const statusLabel = ready ? "已就绪" : "未配置";
+      const hint = ready && p.maskedHint ? p.maskedHint : "尚未配置密钥";
+      return `
+        <button class="provider-card" type="button" data-provider-id="${escapeHtml(p.id)}">
+          <div class="provider-card-top">
+            <span class="provider-name">${escapeHtml(p.name)}</span>
+            <span class="provider-status-pill${ready ? " ready" : ""}">
+              <i class="provider-status-dot"></i>
+              <span>${statusLabel}</span>
+            </span>
+          </div>
+          <div class="provider-hint-line${ready && p.maskedHint ? "" : " empty"}">${escapeHtml(hint)}</div>
+          <div class="provider-card-foot">
+            <span class="mono" style="font-size:11px;">${escapeHtml(p.envVar || p.env || "")}</span>
+            <span class="provider-config-cta">配置 / 鉴权 →</span>
+          </div>
+        </button>`;
+    })
+    .join("");
+
+  el.homeProviderGrid.querySelectorAll("[data-provider-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openProviderModal(btn.dataset.providerId);
+    });
+  });
+}
+
+function renderHomeOrcaBots() {
+  const orca = state.systemInfo?.orca || { bots: [], botsRoot: "~/.orca/bots" };
+  el.orcaRootHint.textContent = orca.botsRoot || "~/.orca/bots/*/skills";
+
+  if (!orca.bots || orca.bots.length === 0) {
+    const sampleCmd = "moyu orca setup --bot <name>";
+    el.homeOrcaList.innerHTML = `
+      <div class="orca-empty-box">
+        <div>本机暂未检测到 <code>~/.orca/bots/*</code> 目录。创建 Bot 后可一键挂载检索与图谱技能：</div>
+        <div class="orca-empty-cmd">
+          <code class="mono" style="font-size:11.5px;">${escapeHtml(sampleCmd)}</code>
+          <button class="btn sm" type="button" id="btn-copy-orca-sample">复制</button>
+        </div>
+      </div>`;
+    el.homeOrcaList.querySelector("#btn-copy-orca-sample")?.addEventListener("click", () => {
+      void copyText(sampleCmd, "已复制 Orca 桥接命令");
+    });
+    return;
+  }
+
+  el.homeOrcaList.innerHTML = orca.bots
+    .map((bot) => {
+      const mounted = Boolean(bot.hasMoyu || bot.hasPstack || bot.hasPele);
+      const isSyncing = state.syncingBotName === bot.name;
+      return `
+        <div class="orca-bot-row">
+          <div class="orca-bot-info">
+            <span class="orca-bot-name">${escapeHtml(bot.name)}</span>
+            <span class="provider-status-pill${mounted ? " ready" : ""}">
+              <i class="provider-status-dot"></i>
+              <span>${mounted ? "已挂载" : "未挂载"}</span>
+            </span>
+          </div>
+          <div class="orca-bot-actions">
+            <button class="btn sm quiet" type="button" data-copy-orca="${escapeHtml(bot.setupCommand)}">复制命令</button>
+            <button class="btn sm" type="button" data-sync-orca="${escapeHtml(bot.name)}" ${isSyncing ? "disabled" : ""}>
+              ${isSyncing ? '<span class="spinner"></span> 同步中' : "一键同步"}
+            </button>
+          </div>
+        </div>`;
+    })
+    .join("");
+
+  el.homeOrcaList.querySelectorAll("[data-copy-orca]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      void copyText(btn.dataset.copyOrca || "", "已复制 Orca Bridge 命令");
+    });
+  });
+
+  el.homeOrcaList.querySelectorAll("[data-sync-orca]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const botName = btn.dataset.syncOrca;
+      if (botName) void runOrcaBotSetup(botName);
+    });
+  });
+}
+
+async function runOrcaBotSetup(botName) {
+  if (state.syncingBotName) return;
+  state.syncingBotName = botName;
+  renderHomeOrcaBots();
+  try {
+    const res = await apiJson("/api/orca/setup", {
+      method: "POST",
+      body: JSON.stringify({ bot: botName }),
+    });
+    if (res.orca && state.systemInfo) {
+      state.systemInfo.orca = res.orca;
+    }
+    showToast(`已完成 Orca Bot「${botName}」技能同步`);
+  } catch (err) {
+    showToast(`同步失败：${err.message}`, { duration: 4200 });
+  } finally {
+    state.syncingBotName = null;
+    renderHomeOrcaBots();
+  }
+}
+
+function renderTailnetHubCard(hubInfo = {}) {
+  if (!el.tailnetHubCard) return;
+  const origin = window.location.origin.replace(/\/+$/, "");
+  const installCmd = `curl -fsSL ${origin}/client/install.sh | sh`;
+  const mcpUrl = `${origin}/mcp`;
+
+  if (el.tailnetAuthHint) {
+    el.tailnetAuthHint.textContent = hubInfo.authRequired
+      ? "Bearer Token 已启用 · API Keys 仅保留在本机 Hub"
+      : "Tailnet 免密模式 · API Keys 仅保留在本机 Hub";
+  }
+
+  const rows = [
+    { label: "Web / Hub 地址", value: origin, copyMsg: "已复制 Hub 地址" },
+    { label: "远程 CLI 一键安装", value: installCmd, copyMsg: "已复制安装命令" },
+    { label: "远程 MCP 地址", value: mcpUrl, copyMsg: "已复制 MCP 地址" },
+  ];
+
+  el.tailnetHubCard.innerHTML = rows
+    .map(
+      (row, idx) => `
+      <div class="hub-connect-row">
+        <span class="hub-connect-label">${escapeHtml(row.label)}</span>
+        <div class="hub-connect-value-wrap">
+          <code class="mono hub-connect-code">${escapeHtml(row.value)}</code>
+          <button class="btn sm quiet" type="button" data-hub-copy="${idx}">复制</button>
+        </div>
+      </div>`,
+    )
+    .join("");
+
+  el.tailnetHubCard.querySelectorAll("[data-hub-copy]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const item = rows[Number(btn.dataset.hubCopy)];
+      if (item) void copyText(item.value, item.copyMsg);
+    });
+  });
+}
+
+/* ==========================================================================
+   Provider Config / Auth Modal
+   ========================================================================== */
+
+function getProviderById(id) {
+  return (state.providers || []).find((p) => p.id === id) || null;
+}
+
+function setProviderFeedback(type, message) {
+  if (!message) {
+    el.providerFeedback.className = "provider-feedback hidden";
+    el.providerFeedback.textContent = "";
+    return;
+  }
+  el.providerFeedback.className = `provider-feedback ${type || ""}`.trim();
+  el.providerFeedback.textContent = message;
+}
+
+function syncProviderModalView(provider) {
+  if (!provider) return;
+  el.providerModalName.textContent = `${provider.name} 检索通道`;
+  el.providerModalEnv.textContent = provider.envVar || provider.env || "";
+  el.providerModalHint.textContent = provider.authHint || provider.note || "";
+  el.providerModalDocs.href = provider.docsUrl || "#";
+
+  const ready = Boolean(provider.configured ?? provider.ready);
+  const sourceLabel = PROVIDER_SOURCE_LABELS[provider.source] || provider.source || "未配置";
+  const hint = provider.maskedHint ? ` · ${provider.maskedHint}` : "";
+
+  el.providerModalStatus.innerHTML = `
+    <span class="provider-status-pill${ready ? " ready" : ""}">
+      <i class="provider-status-dot"></i>
+      <span>${ready ? "已就绪" : "未配置"}</span>
+    </span>
+    <span class="muted-text mono" style="font-size:11.5px;">${escapeHtml(sourceLabel)}${escapeHtml(hint)}</span>
+  `;
+
+  const canClear = provider.source === "keys.env" || provider.source === "env";
+  el.btnProviderClear.disabled = !canClear;
+  el.btnProviderClear.style.opacity = canClear ? "1" : "0.4";
+}
+
+function openProviderModal(providerId) {
+  const provider = getProviderById(providerId);
+  if (!provider) return;
+  state.activeProviderId = providerId;
+  el.providerKeyInput.value = "";
+  el.providerKeyInput.type = "password";
+  setProviderFeedback(null, "");
+  syncProviderModalView(provider);
+  el.providerModal.classList.remove("hidden");
+  el.providerKeyInput.focus();
+}
+
+function closeProviderModal() {
+  state.activeProviderId = null;
+  el.providerKeyInput.value = "";
+  el.providerKeyInput.type = "password";
+  el.providerModal.classList.add("hidden");
+}
+
+function updateProviderInState(updatedProvider) {
+  if (!updatedProvider) return;
+  const idx = state.providers.findIndex((p) => p.id === updatedProvider.id);
+  if (idx !== -1) {
+    state.providers[idx] = updatedProvider;
+  } else {
+    state.providers.push(updatedProvider);
+  }
+  if (state.systemInfo) {
+    state.systemInfo.providers = state.providers;
+  }
+  renderHomeProviders();
+  if (state.activeProviderId === updatedProvider.id) {
+    syncProviderModalView(updatedProvider);
+  }
+}
+
+async function handleSaveProviderConfig(ev) {
+  ev.preventDefault();
+  const id = state.activeProviderId;
+  if (!id) return;
+  const val = el.providerKeyInput.value.trim();
+  if (!val) {
+    setProviderFeedback("err", "请先输入 API Key 或 Token。");
+    return;
+  }
+
+  el.btnProviderSave.disabled = true;
+  setProviderFeedback("", "正在写入 ~/.config/secrets/keys.env（chmod 600）并刷新内存环境…");
+  try {
+    const res = await apiJson(`/api/providers/${encodeURIComponent(id)}/config`, {
+      method: "POST",
+      body: JSON.stringify({ value: val }),
+    });
+    el.providerKeyInput.value = "";
+    updateProviderInState(res.provider);
+    setProviderFeedback("ok", `已安全保存并立即生效（${res.provider?.maskedHint || "已配置"}）。可点击「测试连通性」验证。`);
+    showToast(`${res.provider?.name || id} 凭据已更新`);
+  } catch (err) {
+    setProviderFeedback("err", `保存失败：${err.message}`);
+  } finally {
+    el.btnProviderSave.disabled = false;
+  }
+}
+
+async function handleClearProviderConfig() {
+  const id = state.activeProviderId;
+  if (!id) return;
+  el.btnProviderClear.disabled = true;
+  try {
+    const res = await apiJson(`/api/providers/${encodeURIComponent(id)}/config`, {
+      method: "POST",
+      body: JSON.stringify({ clear: true }),
+    });
+    el.providerKeyInput.value = "";
+    updateProviderInState(res.provider);
+    setProviderFeedback("ok", "已从 keys.env 与当前运行环境中清除该凭据。");
+    showToast("已清除通道密钥");
+  } catch (err) {
+    setProviderFeedback("err", `清除失败：${err.message}`);
+  }
+}
+
+async function handleTestProviderConnectivity() {
+  const id = state.activeProviderId;
+  if (!id) return;
+  el.btnProviderTest.disabled = true;
+  el.btnProviderTest.innerHTML = '<span class="spinner"></span><span>测试中…</span>';
+  setProviderFeedback("", "正在发起轻量连通性探测（5 秒超时）…");
+  try {
+    const res = await apiJson(`/api/providers/${encodeURIComponent(id)}/test`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    setProviderFeedback(res.ok ? "ok" : "err", res.message || (res.ok ? "连通正常" : "连通失败"));
+  } catch (err) {
+    setProviderFeedback("err", `测试异常：${err.message}`);
+  } finally {
+    el.btnProviderTest.disabled = false;
+    el.btnProviderTest.textContent = "测试连通性";
+  }
+}
+
+/* ==========================================================================
+   View 3: Interactive Plugin & Playbook Explorer
+   ========================================================================== */
+
+async function ensurePstackCatalog() {
+  if (!state.pstackCatalog) {
+    state.pstackCatalog = await apiJson("/api/plugins/pstack");
+  }
+  return state.pstackCatalog;
+}
+
+async function enterPluginRoute(route) {
+  el.pluginPstackPane.classList.toggle("hidden", route.pluginId !== "pstack");
+  el.pluginPelePane.classList.toggle("hidden", route.pluginId !== "pele");
+  el.pluginFocusPane.classList.toggle("hidden", route.pluginId !== "focus");
+
+  if (route.pluginId === "pstack") {
+    try {
+      const catalog = await ensurePstackCatalog();
+      state.pstackKind = route.kind || "playbook";
+      el.pstackSegTabs.forEach((t) => t.classList.toggle("active", t.dataset.kind === state.pstackKind));
+      const list = getPstackListForKind(catalog, state.pstackKind);
+      const targetName = route.itemName || (state.pstackKind === "playbook" && list.some((x) => x.name === "question-graph") ? "question-graph" : list[0]?.name);
+      renderPstackList(targetName);
+      if (targetName) {
+        await loadPstackItem(state.pstackKind, targetName);
+      }
+    } catch (err) {
+      el.pstackDetailStage.innerHTML = `<div class="md-empty">加载 pstack 目录失败：${escapeHtml(err.message)}</div>`;
+    }
+    return;
+  }
+
+  if (route.pluginId === "pele") {
+    try {
+      state.peleCatalog = await apiJson("/api/plugins/pele");
+      el.peleStoreHint.textContent = state.peleCatalog.dataDir || "~/.cache/agy-pele";
+      const diagrams = state.peleCatalog.diagrams || [];
+      const targetId = route.diagramId || diagrams[0]?.id || "__docs__";
+      state.peleActiveDiagramId = targetId;
+      renderPeleList();
+      if (targetId === "__docs__") {
+        renderPeleDocsView();
+      } else {
+        await loadPeleDiagram(targetId);
+      }
+    } catch (err) {
+      el.peleDetailStage.innerHTML = `<div class="md-empty">加载 agy-pele 失败：${escapeHtml(err.message)}</div>`;
+    }
+    return;
+  }
+
+  if (route.pluginId === "focus") {
+    try {
+      if (!state.focusCatalog) {
+        state.focusCatalog = await apiJson("/api/plugins/focus");
+      }
+      renderFocusPluginView(state.focusCatalog);
+    } catch (err) {
+      el.focusDetailStage.innerHTML = `<div class="md-empty">加载 focus 插件失败：${escapeHtml(err.message)}</div>`;
+    }
+  }
+}
+
+function getPstackListForKind(catalog, kind) {
+  if (!catalog) return [];
+  if (kind === "skill") return catalog.skills || [];
+  if (kind === "principle") return catalog.principles || [];
+  return catalog.playbooks || [];
+}
+
+function renderPstackList(activeNameOverride = null) {
+  const catalog = state.pstackCatalog;
+  if (!catalog) return;
+  const activeName = activeNameOverride || state.pstackActiveItem?.name || null;
+  const all = getPstackListForKind(catalog, state.pstackKind);
+  const q = state.pstackFilter.trim().toLowerCase();
+  const filtered = q
+    ? all.filter(
+        (item) =>
+          item.name.toLowerCase().includes(q) ||
+          (item.title || "").toLowerCase().includes(q) ||
+          (item.summary || "").toLowerCase().includes(q),
+      )
+    : all;
+
+  if (filtered.length === 0) {
+    el.pstackItemList.innerHTML = '<div class="rail-empty">没有匹配的条目。</div>';
+    return;
+  }
+
+  el.pstackItemList.innerHTML = filtered
+    .map((item) => {
+      const active = item.name === activeName ? " active" : "";
+      return `
+        <button class="plugin-list-item${active}" type="button" data-item-name="${escapeHtml(item.name)}">
+          <div class="plugin-list-item-top">
+            <span class="plugin-list-title">${escapeHtml(item.title || item.name)}</span>
+            <span class="plugin-list-slug">${escapeHtml(item.name)}</span>
+          </div>
+          <span class="plugin-list-summary">${escapeHtml(item.summary || "")}</span>
+        </button>`;
+    })
+    .join("");
+
+  el.pstackItemList.querySelectorAll("[data-item-name]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const name = btn.dataset.itemName;
+      if (name) {
+        navigate(`#/plugin/pstack/${encodeURIComponent(state.pstackKind)}/${encodeURIComponent(name)}`);
+      }
+    });
+  });
+
+  const activeEl = el.pstackItemList.querySelector(".plugin-list-item.active");
+  if (activeEl) {
+    activeEl.scrollIntoView({ block: "center", behavior: "instant" });
+  }
+}
+
+async function loadPstackItem(kind, name) {
+  el.pstackDetailStage.innerHTML = '<div class="plugin-detail-inner"><div class="md-empty">正在加载详情与流程图…</div></div>';
+  try {
+    const item = await apiJson(
+      `/api/plugins/pstack/item/${encodeURIComponent(kind)}/${encodeURIComponent(name)}?theme=${encodeURIComponent(state.theme)}`,
+    );
+    state.pstackActiveItem = item;
+    state.pstackDiagramScale = 1;
+    state.pstackShowMermaid = false;
+    renderPstackList(item.name);
+    renderPstackDetail(item);
+  } catch (err) {
+    el.pstackDetailStage.innerHTML = `<div class="plugin-detail-inner"><div class="md-empty">加载失败：${escapeHtml(err.message)}</div></div>`;
+  }
+}
+
+function renderPstackDetail(item) {
+  const kindLabels = { playbook: "Playbook", skill: "Skill", principle: "Principle" };
+  const svgSection = item.svg
+    ? `
+      <div class="workflow-diagram-card">
+        <div class="workflow-diagram-bar">
+          <div class="workflow-diagram-title">
+            <span>工作流图谱</span>
+            ${item.topologyLabel ? `<span class="muted-text">· ${escapeHtml(item.topologyLabel)}</span>` : ""}
+          </div>
+          <div class="workflow-diagram-controls">
+            <button class="bar-btn icon-only" type="button" id="pb-zoom-out" title="缩小">−</button>
+            <button class="bar-btn" type="button" id="pb-zoom-fit" title="重置缩放">适应</button>
+            <button class="bar-btn icon-only" type="button" id="pb-zoom-in" title="放大">+</button>
+            <div class="bar-divider"></div>
+            <button class="bar-btn" type="button" id="pb-toggle-mmd">Mermaid 源码</button>
+            <button class="bar-btn" type="button" id="pb-copy-mmd">复制源码</button>
+          </div>
+        </div>
+        <div class="workflow-svg-viewport">
+          <div id="pb-svg-inner" class="workflow-svg-inner">${item.svg}</div>
+        </div>
+        <pre id="pb-mmd-pre" class="workflow-mermaid-box hidden"><code>${escapeHtml(item.mermaid || "")}</code></pre>
+      </div>`
+    : "";
+
+  const metaTags = [];
+  if (item.category) metaTags.push(`<span class="badge-chip cobalt">${escapeHtml(item.category)}</span>`);
+  metaTags.push(`<span class="badge-chip neutral">${escapeHtml(kindLabels[item.kind] || item.kind)}</span>`);
+  if (item.filePath) metaTags.push(`<span class="muted-text mono" style="font-size:11.5px;">${escapeHtml(item.filePath)}</span>`);
+
+  el.pstackDetailStage.innerHTML = `
+    <div class="plugin-detail-inner">
+      <header class="plugin-detail-header">
+        <div class="plugin-detail-meta">${metaTags.join("")}</div>
+        <div class="plugin-detail-title-row">
+          <h1 class="plugin-detail-title">
+            ${escapeHtml(item.title || item.name)}
+            ${item.titleEn && item.titleEn !== item.title ? `<span class="plugin-detail-en">${escapeHtml(item.titleEn)}</span>` : ""}
+          </h1>
+          <button class="command-pill" type="button" id="pb-copy-cmd" title="复制触发指令">
+            <span>${escapeHtml(item.command || item.name)}</span>
+            <span class="command-pill-copy">复制</span>
+          </button>
+        </div>
+        ${
+          item.whenToUse || item.summary
+            ? `<p class="plugin-detail-summary">${escapeHtml(item.whenToUse || item.summary)}</p>`
+            : ""
+        }
+      </header>
+      ${svgSection}
+      <section class="plugin-doc-card">
+        <article class="editorial-md">${renderMarkdown(item.markdown || "")}</article>
+      </section>
+    </div>`;
+
+  el.pstackDetailStage.querySelector("#pb-copy-cmd")?.addEventListener("click", () => {
+    void copyText(item.command || item.name, `已复制 ${item.command || item.name}`);
+  });
+
+  const svgInner = el.pstackDetailStage.querySelector("#pb-svg-inner");
+  const applyScale = (next) => {
+    state.pstackDiagramScale = Math.max(0.5, Math.min(2.2, next));
+    if (svgInner) {
+      svgInner.classList.toggle("zoomed", Math.abs(state.pstackDiagramScale - 1) > 0.01);
+      svgInner.style.transform =
+        Math.abs(state.pstackDiagramScale - 1) > 0.01
+          ? `scale(${state.pstackDiagramScale.toFixed(2)})`
+          : "";
+    }
+  };
+  el.pstackDetailStage.querySelector("#pb-zoom-out")?.addEventListener("click", () => applyScale(state.pstackDiagramScale * 0.85));
+  el.pstackDetailStage.querySelector("#pb-zoom-in")?.addEventListener("click", () => applyScale(state.pstackDiagramScale * 1.18));
+  el.pstackDetailStage.querySelector("#pb-zoom-fit")?.addEventListener("click", () => applyScale(1));
+  el.pstackDetailStage.querySelector("#pb-toggle-mmd")?.addEventListener("click", () => {
+    const pre = el.pstackDetailStage.querySelector("#pb-mmd-pre");
+    pre?.classList.toggle("hidden");
+  });
+  el.pstackDetailStage.querySelector("#pb-copy-mmd")?.addEventListener("click", () => {
+    void copyText(item.mermaid || "", "已复制 Playbook Mermaid 源码");
+  });
+}
+
+function renderPeleList() {
+  const diagrams = state.peleCatalog?.diagrams || [];
+  const itemsHtml = diagrams
+    .map((d) => {
+      const active = d.id === state.peleActiveDiagramId ? " active" : "";
+      return `
+        <button class="plugin-list-item${active}" type="button" data-pele-id="${escapeHtml(d.id)}">
+          <div class="plugin-list-item-top">
+            <span class="plugin-list-title">${escapeHtml(d.title || d.id)}</span>
+          </div>
+          <span class="plugin-list-summary mono">${escapeHtml(d.diagramType || "flowchart")}</span>
+        </button>`;
+    })
+    .join("");
+
+  const docsActive = state.peleActiveDiagramId === "__docs__" ? " active" : "";
+  el.peleDiagramList.innerHTML = `
+    ${itemsHtml}
+    <button class="plugin-list-item${docsActive}" type="button" data-pele-id="__docs__">
+      <div class="plugin-list-item-top">
+        <span class="plugin-list-title">pele-diagram 技能文档</span>
+      </div>
+      <span class="plugin-list-summary">渲染规范、Pivot 焦点与 CLI 用法</span>
+    </button>
+  `;
+
+  el.peleDiagramList.querySelectorAll("[data-pele-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.peleId;
+      if (!id) return;
+      if (id === "__docs__") {
+        state.peleActiveDiagramId = "__docs__";
+        renderPeleList();
+        renderPeleDocsView();
+      } else {
+        navigate(`#/plugin/pele/${encodeURIComponent(id)}`);
+      }
+    });
+  });
+}
+
+async function loadPeleDiagram(diagramId) {
+  el.peleDetailStage.innerHTML = '<div class="plugin-detail-inner"><div class="md-empty">正在渲染 Pele SVG 图表…</div></div>';
+  try {
+    const d = await apiJson(
+      `/api/plugins/pele/diagrams/${encodeURIComponent(diagramId)}?theme=${encodeURIComponent(state.theme)}`,
+    );
+    state.peleActiveDiagramId = d.id;
+    state.peleActiveDiagram = d;
+    state.peleDiagramScale = 1;
+    renderPeleList();
+
+    el.peleDetailStage.innerHTML = `
+      <div class="plugin-detail-inner">
+        <header class="plugin-detail-header">
+          <div class="plugin-detail-meta">
+            <span class="badge-chip cobalt">${escapeHtml(d.diagramType || "flowchart")}</span>
+            ${d.pivotNode ? `<span class="badge-chip amber">★ PIVOT: ${escapeHtml(d.pivotNode)}</span>` : ""}
+            <span class="muted-text mono" style="font-size:11.5px;">${escapeHtml(d.id)}</span>
+          </div>
+          <div class="plugin-detail-title-row">
+            <h1 class="plugin-detail-title">${escapeHtml(d.title || d.id)}</h1>
+            <button class="command-pill" type="button" id="pele-copy-mmd">
+              <span>复制 Mermaid</span>
+            </button>
+          </div>
+        </header>
+        <div class="workflow-diagram-card">
+          <div class="workflow-diagram-bar">
+            <div class="workflow-diagram-title"><span>obsidianmd/pele 实时矢量预览</span></div>
+            <div class="workflow-diagram-controls">
+              <button class="bar-btn icon-only" type="button" id="pele-zoom-out" title="缩小">−</button>
+              <button class="bar-btn" type="button" id="pele-zoom-fit" title="重置缩放">适应</button>
+              <button class="bar-btn icon-only" type="button" id="pele-zoom-in" title="放大">+</button>
+              <div class="bar-divider"></div>
+              <button class="bar-btn" type="button" id="pele-toggle-mmd">Mermaid 源码</button>
+            </div>
+          </div>
+          <div class="workflow-svg-viewport">
+            <div id="pele-svg-inner" class="workflow-svg-inner">${d.svg}</div>
+          </div>
+          <pre id="pele-mmd-pre" class="workflow-mermaid-box hidden"><code>${escapeHtml(d.mermaid || "")}</code></pre>
+        </div>
+      </div>`;
+
+    const svgInner = el.peleDetailStage.querySelector("#pele-svg-inner");
+    const applyScale = (next) => {
+      state.peleDiagramScale = Math.max(0.5, Math.min(2.2, next));
+      if (svgInner) svgInner.style.transform = `scale(${state.peleDiagramScale.toFixed(2)})`;
+    };
+    el.peleDetailStage.querySelector("#pele-zoom-out")?.addEventListener("click", () => applyScale(state.peleDiagramScale * 0.85));
+    el.peleDetailStage.querySelector("#pele-zoom-in")?.addEventListener("click", () => applyScale(state.peleDiagramScale * 1.18));
+    el.peleDetailStage.querySelector("#pele-zoom-fit")?.addEventListener("click", () => applyScale(1));
+    el.peleDetailStage.querySelector("#pele-toggle-mmd")?.addEventListener("click", () => {
+      el.peleDetailStage.querySelector("#pele-mmd-pre")?.classList.toggle("hidden");
+    });
+    el.peleDetailStage.querySelector("#pele-copy-mmd")?.addEventListener("click", () => {
+      void copyText(d.mermaid || "", "已复制 Mermaid 源码");
+    });
+  } catch (err) {
+    el.peleDetailStage.innerHTML = `<div class="plugin-detail-inner"><div class="md-empty">加载图表失败：${escapeHtml(err.message)}</div></div>`;
+  }
+}
+
+function renderPeleDocsView() {
+  const pele = state.peleCatalog || {};
+  const emptyNote =
+    (pele.diagrams || []).length === 0
+      ? `<div class="md-empty" style="text-align:left;padding:16px 18px;">
+          当前 <code>${escapeHtml(pele.dataDir || "~/.cache/agy-pele")}</code> 中尚无已保存流程图。运行 <code>moyu pele render --file graph.mmd --save</code> 或在对话中调用 <code>render_mermaid</code> 后，历史图表将自动出现在左侧画廊。
+        </div>`
+      : "";
+
+  el.peleDetailStage.innerHTML = `
+    <div class="plugin-detail-inner">
+      <header class="plugin-detail-header">
+        <div class="plugin-detail-meta">
+          <span class="badge-chip cobalt">agy-pele</span>
+          <span class="muted-text mono">v${escapeHtml(pele.version || "0.1.0")}</span>
+        </div>
+        <div class="plugin-detail-title-row">
+          <h1 class="plugin-detail-title">agy-pele · Mermaid 渲染与历史画廊</h1>
+          <button class="command-pill" type="button" id="pele-copy-skill-cmd">
+            <span>/pele-diagram</span>
+            <span class="command-pill-copy">复制</span>
+          </button>
+        </div>
+        <p class="plugin-detail-summary">${escapeHtml(pele.description || "")}</p>
+      </header>
+      ${emptyNote}
+      <section class="plugin-doc-card">
+        <article class="editorial-md">${renderMarkdown(pele.skillMarkdown || pele.readmeMarkdown || "")}</article>
+      </section>
+    </div>`;
+
+  el.peleDetailStage.querySelector("#pele-copy-skill-cmd")?.addEventListener("click", () => {
+    void copyText("/pele-diagram", "已复制 /pele-diagram");
+  });
+}
+
+function renderFocusPluginView(focus) {
+  const capsHtml = (focus.capabilities || [])
+    .map(
+      (c) => `
+      <div class="focus-cap-card">
+        <h4>${escapeHtml(c.title)}</h4>
+        <p>${escapeHtml(c.desc)}</p>
+      </div>`,
+    )
+    .join("");
+
+  el.focusDetailStage.innerHTML = `
+    <header class="plugin-detail-header">
+      <div class="plugin-detail-meta">
+        <span class="badge-chip cobalt">focus</span>
+        <span class="muted-text mono">v${escapeHtml(focus.version || "0.1.0")}</span>
+      </div>
+      <div class="plugin-detail-title-row">
+        <h1 class="plugin-detail-title">Focus · 项目与工作区编排</h1>
+        <button class="command-pill" type="button" id="focus-copy-cmd">
+          <span>${escapeHtml(focus.command || "/project-manager")}</span>
+          <span class="command-pill-copy">复制</span>
+        </button>
+      </div>
+      <p class="plugin-detail-summary">${escapeHtml(focus.description || "")}</p>
+    </header>
+    ${capsHtml ? `<div class="focus-cap-grid">${capsHtml}</div>` : ""}
+    <section class="plugin-doc-card">
+      <article class="editorial-md">${renderMarkdown(focus.skillMarkdown || focus.readmeMarkdown || "")}</article>
+    </section>
+  `;
+
+  el.focusDetailStage.querySelector("#focus-copy-cmd")?.addEventListener("click", () => {
+    void copyText(focus.command || "/project-manager", "已复制 /project-manager");
+  });
+}
+
+/* ==========================================================================
+   View 2: 检索库 Workbench (Vault List, Canvas, Popover, Right Inspector)
    ========================================================================== */
 
 async function loadVaultList({ selectIfEmpty = false } = {}) {
   const data = await apiJson("/api/vaults");
   state.vaults = data.vaults || [];
   renderVaultList();
+  if (state.route.view === "home") {
+    renderHomeRecentVaults();
+  }
 
-  if (selectIfEmpty && !state.activeSlug && state.vaults.length > 0) {
+  if (selectIfEmpty && state.route.view === "vault" && !state.activeSlug && state.vaults.length > 0) {
     await loadVault(state.vaults[0].slug);
   } else if (state.vaults.length === 0) {
     state.activeSlug = null;
@@ -288,7 +1309,7 @@ function renderVaultList() {
 
   if (filtered.length === 0) {
     el.vaultList.innerHTML = `<div class="rail-empty">${
-      state.vaults.length === 0 ? "还没有知识库，点击右上角「新建」开始。" : "没有匹配的知识库。"
+      state.vaults.length === 0 ? "还没有检索库，点击右上角「新建」开始。" : "没有匹配的检索库。"
     }</div>`;
     return;
   }
@@ -296,9 +1317,7 @@ function renderVaultList() {
   el.vaultList.innerHTML = filtered
     .map((v) => {
       const activeClass = v.slug === state.activeSlug ? " active" : "";
-      const pivotHint = v.pivotNode
-        ? '<span class="vault-card-sub">★ 正在延伸</span>'
-        : "";
+      const pivotHint = v.pivotNode ? '<span class="vault-card-sub">★ 正在延伸</span>' : "";
       return `
         <button class="vault-card${activeClass}" type="button" data-slug="${escapeHtml(v.slug)}">
           <span class="vault-card-title">${escapeHtml(v.title)}</span>
@@ -311,14 +1330,7 @@ function renderVaultList() {
     card.addEventListener("click", () => {
       const slug = card.dataset.slug;
       if (slug && slug !== state.activeSlug) {
-        state.focusNodeId = null;
-        state.focusDepth = 0;
-        state.selectedNodeId = null;
-        state.pivotSeed = null;
-        state.activeViewName = null;
-        state.showAllEvidence = false;
-        closeNodePopover();
-        void loadVault(slug);
+        navigate(`#/vault/${encodeURIComponent(slug)}`);
       }
     });
   });
@@ -427,10 +1439,8 @@ function decorateSvgNodes() {
       g.classList.toggle("role-fringe", node.role === "fringe");
     }
 
-    // Remove previous custom badges if re-decorating
     g.querySelectorAll(".moyu-node-badge").forEach((b) => b.remove());
 
-    // Position crisp tiny status/pivot badges on top-right corner of node shape
     let anchorX = 36;
     let anchorY = -20;
     const rectEl = g.querySelector("rect");
@@ -490,7 +1500,7 @@ function renderActiveVault({ fit = true } = {}) {
     el.btnUndo.disabled = true;
     el.btnUndo.classList.add("hidden");
     el.undoDivider.classList.add("hidden");
-    el.reportMarkdown.innerHTML = '<div class="md-empty">请选择左侧知识库。</div>';
+    el.reportMarkdown.innerHTML = '<div class="md-empty">请选择左侧检索库。</div>';
     el.nodeInspectorCard.innerHTML = "";
     el.evidenceList.innerHTML = "";
     el.sourceEditor.value = "";
@@ -511,16 +1521,13 @@ function renderActiveVault({ fit = true } = {}) {
     requestAnimationFrame(() => fitToView());
   }
 
-  // Minimal floating bar: show Undo cleanly only when available
   const canUndo = Boolean(vault.canUndo);
   el.btnUndo.disabled = !canUndo;
   el.btnUndo.classList.toggle("hidden", !canUndo);
   el.undoDivider.classList.toggle("hidden", !canUndo);
 
-  // Quiet focus exit pill (shown only when focused on a branch)
   el.focusExitPill.classList.toggle("hidden", !vault.focus);
 
-  // Subtle active pivot pill (no internal node ID)
   if (vault.pivotNode) {
     const pNode = vault.nodes.find((n) => n.id === vault.pivotNode);
     const shortQ = pNode ? pNode.question.slice(0, 26) : "延伸焦点";
@@ -530,10 +1537,8 @@ function renderActiveVault({ fit = true } = {}) {
     el.pivotBanner.classList.add("hidden");
   }
 
-  // Report tab
   el.reportMarkdown.innerHTML = renderMarkdown(vault.reportMd);
 
-  // Source tab
   if (document.activeElement !== el.sourceEditor) {
     el.sourceEditor.value = vault.graphMmd;
   }
@@ -588,8 +1593,7 @@ function setPopoverLinkMode(mode) {
     return;
   }
 
-  el.popLinkHeading.textContent =
-    mode === "add-up" ? "新增前置问题" : "新增衍生问题";
+  el.popLinkHeading.textContent = mode === "add-up" ? "新增前置问题" : "新增衍生问题";
   el.popLinkLabel.value = "";
   el.popLinkEdge.value = "";
   el.popLinkDashed.checked = mode === "add-down";
@@ -851,7 +1855,6 @@ function renderNodeAndEvidencePanel() {
     });
   });
 
-  // Evidence cards (calm, editorial, zero internal ID or numeric telemetry)
   const linkedEv = getNodeEvidence(vault, node);
   const itemsToShow = state.showAllEvidence ? vault.evidence : linkedEv;
   el.evidenceSectionTitle.textContent = state.showAllEvidence ? "全部证据" : "关联证据";
@@ -859,7 +1862,7 @@ function renderNodeAndEvidencePanel() {
 
   if (itemsToShow.length === 0) {
     el.evidenceList.innerHTML = `<div class="md-empty">${
-      state.showAllEvidence ? "当前知识库暂无入库证据。" : "该节点暂无关联证据。"
+      state.showAllEvidence ? "当前检索库暂无入库证据。" : "该节点暂无关联证据。"
     }</div>`;
     return;
   }
@@ -871,7 +1874,6 @@ function renderNodeAndEvidencePanel() {
         .replace(/^#{1,6}\s+/gm, "")
         .replace(/\n{3,}/g, "\n\n")
         .trim();
-      const snippetText = rawSnippet;
       const safeUrl = ev.url || ev.canonical_url || "";
       const isReused = Boolean(ev.reused_from_vault || ev.reused_from);
       return `
@@ -892,10 +1894,10 @@ function renderNodeAndEvidencePanel() {
               : ""
           }
           ${
-            snippetText
-              ? `<div class="evidence-snippet"><div class="evidence-snippet-text clamped" data-snippet>${escapeHtml(snippetText)}</div></div>
+            rawSnippet
+              ? `<div class="evidence-snippet"><div class="evidence-snippet-text clamped" data-snippet>${escapeHtml(rawSnippet)}</div></div>
                  ${
-                   snippetText.length > 210
+                   rawSnippet.length > 210
                      ? '<button class="link-btn subtle" type="button" data-expand-snippet style="align-self:flex-start;">展开原文</button>'
                      : ""
                  }`
@@ -945,7 +1947,7 @@ function renderPivotsPanel() {
             ${pivotHistory
               .map((ph) => {
                 const n = nodeById.get(ph.pivot_node);
-                const label = n ? n.question.slice(0, 24) : (ph.pivot_node || "延伸专题");
+                const label = n ? n.question.slice(0, 24) : ph.pivot_node || "延伸专题";
                 return `<span class="source-tag">${escapeHtml(label)}</span>`;
               })
               .join("")}
@@ -986,7 +1988,7 @@ function renderPivotsPanel() {
   const views = vault.views || [];
   if (views.length === 0) {
     el.pivotViewsBar.innerHTML = "";
-    el.pivotViewMarkdown.innerHTML = '<div class="md-empty">当前知识库暂无延伸专题报告。</div>';
+    el.pivotViewMarkdown.innerHTML = '<div class="md-empty">当前检索库暂无延伸专题报告。</div>';
     return;
   }
 
@@ -1023,187 +2025,7 @@ function selectNodeById(nodeId, { openPopover = false } = {}) {
 }
 
 /* ==========================================================================
-   View 2: System / Plugins / Providers / Orca Bridge
-   ========================================================================== */
-
-async function loadSystemInfo() {
-  try {
-    state.systemInfo = await apiJson("/api/system");
-    renderSystemView();
-  } catch (err) {
-    showToast(`加载系统状态失败：${err.message}`);
-  }
-}
-
-function renderSystemView() {
-  const info = state.systemInfo;
-  if (!info) return;
-
-  el.sysKeysHint.textContent = info.keysFileFound
-    ? "已检测到 ~/.config/secrets/keys.env（仅展示布尔状态，绝不暴露密钥）"
-    : "未检测到 keys.env，可使用 npm run keys 配置检索通道";
-
-  // Providers
-  el.providerGrid.innerHTML = (info.providers || [])
-    .map((p) => {
-      const badge = p.ready
-        ? '<span class="badge-chip emerald">就绪</span>'
-        : '<span class="badge-chip amber">未配置</span>';
-      return `
-        <div class="provider-card">
-          <div class="provider-card-top">
-            <span class="provider-name">${escapeHtml(p.name)}</span>
-            ${badge}
-          </div>
-          <div class="provider-note">${escapeHtml(p.note)}</div>
-          <div class="mono muted-text" style="font-size:11px;">${escapeHtml(p.env)}</div>
-        </div>`;
-    })
-    .join("");
-
-  // Plugins
-  el.pluginGrid.innerHTML = (info.plugins || [])
-    .map((pl) => {
-      const statusBadge = pl.installed
-        ? '<span class="badge-chip emerald">已安装</span>'
-        : '<span class="badge-chip amber">缺失</span>';
-      return `
-        <article class="plugin-card">
-          <div class="plugin-card-head">
-            <span class="plugin-name">${escapeHtml(pl.name)} <span class="muted-text mono">v${escapeHtml(pl.version)}</span></span>
-            ${statusBadge}
-          </div>
-          <p class="plugin-desc">${escapeHtml(pl.description)}</p>
-          <div class="plugin-metrics">
-            <span>Skills: <strong>${pl.skillsCount}</strong></span>
-            ${pl.principlesCount > 0 ? `<span>Principles: <strong>${pl.principlesCount}</strong></span>` : ""}
-            ${pl.playbooksCount > 0 ? `<span>Playbooks: <strong>${pl.playbooksCount}</strong></span>` : ""}
-          </div>
-          <div class="plugin-caps">
-            ${(pl.capabilities || []).map((c) => `<span class="badge-chip neutral">${escapeHtml(c)}</span>`).join("")}
-          </div>
-        </article>`;
-    })
-    .join("");
-
-  // Playbooks
-  renderPlaybooksGrid();
-
-  // Tailnet Remote Access Card
-  renderTailnetHubCard(info.hub || {});
-
-  // Orca Bots
-  const orca = info.orca || { bots: [] };
-  el.orcaRootHint.textContent = orca.botsRoot || "~/.orca/bots";
-  if (!orca.bots || orca.bots.length === 0) {
-    el.orcaTableWrap.innerHTML =
-      '<div class="md-empty" style="border:none;">本机未检测到 <code>~/.orca/bots/*</code> 目录。配置 Orca Bot 后可运行 <code>moyu orca setup --bot &lt;name&gt;</code> 一键挂载技能。</div>';
-    return;
-  }
-
-  el.orcaTableWrap.innerHTML = `
-    <table class="sys-table">
-      <thead>
-        <tr>
-          <th>Bot 名称</th>
-          <th>已链接技能套件</th>
-          <th>已挂载数量</th>
-          <th>一键桥接命令</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${orca.bots
-          .map((bot) => {
-            const tags = [];
-            if (bot.hasMoyu) tags.push('<span class="badge-chip cobalt">moyu</span>');
-            if (bot.hasPstack) tags.push('<span class="badge-chip emerald">pstack</span>');
-            if (bot.hasPele) tags.push('<span class="badge-chip violet">pele</span>');
-            if (tags.length === 0) tags.push('<span class="badge-chip neutral">未链接</span>');
-            return `
-              <tr>
-                <td><strong>${escapeHtml(bot.name)}</strong></td>
-                <td><div style="display:flex;gap:5px;flex-wrap:wrap;">${tags.join("")}</div></td>
-                <td class="mono">${bot.skillsCount}</td>
-                <td>
-                  <div style="display:flex;align-items:center;gap:8px;">
-                    <code class="mono" style="font-size:12px;">${escapeHtml(bot.setupCommand)}</code>
-                    <button class="btn sm" type="button" data-copy-cmd="${escapeHtml(bot.setupCommand)}">复制</button>
-                  </div>
-                </td>
-              </tr>`;
-          })
-          .join("")}
-      </tbody>
-    </table>`;
-
-  el.orcaTableWrap.querySelectorAll("[data-copy-cmd]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      void copyText(btn.dataset.copyCmd || "", "已复制 Orca Bridge 命令");
-    });
-  });
-}
-
-function renderPlaybooksGrid() {
-  const pstack = state.systemInfo?.plugins?.find((p) => p.id === "pstack");
-  const all = pstack?.playbooks || [];
-  const q = state.playbookFilter.trim().toLowerCase();
-  const filtered = q
-    ? all.filter((pb) => pb.id.toLowerCase().includes(q) || pb.summary.toLowerCase().includes(q))
-    : all;
-
-  el.playbooksCount.textContent = String(all.length);
-  el.playbookGrid.innerHTML = filtered
-    .map(
-      (pb) => `
-      <div class="playbook-card">
-        <span class="playbook-id">${escapeHtml(pb.id)}</span>
-        <span class="playbook-summary">${escapeHtml(pb.summary || pb.title)}</span>
-      </div>`,
-    )
-    .join("");
-}
-
-function renderTailnetHubCard(hubInfo = {}) {
-  if (!el.tailnetHubCard) return;
-  const origin = window.location.origin.replace(/\/+$/, "");
-  const installCmd = `curl -fsSL ${origin}/client/install.sh | sh`;
-  const mcpUrl = `${origin}/mcp`;
-
-  if (el.tailnetAuthHint) {
-    el.tailnetAuthHint.textContent = hubInfo.authRequired
-      ? "Bearer Token 已启用 · API Keys 仅保留在本机 Hub"
-      : "Tailnet 免密模式 · API Keys 仅保留在本机 Hub";
-  }
-
-  const rows = [
-    { label: "Web / Hub 地址", value: origin, copyMsg: "已复制 Hub 地址" },
-    { label: "远程 CLI 一键安装", value: installCmd, copyMsg: "已复制安装命令" },
-    { label: "远程 MCP 地址", value: mcpUrl, copyMsg: "已复制 MCP 地址" },
-  ];
-
-  el.tailnetHubCard.innerHTML = rows
-    .map(
-      (row, idx) => `
-      <div class="hub-connect-row">
-        <span class="hub-connect-label">${escapeHtml(row.label)}</span>
-        <div class="hub-connect-value-wrap">
-          <code class="mono hub-connect-code">${escapeHtml(row.value)}</code>
-          <button class="btn sm" type="button" data-hub-copy="${idx}">复制</button>
-        </div>
-      </div>`,
-    )
-    .join("");
-
-  el.tailnetHubCard.querySelectorAll("[data-hub-copy]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const item = rows[Number(btn.dataset.hubCopy)];
-      if (item) void copyText(item.value, item.copyMsg);
-    });
-  });
-}
-
-/* ==========================================================================
-   ⌘K Command Search Palette
+   ⌘K Unified Search Palette (检索库 + Playbooks / Skills / Principles)
    ========================================================================== */
 
 let searchDebounce = null;
@@ -1214,8 +2036,10 @@ function openSearchPalette() {
   el.paletteInput.value = "";
   state.paletteResults = [];
   state.paletteIndex = 0;
-  el.paletteResults.innerHTML = '<div class="palette-empty">输入关键词开始跨库检索，使用 ↑ ↓ 选择，Enter 直接跳转。</div>';
+  el.paletteResults.innerHTML =
+    '<div class="palette-empty">输入关键词同时搜索检索库与 Playbook / 技能目录，使用 ↑ ↓ 选择，Enter 跳转。</div>';
   el.paletteInput.focus();
+  void ensurePstackCatalog().catch(() => {});
 }
 
 function closeSearchPalette() {
@@ -1223,16 +2047,50 @@ function closeSearchPalette() {
   el.searchModal.classList.add("hidden");
 }
 
+function matchCatalogItems(query) {
+  const catalog = state.pstackCatalog;
+  if (!catalog) return [];
+  const q = query.toLowerCase();
+  const hits = [];
+  const scan = (arr, kind) => {
+    for (const item of arr || []) {
+      const hay = `${item.name} ${item.title || ""} ${item.titleEn || ""} ${item.summary || ""}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+      const score = item.name.toLowerCase().includes(q) ? 2 : 1;
+      hits.push({
+        type: "plugin-item",
+        kind,
+        name: item.name,
+        title: `${item.title || item.name}`,
+        vaultTitle: `pstack · ${item.name}`,
+        snippet: item.summary || "",
+        score,
+      });
+    }
+  };
+  scan(catalog.playbooks, "playbook");
+  scan(catalog.skills, "skill");
+  scan(catalog.principles, "principle");
+  hits.sort((a, b) => b.score - a.score);
+  return hits.slice(0, 10);
+}
+
 async function runPaletteSearch(query) {
   const trimmed = query.trim();
   if (!trimmed) {
     state.paletteResults = [];
-    el.paletteResults.innerHTML = '<div class="palette-empty">输入关键词开始跨库检索，使用 ↑ ↓ 选择，Enter 直接跳转。</div>';
+    el.paletteResults.innerHTML =
+      '<div class="palette-empty">输入关键词同时搜索检索库与 Playbook / 技能目录，使用 ↑ ↓ 选择，Enter 跳转。</div>';
     return;
   }
   try {
-    const data = await apiJson(`/api/search?q=${encodeURIComponent(trimmed)}`);
-    state.paletteResults = data.results || [];
+    const [vaultData] = await Promise.all([
+      apiJson(`/api/search?q=${encodeURIComponent(trimmed)}`),
+      ensurePstackCatalog().catch(() => null),
+    ]);
+    const vaultHits = (vaultData.results || []).map((r) => ({ ...r, type: "vault-hit" }));
+    const pluginHits = matchCatalogItems(trimmed);
+    state.paletteResults = [...pluginHits.slice(0, 6), ...vaultHits];
     state.paletteIndex = 0;
     renderPaletteResults();
   } catch (err) {
@@ -1242,10 +2100,13 @@ async function runPaletteSearch(query) {
 
 function renderPaletteResults() {
   if (state.paletteResults.length === 0) {
-    el.paletteResults.innerHTML = '<div class="palette-empty">没有找到匹配的问题、证据或报告。</div>';
+    el.paletteResults.innerHTML = '<div class="palette-empty">没有找到匹配的检索库条目或 Playbook。</div>';
     return;
   }
   const kindBadge = {
+    playbook: '<span class="badge-chip amber">Playbook</span>',
+    skill: '<span class="badge-chip cobalt">Skill</span>',
+    principle: '<span class="badge-chip neutral">Principle</span>',
     node: '<span class="badge-chip cobalt">问题节点</span>',
     evidence: '<span class="badge-chip emerald">一手证据</span>',
     report: '<span class="badge-chip violet">全景报告</span>',
@@ -1258,7 +2119,7 @@ function renderPaletteResults() {
           <div class="palette-item-top">
             <span class="palette-item-title">${escapeHtml(item.title)}</span>
             <div style="display:flex;gap:5px;align-items:center;flex-shrink:0;">
-              <span class="muted-pill">${escapeHtml(item.vaultTitle)}</span>
+              <span class="muted-pill">${escapeHtml(item.vaultTitle || "")}</span>
               ${kindBadge[item.kind] || ""}
             </div>
           </div>
@@ -1278,9 +2139,14 @@ function renderPaletteResults() {
 async function jumpToSearchResult(item) {
   if (!item) return;
   closeSearchPalette();
-  switchMainView("vaults");
+  if (item.type === "plugin-item") {
+    navigate(`#/plugin/pstack/${encodeURIComponent(item.kind)}/${encodeURIComponent(item.name)}`);
+    return;
+  }
+
   state.focusDepth = 0;
   state.focusNodeId = null;
+  navigate(`#/vault/${encodeURIComponent(item.slug)}`);
   if (state.activeSlug !== item.slug) {
     await loadVault(item.slug);
   }
@@ -1312,7 +2178,7 @@ function connectSSE() {
   sseSource = new EventSource("/api/events");
   sseSource.onopen = () => {
     el.ssePill.className = "sse-status live";
-    el.ssePill.title = "与本地知识库实时同步中";
+    el.ssePill.title = "与本地检索库实时同步中";
   };
   sseSource.onmessage = (ev) => {
     try {
@@ -1321,7 +2187,7 @@ function connectSSE() {
         if (sseRefreshTimer) clearTimeout(sseRefreshTimer);
         sseRefreshTimer = setTimeout(async () => {
           await loadVaultList();
-          if (state.activeSlug && (!msg.slug || msg.slug === state.activeSlug)) {
+          if (state.route.view === "vault" && state.activeSlug && (!msg.slug || msg.slug === state.activeSlug)) {
             await loadVault(state.activeSlug, { preserveSelection: true, preserveTransform: true });
           }
         }, 160);
@@ -1337,7 +2203,7 @@ function connectSSE() {
 }
 
 /* ==========================================================================
-   Event Wiring (Pan/Zoom, Popover, Resizer, Modals, Keyboard)
+   Event Wiring (Canvas, Resizer, Routing, Modals, Keyboard)
    ========================================================================== */
 
 function setupCanvasInteractions() {
@@ -1445,20 +2311,60 @@ function setupRightResizer() {
 }
 
 function setupEvents() {
-  // Top navigation & theme
+  // Top navigation
   el.btnToggleRail.addEventListener("click", () => {
     el.leftRail.classList.toggle("collapsed");
   });
 
-  el.navTabs.forEach((tab) => {
-    tab.addEventListener("click", () => switchMainView(tab.dataset.view));
-  });
+  el.btnBrandHome.addEventListener("click", () => navigate("#/"));
+  el.btnBackHome.addEventListener("click", () => navigate("#/"));
+  el.btnEnterVaults.addEventListener("click", () => navigate("#/vault"));
+  el.btnHomeEnterVaults.addEventListener("click", () => navigate("#/vault"));
+  el.btnHomeAllVaults.addEventListener("click", () => navigate("#/vault"));
 
   el.btnTheme.addEventListener("click", () => {
     applyTheme(state.theme === "dark" ? "paper" : "dark", true);
   });
 
   el.btnOpenSearch.addEventListener("click", openSearchPalette);
+
+  // Hash navigation
+  window.addEventListener("hashchange", () => {
+    void applyRoute(parseRouteFromHash(window.location.hash));
+  });
+
+  // pstack Explorer segmented tabs & filter
+  el.pstackSegTabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const kind = tab.dataset.kind;
+      if (!kind || kind === state.pstackKind) return;
+      state.pstackKind = kind;
+      el.pstackSegTabs.forEach((t) => t.classList.toggle("active", t.dataset.kind === kind));
+      const list = getPstackListForKind(state.pstackCatalog, kind);
+      if (list[0]) {
+        navigate(`#/plugin/pstack/${encodeURIComponent(kind)}/${encodeURIComponent(list[0].name)}`);
+      } else {
+        renderPstackList();
+      }
+    });
+  });
+
+  el.pstackFilter.addEventListener("input", () => {
+    state.pstackFilter = el.pstackFilter.value;
+    renderPstackList();
+  });
+
+  // Provider Config Modal
+  el.btnCloseProviderModal.addEventListener("click", closeProviderModal);
+  el.providerModal.addEventListener("click", (ev) => {
+    if (ev.target === el.providerModal) closeProviderModal();
+  });
+  el.btnToggleSecret.addEventListener("click", () => {
+    el.providerKeyInput.type = el.providerKeyInput.type === "password" ? "text" : "password";
+  });
+  el.providerConfigForm.addEventListener("submit", handleSaveProviderConfig);
+  el.btnProviderClear.addEventListener("click", () => void handleClearProviderConfig());
+  el.btnProviderTest.addEventListener("click", () => void handleTestProviderConnectivity());
 
   // Vault filter
   el.vaultFilter.addEventListener("input", () => {
@@ -1468,7 +2374,6 @@ function setupEvents() {
 
   // Canvas floating controls
   el.focusExitPill.addEventListener("click", () => void setFocusDepth(0));
-
   el.btnZoomOut.addEventListener("click", () => {
     const r = el.canvasViewport.getBoundingClientRect();
     zoomAt(0.84, r.left + r.width / 2, r.top + r.height / 2);
@@ -1579,13 +2484,6 @@ function setupEvents() {
     );
   });
 
-  // System view
-  el.btnRefreshSystem.addEventListener("click", () => void loadSystemInfo());
-  el.playbookFilter.addEventListener("input", () => {
-    state.playbookFilter = el.playbookFilter.value;
-    renderPlaybooksGrid();
-  });
-
   // ⌘K Search palette
   el.searchModal.addEventListener("click", (ev) => {
     if (ev.target === el.searchModal) closeSearchPalette();
@@ -1623,6 +2521,7 @@ function setupEvents() {
   const openNewModal = () => {
     el.newVaultTitle.value = "";
     el.newVaultSlug.value = "";
+    el.newVaultSlug.dataset.touched = "";
     el.newVaultMermaid.value = DEFAULT_NEW_MERMAID;
     el.newVaultError.classList.add("hidden");
     el.newVaultModal.classList.remove("hidden");
@@ -1631,6 +2530,7 @@ function setupEvents() {
   const closeNewModal = () => el.newVaultModal.classList.add("hidden");
 
   el.btnNewVault.addEventListener("click", openNewModal);
+  el.btnHomeNewVault.addEventListener("click", openNewModal);
   el.btnEmptyNew.addEventListener("click", openNewModal);
   el.btnCloseNewModal.addEventListener("click", closeNewModal);
   el.btnCancelNewModal.addEventListener("click", closeNewModal);
@@ -1666,16 +2566,16 @@ function setupEvents() {
         }),
       });
       closeNewModal();
-      switchMainView("vaults");
       state.focusDepth = 0;
       state.focusNodeId = null;
       await loadVaultList();
       state.activeSlug = created.slug;
       state.activeVault = created;
       state.selectedNodeId = created.nodes[0]?.id || null;
+      navigate(`#/vault/${encodeURIComponent(created.slug)}`);
       renderVaultList();
       renderActiveVault({ fit: true });
-      showToast(`已创建知识库「${created.title}」`);
+      showToast(`已创建检索库「${created.title}」`);
     } catch (err) {
       el.newVaultError.textContent = err.message;
       el.newVaultError.classList.remove("hidden");
@@ -1692,15 +2592,15 @@ function setupEvents() {
     }
     if (ev.key === "Escape") {
       if (state.paletteOpen) closeSearchPalette();
+      else if (!el.providerModal.classList.contains("hidden")) closeProviderModal();
       else if (!el.newVaultModal.classList.contains("hidden")) closeNewModal();
       else closeNodePopover();
       return;
     }
     const inEditable =
-      document.activeElement &&
-      ["INPUT", "TEXTAREA"].includes(document.activeElement.tagName);
+      document.activeElement && ["INPUT", "TEXTAREA"].includes(document.activeElement.tagName);
     if (!inEditable && (ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "z" && !ev.shiftKey) {
-      if (state.activeVault?.canUndo) {
+      if (state.route.view === "vault" && state.activeVault?.canUndo) {
         ev.preventDefault();
         void undoGraph();
       }
@@ -1720,7 +2620,9 @@ async function bootstrap() {
   connectSSE();
 
   try {
-    await loadVaultList({ selectIfEmpty: true });
+    await Promise.all([loadVaultList(), loadSystemInfo()]);
+    const initialRoute = parseRouteFromHash(window.location.hash);
+    await applyRoute(initialRoute);
   } catch (err) {
     showToast(`初始化失败：${err.message}`, { duration: 5000 });
   }

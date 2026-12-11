@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -194,19 +194,50 @@ describe("packages/moyu-console local server & API", () => {
   let tmpDir;
   let vaultRoot;
   let extraRoot;
+  let peleDataDir;
+  let secretsFile;
+  let botsRoot;
   let instance;
 
   before(async () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), "moyu-console-test-"));
     vaultRoot = path.join(tmpDir, "vault");
     extraRoot = path.join(tmpDir, "research");
+    peleDataDir = path.join(tmpDir, "pele-data");
+    secretsFile = path.join(tmpDir, "secrets", "keys.env");
+    botsRoot = path.join(tmpDir, "orca-bots");
     await mkdir(vaultRoot, { recursive: true });
     await mkdir(extraRoot, { recursive: true });
+    await mkdir(peleDataDir, { recursive: true });
+    await mkdir(path.join(botsRoot, "demo-bot"), { recursive: true });
+    await writeFile(
+      path.join(peleDataDir, "diagrams.json"),
+      JSON.stringify(
+        {
+          version: 1,
+          diagrams: [
+            {
+              id: "d_demo_flow",
+              title: "Demo Architecture Flow",
+              diagramType: "flowchart",
+              mermaid: 'flowchart TD\n  %% PIVOT: B\n  A["Input"] --> B["Core Engine"]\n',
+              updatedAt: "2026-12-10T10:00:00Z",
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
     await seedFixtureVaults(vaultRoot, extraRoot);
 
     instance = await createConsoleServer({
       vaultRoot,
       extraRoots: [extraRoot],
+      peleDataDir,
+      secretsFile,
+      botsRoot,
       repoRoot: REPO_ROOT,
       port: 0,
       host: "127.0.0.1",
@@ -531,13 +562,183 @@ describe("packages/moyu-console local server & API", () => {
     assert.equal(detail.evidence[0].reused_from, "kv-cache-serving");
   });
 
-  it("renders the quiet Tailnet Remote Access card inside the Governance tab only", async () => {
+  it("renders unified moyu Home page with 检索库 hero, plugin links, provider modal, and Tailnet card", async () => {
     const html = await (await fetch(`${instance.url}/`)).text();
+    assert.match(html, /id="view-home" class="home-view active"/);
+    assert.match(html, /id="btn-brand-home"/);
+    assert.match(html, /进入检索库/);
+    assert.match(html, /id="provider-modal"/);
     assert.match(html, /id="tailnet-hub-card"/);
     assert.match(html, /Tailnet 远程接入/);
-    const vaultsSectionEnd = html.indexOf('id="view-system"');
+    assert.doesNotMatch(html, /插件与治理/);
+    assert.doesNotMatch(html, /class="nav-tab"/);
+    const homePos = html.indexOf('id="view-home"');
+    const vaultsPos = html.indexOf('id="view-vaults"');
     const cardPos = html.indexOf('id="tailnet-hub-card"');
-    assert.ok(vaultsSectionEnd > 0 && cardPos > vaultsSectionEnd, "Tailnet card must live strictly inside #view-system");
+    assert.ok(homePos > 0 && cardPos > homePos && cardPos < vaultsPos, "Tailnet card must live inside #view-home");
+  });
+
+  it("serves real interactive pstack, pele, and focus plugin APIs with Pele SVG workflow graphs and path-traversal protection", async () => {
+    // 1. pstack catalog
+    const pstackRes = await fetch(`${instance.url}/api/plugins/pstack`);
+    assert.equal(pstackRes.status, 200);
+    const pstack = await pstackRes.json();
+    assert.equal(pstack.id, "pstack");
+    assert.ok(pstack.playbooks.length >= 26, `expected >=26 playbooks, got ${pstack.playbooks.length}`);
+    assert.ok(pstack.skills.length >= 30);
+    assert.ok(pstack.principles.length >= 20);
+    const qgPb = pstack.playbooks.find((p) => p.id === "question-graph");
+    assert.ok(qgPb && qgPb.titleZh && qgPb.hasGraph);
+
+    // 2. pstack playbook detail with real Pele SVG + markdown
+    const itemRes = await fetch(`${instance.url}/api/plugins/pstack/item/playbook/question-graph?theme=paper`);
+    assert.equal(itemRes.status, 200);
+    const item = await itemRes.json();
+    assert.equal(item.kind, "playbook");
+    assert.equal(item.name, "question-graph");
+    assert.match(item.svg, /<svg\b[^>]*class="pele pele-flowchart"/);
+    assert.match(item.mermaid, /^flowchart TD/);
+    assert.ok(item.markdown.length > 200);
+    assert.equal(item.command, "/poteto-mode question-graph");
+
+    // 3. pstack skill & principle detail
+    const skillRes = await fetch(`${instance.url}/api/plugins/pstack/item/skill/quick-research`);
+    assert.equal(skillRes.status, 200);
+    const skillItem = await skillRes.json();
+    assert.equal(skillItem.kind, "skill");
+    assert.equal(skillItem.command, "/quick-research");
+    assert.ok(skillItem.markdown.length > 100);
+
+    // 4. Path traversal rejection -> HTTP 400
+    for (const badName of ["../README", "../../etc/passwd", "a/b", "..foo"]) {
+      const badRes = await fetch(
+        `${instance.url}/api/plugins/pstack/item/playbook/${encodeURIComponent(badName)}`,
+      );
+      assert.equal(badRes.status, 400, `must reject path traversal "${badName}"`);
+    }
+    const badPeleDiag = await fetch(`${instance.url}/api/plugins/pele/diagrams/${encodeURIComponent("../secret")}`);
+    assert.equal(badPeleDiag.status, 400, "must reject Pele diagram id traversal");
+
+    // 5. pele plugin + live saved diagram preview
+    const peleRes = await fetch(`${instance.url}/api/plugins/pele`);
+    assert.equal(peleRes.status, 200);
+    const pele = await peleRes.json();
+    assert.equal(pele.id, "pele");
+    assert.equal(pele.diagrams.length, 1);
+    assert.equal(pele.diagrams[0].id, "d_demo_flow");
+
+    const diagRes = await fetch(`${instance.url}/api/plugins/pele/diagrams/d_demo_flow?theme=dark`);
+    assert.equal(diagRes.status, 200);
+    const diag = await diagRes.json();
+    assert.equal(diag.id, "d_demo_flow");
+    assert.equal(diag.pivotNode, "B");
+    assert.match(diag.svg, /<svg\b[^>]*data-pele-theme="dark"/);
+
+    // 6. focus plugin detail
+    const focusRes = await fetch(`${instance.url}/api/plugins/focus`);
+    assert.equal(focusRes.status, 200);
+    const focus = await focusRes.json();
+    assert.equal(focus.id, "focus");
+    assert.equal(focus.command, "/project-manager");
+    assert.ok(focus.skillMarkdown.length > 100);
+  });
+
+  it("masks secrets on GET /api/providers and writes/clears keys.env (0600) cleanly via POST /api/providers/:id/config", async () => {
+    const prevExa = process.env.EXA_API_KEY;
+    const rawSecret = "exa_live_super_secret_token_9a2f";
+    try {
+      delete process.env.EXA_API_KEY;
+      await mkdir(path.dirname(secretsFile), { recursive: true, mode: 0o700 });
+      await writeFile(
+        secretsFile,
+        "# User comment must stay intact\nCUSTOM_KEEP=\"hello-world\"\n",
+        { encoding: "utf8", mode: 0o600 },
+      );
+
+      // Save Exa API key
+      const saveRes = await fetch(`${instance.url}/api/providers/exa/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: rawSecret }),
+      });
+      assert.equal(saveRes.status, 200);
+      const saveRawText = await saveRes.text();
+      assert.ok(!saveRawText.includes(rawSecret), "POST config must NEVER echo raw secret");
+      const saveData = JSON.parse(saveRawText);
+      assert.equal(saveData.ok, true);
+      assert.equal(saveData.provider.configured, true);
+      assert.equal(saveData.provider.maskedHint, "exa_••••9a2f");
+      assert.equal(process.env.EXA_API_KEY, rawSecret);
+
+      // Verify file permissions 0600 and preserved unrelated lines
+      const fileStat = await stat(secretsFile);
+      assert.equal(fileStat.mode & 0o777, 0o600);
+      const written = await readFile(secretsFile, "utf8");
+      assert.match(written, /# User comment must stay intact/);
+      assert.match(written, /CUSTOM_KEEP="hello-world"/);
+      assert.match(written, /export EXA_API_KEY="exa_live_super_secret_token_9a2f"/);
+
+      // GET /api/providers must mask secret and never leak raw key
+      const listRes = await fetch(`${instance.url}/api/providers`);
+      assert.equal(listRes.status, 200);
+      const listRaw = await listRes.text();
+      assert.ok(!listRaw.includes(rawSecret), "GET /api/providers must NEVER leak raw secret");
+      const listData = JSON.parse(listRaw);
+      const exa = listData.providers.find((p) => p.id === "exa");
+      assert.equal(exa.configured, true);
+      assert.equal(exa.maskedHint, "exa_••••9a2f");
+
+      // Clear Exa API key
+      const clearRes = await fetch(`${instance.url}/api/providers/exa/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clear: true }),
+      });
+      assert.equal(clearRes.status, 200);
+      const clearData = await clearRes.json();
+      assert.equal(clearData.ok, true);
+      assert.equal(clearData.provider.configured, false);
+      assert.equal(process.env.EXA_API_KEY, undefined);
+
+      const afterClear = await readFile(secretsFile, "utf8");
+      assert.match(afterClear, /CUSTOM_KEEP="hello-world"/);
+      assert.ok(!afterClear.includes("EXA_API_KEY"));
+
+      // Reject unknown provider
+      const badProv = await fetch(`${instance.url}/api/providers/evil/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: "abc" }),
+      });
+      assert.equal(badProv.status, 400);
+    } finally {
+      if (prevExa === undefined) delete process.env.EXA_API_KEY;
+      else process.env.EXA_API_KEY = prevExa;
+    }
+  });
+
+  it("supports one-click Orca bot setup via POST /api/orca/setup against isolated botsRoot", async () => {
+    const badRes = await fetch(`${instance.url}/api/orca/setup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bot: "../escape" }),
+    });
+    assert.equal(badRes.status, 400);
+
+    const okRes = await fetch(`${instance.url}/api/orca/setup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bot: "demo-bot" }),
+    });
+    assert.equal(okRes.status, 200);
+    const data = await okRes.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.result.bot, "demo-bot");
+    const demoBot = data.orca.bots.find((b) => b.name === "demo-bot");
+    assert.ok(demoBot);
+    assert.equal(demoBot.hasMoyu, true);
+    assert.equal(demoBot.hasPstack, true);
+    assert.equal(demoBot.hasPele, true);
   });
 
   it("exposes /api/rpc/{capabilities,recall,search,qgraph,pele,brief} with strict path-traversal rejection", async () => {
@@ -835,6 +1036,20 @@ describe("packages/moyu-console local server & API", () => {
         body: JSON.stringify({ title: "Blocked", slug: "blocked-vault", mermaid: 'flowchart TD\n  Q0(("X"))' }),
       });
       assert.equal(unauthMutate.status, 401);
+
+      const unauthProvider = await fetch(`${authServer.url}/api/providers/exa/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: "blocked-secret" }),
+      });
+      assert.equal(unauthProvider.status, 401);
+
+      const unauthOrca = await fetch(`${authServer.url}/api/orca/setup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bot: "demo-bot" }),
+      });
+      assert.equal(unauthOrca.status, 401);
 
       // Valid Bearer token succeeds everywhere
       const authHeaders = {

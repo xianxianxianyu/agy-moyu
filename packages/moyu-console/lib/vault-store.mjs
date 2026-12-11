@@ -119,6 +119,29 @@ function extractTitleFromReport(reportMd) {
   return null;
 }
 
+function pickCardSubtitle(title, activeNodes, parsed) {
+  const norm = (s) => String(s || "").replace(/[\s：:，,。?？!！\-—()（）]/g, "").toLowerCase();
+  const titleNorm = norm(title);
+  const isNearDup = (text) => {
+    const t = norm(text);
+    if (!t) return true;
+    const prefix = Math.min(10, titleNorm.length, t.length);
+    return t === titleNorm || (prefix >= 6 && titleNorm.slice(0, prefix) === t.slice(0, prefix));
+  };
+  const centerNode =
+    activeNodes.find((n) => n.role === "center") ||
+    activeNodes.find((n) => n.id === parsed.pivotNode) ||
+    activeNodes[0];
+  if (centerNode?.answer_gist && !isNearDup(centerNode.answer_gist)) {
+    return centerNode.answer_gist.trim();
+  }
+  const anyGist = activeNodes.find((n) => n.answer_gist && !isNearDup(n.answer_gist));
+  if (anyGist) return anyGist.answer_gist.trim();
+  const distinctQ = activeNodes.find((n) => n.question && !isNearDup(n.question));
+  if (distinctQ) return distinctQ.question.trim();
+  return centerNode?.question && centerNode.question !== title ? centerNode.question.trim() : "";
+}
+
 function inferVaultTitle(slug, meta, reportMd, parsedGraph) {
   if (meta && typeof meta.title === "string" && meta.title.trim()) {
     return meta.title.trim();
@@ -294,11 +317,13 @@ export class VaultManager {
     const metaPivots = countMetaPivots(meta);
     const pivotCount = Math.max(views.length, metaPivots, parsed.pivotNode ? 1 : 0);
     const title = inferVaultTitle(slug, meta, reportMd, parsed);
+    const centerQuestion = pickCardSubtitle(title, activeNodes, parsed);
     const updatedAt = await computeLatestMtime(vaultPath, views);
 
     return {
       slug,
       title,
+      centerQuestion,
       vaultPath,
       nodesCount: activeNodes.length,
       verifiedCount,
@@ -375,11 +400,13 @@ export class VaultManager {
     }
 
     const title = inferVaultTitle(slug, meta, reportMd, parsed);
+    const centerQuestion = pickCardSubtitle(title, nodes, parsed);
     const updatedAt = await computeLatestMtime(vaultPath, views);
 
     return {
       slug,
       title,
+      centerQuestion,
       vaultPath,
       graphMmd: rawMmd,
       activeMmd,
