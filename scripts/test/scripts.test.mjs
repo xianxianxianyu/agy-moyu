@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const cliPath = path.resolve(__dirname, '..', 'agy-moyu.mjs');
 const repoRoot = path.resolve(__dirname, '..', '..');
 
+import { createConsoleServer } from '../../packages/moyu-console/server.mjs';
 import {
   initKeysFile,
   inspectKeysStatus,
@@ -814,6 +815,128 @@ describe('moyu agent ergonomics (help --agent, Error-as-Hint fix, install CLI bi
         assert.equal(readlinkSync(dest), cliPath);
       }
     } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('moyu MOYU_REMOTE transparent Hub forwarding', () => {
+  const runNodeAsync = (args, env) =>
+    new Promise((resolve) => {
+      execFile(process.execPath, args, { encoding: 'utf8', env }, (err, stdout, stderr) => {
+        resolve({
+          status: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+          stdout: stdout || '',
+          stderr: stderr || '',
+        });
+      });
+    });
+
+  it('forwards recall, qgraph vaults, capabilities, pele render, and brief render transparently via MOYU_REMOTE', async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-remote-fwd-test-'));
+    const vaultRoot = path.join(tmp, 'vault');
+    const v1 = path.join(vaultRoot, 'tailnet-hub-test');
+    mkdirSync(v1, { recursive: true });
+    writeFileSync(
+      path.join(v1, 'graph.mmd'),
+      'flowchart TD\n  Q0(("Tailnet Hub 远程协同"))\n  Q1["MOYU_REMOTE 透明转发如何工作？"] -->|"路由机制"| Q0\n',
+      'utf8'
+    );
+    writeFileSync(
+      path.join(v1, 'nodes.jsonl'),
+      JSON.stringify({
+        id: 'Q1',
+        question: 'MOYU_REMOTE 透明转发如何工作？',
+        role: 'up',
+        status: 'verified',
+        answer_gist: 'CLI 检测到 MOYU_REMOTE 后直接通过 HTTP RPC 转发至中心 Hub。',
+        evidence_ids: [],
+      }) + '\n',
+      'utf8'
+    );
+
+    const hub = await createConsoleServer({
+      vaultRoot,
+      repoRoot,
+      port: 0,
+      host: '127.0.0.1',
+      watch: false,
+      token: 'fwd-test-token',
+    });
+
+    try {
+      const remoteEnv = {
+        ...process.env,
+        HOME: tmp,
+        MOYU_REMOTE: hub.url,
+        MOYU_HUB_TOKEN: 'fwd-test-token',
+      };
+
+      // 1. capabilities --json over HTTP
+      const capRes = await runNodeAsync([cliPath, 'capabilities', '--json'], remoteEnv);
+      assert.equal(capRes.status, 0, capRes.stderr || capRes.stdout);
+      const cap = JSON.parse(capRes.stdout);
+      assert.equal(cap.ok, true);
+      assert.equal(cap.hub, true);
+
+      // 2. recall over HTTP
+      const recRes = await runNodeAsync([cliPath, 'recall', 'MOYU_REMOTE 透明转发', '--top', '3'], remoteEnv);
+      assert.equal(recRes.status, 0, recRes.stderr || recRes.stdout);
+      const rec = JSON.parse(recRes.stdout);
+      assert.equal(rec.ok, true);
+      assert.equal(rec.hits[0].vault_slug, 'tailnet-hub-test');
+      assert.equal(rec.hits[0].node_id, 'Q1');
+
+      // 3. qgraph vaults over HTTP
+      const qgRes = await runNodeAsync([cliPath, 'qgraph', 'vaults'], remoteEnv);
+      assert.equal(qgRes.status, 0, qgRes.stderr || qgRes.stdout);
+      const qg = JSON.parse(qgRes.stdout);
+      assert.equal(qg.ok, true);
+      assert.ok(qg.vaults.some((v) => v.slug === 'tailnet-hub-test'));
+
+      // 4. pele render over HTTP writes local output file
+      const mmdPath = path.join(tmp, 'diagram.mmd');
+      const outSvg = path.join(tmp, 'diagram.svg');
+      writeFileSync(mmdPath, 'flowchart TD\n  A["Client"] --> B["Hub"]\n', 'utf8');
+      const peleRes = await runNodeAsync(
+        [cliPath, 'pele', 'render', '--file', mmdPath, '--format', 'svg', '--out', outSvg],
+        remoteEnv
+      );
+      assert.equal(peleRes.status, 0, peleRes.stderr || peleRes.stdout);
+      const peleJson = JSON.parse(peleRes.stdout);
+      assert.equal(peleJson.ok, true);
+      assert.ok(readFileSync(outSvg, 'utf8').includes('<svg'));
+
+      // 5. brief render over HTTP writes local HTML
+      const mdPath = path.join(tmp, 'report.md');
+      const outHtml = path.join(tmp, 'brief.html');
+      writeFileSync(mdPath, '# Remote Brief\n\nAll good.\n', 'utf8');
+      const briefRes = await runNodeAsync(
+        [cliPath, 'brief', 'render', '--input', mdPath, '--store', 'tailnet-hub-test', '--target', 'orca-visual', '--out', outHtml],
+        remoteEnv
+      );
+      assert.equal(briefRes.status, 0, briefRes.stderr || briefRes.stdout);
+      const briefJson = JSON.parse(briefRes.stdout);
+      assert.equal(briefJson.ok, true);
+      assert.ok(readFileSync(outHtml, 'utf8').includes('<!doctype html>'));
+
+      // 6. Unauthorized token returns exit 1 + clean JSON
+      const unauthRes = await runNodeAsync([cliPath, 'recall', 'MOYU_REMOTE'], {
+        ...remoteEnv,
+        MOYU_HUB_TOKEN: 'wrong',
+      });
+      assert.notEqual(unauthRes.status, 0);
+      const unauthJson = JSON.parse(unauthRes.stdout);
+      assert.equal(unauthJson.ok, false);
+      assert.equal(unauthJson.error, 'Unauthorized');
+
+      // 7. `moyu ui --help` advertises --token and --tailscale
+      const uiHelp = await runNodeAsync([cliPath, 'ui', '--help'], process.env);
+      assert.equal(uiHelp.status, 0, uiHelp.stderr);
+      assert.match(uiHelp.stdout, /--token/);
+      assert.match(uiHelp.stdout, /--tailscale/);
+    } finally {
+      await hub.close();
       rmSync(tmp, { recursive: true, force: true });
     }
   });

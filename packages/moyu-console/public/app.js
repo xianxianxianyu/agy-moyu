@@ -142,6 +142,8 @@ const el = {
   playbookGrid: document.getElementById("playbook-grid"),
   orcaRootHint: document.getElementById("orca-root-hint"),
   orcaTableWrap: document.getElementById("orca-table-wrap"),
+  tailnetAuthHint: document.getElementById("tailnet-auth-hint"),
+  tailnetHubCard: document.getElementById("tailnet-hub-card"),
 
   // Modals & Toast
   searchModal: document.getElementById("search-modal"),
@@ -1087,6 +1089,9 @@ function renderSystemView() {
   // Playbooks
   renderPlaybooksGrid();
 
+  // Tailnet Remote Access Card
+  renderTailnetHubCard(info.hub || {});
+
   // Orca Bots
   const orca = info.orca || { bots: [] };
   el.orcaRootHint.textContent = orca.botsRoot || "~/.orca/bots";
@@ -1156,6 +1161,45 @@ function renderPlaybooksGrid() {
       </div>`,
     )
     .join("");
+}
+
+function renderTailnetHubCard(hubInfo = {}) {
+  if (!el.tailnetHubCard) return;
+  const origin = window.location.origin.replace(/\/+$/, "");
+  const installCmd = `curl -fsSL ${origin}/client/install.sh | sh`;
+  const mcpUrl = `${origin}/mcp`;
+
+  if (el.tailnetAuthHint) {
+    el.tailnetAuthHint.textContent = hubInfo.authRequired
+      ? "Bearer Token 已启用 · API Keys 仅保留在本机 Hub"
+      : "Tailnet 免密模式 · API Keys 仅保留在本机 Hub";
+  }
+
+  const rows = [
+    { label: "Web / Hub 地址", value: origin, copyMsg: "已复制 Hub 地址" },
+    { label: "远程 CLI 一键安装", value: installCmd, copyMsg: "已复制安装命令" },
+    { label: "远程 MCP 地址", value: mcpUrl, copyMsg: "已复制 MCP 地址" },
+  ];
+
+  el.tailnetHubCard.innerHTML = rows
+    .map(
+      (row, idx) => `
+      <div class="hub-connect-row">
+        <span class="hub-connect-label">${escapeHtml(row.label)}</span>
+        <div class="hub-connect-value-wrap">
+          <code class="mono hub-connect-code">${escapeHtml(row.value)}</code>
+          <button class="btn sm" type="button" data-hub-copy="${idx}">复制</button>
+        </div>
+      </div>`,
+    )
+    .join("");
+
+  el.tailnetHubCard.querySelectorAll("[data-hub-copy]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const item = rows[Number(btn.dataset.hubCopy)];
+      if (item) void copyText(item.value, item.copyMsg);
+    });
+  });
 }
 
 /* ==========================================================================

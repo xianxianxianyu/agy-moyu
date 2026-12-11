@@ -1,9 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+
+function runAsync(bin, args, opts = {}) {
+  return new Promise((resolve) => {
+    execFile(bin, args, { encoding: "utf8", ...opts }, (err, stdout, stderr) => {
+      resolve({
+        status: err ? (typeof err.code === "number" ? err.code : 1) : 0,
+        stdout: stdout || "",
+        stderr: stderr || "",
+      });
+    });
+  });
+}
 
 import { createConsoleServer } from "../server.mjs";
 
@@ -515,5 +529,521 @@ describe("packages/moyu-console local server & API", () => {
     assert.equal(detail.reusedCount, 1);
     assert.equal(detail.evidence[0].reused_from_vault, "kv-cache-serving");
     assert.equal(detail.evidence[0].reused_from, "kv-cache-serving");
+  });
+
+  it("renders the quiet Tailnet Remote Access card inside the Governance tab only", async () => {
+    const html = await (await fetch(`${instance.url}/`)).text();
+    assert.match(html, /id="tailnet-hub-card"/);
+    assert.match(html, /Tailnet 远程接入/);
+    const vaultsSectionEnd = html.indexOf('id="view-system"');
+    const cardPos = html.indexOf('id="tailnet-hub-card"');
+    assert.ok(vaultsSectionEnd > 0 && cardPos > vaultsSectionEnd, "Tailnet card must live strictly inside #view-system");
+  });
+
+  it("exposes /api/rpc/{capabilities,recall,search,qgraph,pele,brief} with strict path-traversal rejection", async () => {
+    // 1. capabilities
+    const capRes = await fetch(`${instance.url}/api/rpc/capabilities`);
+    assert.equal(capRes.status, 200);
+    const cap = await capRes.json();
+    assert.equal(cap.ok, true);
+    assert.equal(cap.hub, true);
+    assert.ok(cap.endpoints.includes("/api/rpc/recall"));
+    assert.ok(cap.endpoints.includes("/mcp"));
+    assert.ok(cap.endpoints.includes("/client/moyu"));
+    assert.ok(cap.endpoints.includes("/client/install.sh"));
+
+    // 2. recall (JSON & text)
+    const recRes = await fetch(`${instance.url}/api/rpc/recall`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: "PagedAttention RadixAttention", top: 3, text: true }),
+    });
+    assert.equal(recRes.status, 200);
+    const rec = await recRes.json();
+    assert.equal(rec.ok, true);
+    assert.ok(rec.hits.length >= 1);
+    assert.equal(rec.hits[0].vault_slug, "kv-cache-serving");
+    assert.match(rec.text, /kv-cache-serving/);
+
+    // 3. search read (zero-network verbatim drill-down)
+    const readRes = await fetch(`${instance.url}/api/rpc/search`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subcommand: "read",
+        slug: "kv-cache-serving",
+        id: "E01",
+        goal: "PagedAttention memory waste",
+      }),
+    });
+    assert.equal(readRes.status, 200);
+    const readData = await readRes.json();
+    assert.equal(readData.ok, true);
+    assert.equal(readData.matched, 1);
+    assert.match(readData.items[0].snippet, /PagedAttention/);
+
+    // 4. Path traversal rejection -> HTTP 400
+    for (const badSlug of ["../outside", "foo/../bar", "/etc/passwd", "/tmp/evil-escape"]) {
+      const badSearch = await fetch(`${instance.url}/api/rpc/search`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subcommand: "read", slug: badSlug, id: "E01", goal: "test" }),
+      });
+      assert.equal(badSearch.status, 400, `search read must reject ${badSlug}`);
+
+      const badQg = await fetch(`${instance.url}/api/rpc/qgraph`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subcommand: "index", slug: badSlug }),
+      });
+      assert.equal(badQg.status, 400, `qgraph must reject ${badSlug}`);
+
+      const badBrief = await fetch(`${instance.url}/api/rpc/brief`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reportMd: "# Hi", slug: badSlug, target: "orca-visual" }),
+      });
+      assert.equal(badBrief.status, 400, `brief must reject ${badSlug}`);
+    }
+
+    // 5. qgraph: vaults, sync (inline mermaid), plan, record, index, pivot, check-report (inline reportMd)
+    const vaultsRes = await fetch(`${instance.url}/api/rpc/qgraph`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ subcommand: "vaults" }),
+    });
+    assert.equal(vaultsRes.status, 200);
+    const vaultsData = await vaultsRes.json();
+    assert.equal(vaultsData.ok, true);
+    assert.ok(vaultsData.vaults.some((v) => v.slug === "kv-cache-serving"));
+
+    const syncRes = await fetch(`${instance.url}/api/rpc/qgraph`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subcommand: "sync",
+        slug: "rpc-sync-vault",
+        mermaid: 'flowchart TD\n  Q0(("Tailnet Hub 架构设计"))\n  Q1["零依赖客户端如何分发？"] -->|"部署约束"| Q0\n',
+      }),
+    });
+    assert.equal(syncRes.status, 200);
+    const syncData = await syncRes.json();
+    assert.equal(syncData.ok, true);
+    assert.equal(syncData.nodes_total, 2);
+
+    const recordRes = await fetch(`${instance.url}/api/rpc/qgraph`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subcommand: "record",
+        slug: "rpc-sync-vault",
+        id: "Q1",
+        gist: "通过 /client/moyu 分发纯 Python 标准库客户端即可覆盖 macOS 与 Linux。",
+        status: "verified",
+      }),
+    });
+    assert.equal(recordRes.status, 200);
+    assert.equal((await recordRes.json()).ok, true);
+
+    const checkRes = await fetch(`${instance.url}/api/rpc/qgraph`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subcommand: "check-report",
+        slug: "rpc-sync-vault",
+        reportMd: "# Tailnet Hub 架构总结\n\n采用零依赖客户端分发，API Keys 始终保留在中心节点。\n",
+      }),
+    });
+    assert.equal(checkRes.status, 200);
+    const checkData = await checkRes.json();
+    assert.equal(checkData.ok, true);
+
+    // 6. pele render & edit
+    const peleSvgRes = await fetch(`${instance.url}/api/rpc/pele`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subcommand: "render",
+        mermaid: 'flowchart TD\n  Q0(("Hub"))\n  Q1["Peer"] --> Q0\n',
+        format: "svg",
+        theme: "paper",
+      }),
+    });
+    assert.equal(peleSvgRes.status, 200);
+    const peleSvg = await peleSvgRes.json();
+    assert.equal(peleSvg.ok, true);
+    assert.equal(peleSvg.format, "svg");
+    assert.ok(peleSvg.content.includes("<svg"));
+    assert.equal(peleSvg.nodeCount, 2);
+
+    const peleEditRes = await fetch(`${instance.url}/api/rpc/pele`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subcommand: "edit",
+        mermaid: 'flowchart TD\n  Q0(("Hub"))\n  Q1["Peer"] --> Q0\n',
+        op: "update",
+        node: "Q1",
+        label: "Linux Peer",
+      }),
+    });
+    assert.equal(peleEditRes.status, 200);
+    const peleEdit = await peleEditRes.json();
+    assert.equal(peleEdit.ok, true);
+    assert.match(peleEdit.mermaid, /Linux Peer/);
+
+    // 7. brief render
+    const briefRes = await fetch(`${instance.url}/api/rpc/brief`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        reportMd: "# Hub Brief\n\n- 零密钥泄露\n- 低延迟召回\n",
+        slug: "kv-cache-serving",
+        target: "orca-visual",
+      }),
+    });
+    assert.equal(briefRes.status, 200);
+    const briefData = await briefRes.json();
+    assert.equal(briefData.ok, true);
+    assert.equal(briefData.target, "orca-visual");
+    assert.ok(briefData.html.includes("<!doctype html>"));
+    assert.ok(briefData.bytes > 0 && briefData.bytes < 512 * 1024);
+  });
+
+  it("handles Streamable HTTP JSON-RPC 2.0 MCP at POST /mcp with exactly 3 coarse-grained tools", async () => {
+    const mcpPost = async (body) =>
+      fetch(`${instance.url}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    // initialize
+    const initRes = await mcpPost({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2025-03-26", clientInfo: { name: "test-client", version: "1.0" } },
+    });
+    assert.equal(initRes.status, 200);
+    const initJson = await initRes.json();
+    assert.equal(initJson.jsonrpc, "2.0");
+    assert.equal(initJson.id, 1);
+    assert.equal(initJson.result.serverInfo.name, "moyu-hub");
+    assert.ok(initJson.result.capabilities.tools);
+
+    // notifications/initialized
+    const notifRes = await mcpPost({
+      jsonrpc: "2.0",
+      method: "notifications/initialized",
+    });
+    assert.equal(notifRes.status, 202);
+
+    // tools/list (must expose strictly 3 tools)
+    const listRes = await mcpPost({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    assert.equal(listRes.status, 200);
+    const listJson = await listRes.json();
+    assert.equal(listJson.result.tools.length, 3);
+    assert.deepEqual(
+      listJson.result.tools.map((t) => t.name),
+      ["moyu_recall", "moyu_search", "moyu_qgraph"],
+    );
+
+    // tools/call -> moyu_recall
+    const recallRes = await mcpPost({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "moyu_recall", arguments: { query: "RadixAttention", top: 2 } },
+    });
+    assert.equal(recallRes.status, 200);
+    const recallJson = await recallRes.json();
+    assert.equal(recallJson.result.content[0].type, "text");
+    const recallParsed = JSON.parse(recallJson.result.content[0].text);
+    assert.equal(recallParsed.ok, true);
+    assert.equal(recallParsed.hits[0].vault_slug, "kv-cache-serving");
+
+    // tools/call -> moyu_qgraph (vaults + pivot)
+    const qgRes = await mcpPost({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "moyu_qgraph", arguments: { action: "vaults" } },
+    });
+    assert.equal(qgRes.status, 200);
+    const qgParsed = JSON.parse((await qgRes.json()).result.content[0].text);
+    assert.equal(qgParsed.ok, true);
+    assert.ok(qgParsed.vaults.some((v) => v.slug === "kv-cache-serving"));
+
+    const pivRes = await mcpPost({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "moyu_qgraph", arguments: { action: "pivot", slug: "kv-cache-serving", node: "Q5" } },
+    });
+    assert.equal(pivRes.status, 200);
+    const pivParsed = JSON.parse((await pivRes.json()).result.content[0].text);
+    assert.equal(pivParsed.ok, true);
+    assert.equal(pivParsed.focal_node.id, "Q5");
+
+    // Unknown tool & method return JSON-RPC errors
+    const badTool = await (
+      await mcpPost({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "nonexistent", arguments: {} } })
+    ).json();
+    assert.equal(badTool.error.code, -32602);
+
+    const badMethod = await (await mcpPost({ jsonrpc: "2.0", id: 7, method: "unknown/method" })).json();
+    assert.equal(badMethod.error.code, -32601);
+  });
+
+  it("enforces optional Bearer token on /api/rpc/*, /mcp, and mutating /api/vaults/* while keeping /, /client/* open", async () => {
+    const authServer = await createConsoleServer({
+      vaultRoot,
+      extraRoots: [extraRoot],
+      repoRoot: REPO_ROOT,
+      port: 0,
+      host: "127.0.0.1",
+      watch: false,
+      token: "tailnet-secret-xyz",
+    });
+
+    try {
+      // Static & client distribution stay accessible without token
+      assert.equal((await fetch(`${authServer.url}/`)).status, 200);
+      assert.equal((await fetch(`${authServer.url}/client/moyu`)).status, 200);
+      assert.equal((await fetch(`${authServer.url}/client/install.sh`)).status, 200);
+      assert.equal((await fetch(`${authServer.url}/client/SKILL.md`)).status, 200);
+
+      // Protected routes reject missing or wrong Bearer token with 401
+      const unauthCap = await fetch(`${authServer.url}/api/rpc/capabilities`);
+      assert.equal(unauthCap.status, 401);
+      assert.deepEqual(await unauthCap.json(), { ok: false, error: "Unauthorized" });
+
+      const wrongTokMcp = await fetch(`${authServer.url}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer wrong-token",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      assert.equal(wrongTokMcp.status, 401);
+
+      const unauthMutate = await fetch(`${authServer.url}/api/vaults`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "Blocked", slug: "blocked-vault", mermaid: 'flowchart TD\n  Q0(("X"))' }),
+      });
+      assert.equal(unauthMutate.status, 401);
+
+      // Valid Bearer token succeeds everywhere
+      const authHeaders = {
+        "Content-Type": "application/json",
+        Authorization: "Bearer tailnet-secret-xyz",
+      };
+      const okCap = await fetch(`${authServer.url}/api/rpc/capabilities`, { headers: authHeaders });
+      assert.equal(okCap.status, 200);
+      assert.equal((await okCap.json()).auth_required, true);
+
+      const okMcp = await fetch(`${authServer.url}/mcp`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      assert.equal(okMcp.status, 200);
+      assert.equal((await okMcp.json()).result.tools.length, 3);
+    } finally {
+      await authServer.close();
+    }
+  });
+
+  it("distributes working zero-dep Python /client/moyu, valid sh /client/install.sh, and /client/SKILL.md", async () => {
+    // 1. Dynamic origin derivation via X-Forwarded-Proto + Host (using http.get so Host header is sent verbatim)
+    const fwdInstallText = await new Promise((resolve, reject) => {
+      const req = http.get(
+        {
+          hostname: "127.0.0.1",
+          port: instance.port,
+          path: "/client/install.sh",
+          headers: {
+            "X-Forwarded-Proto": "https",
+            Host: "mac-mini.tail1234.ts.net:3847",
+          },
+        },
+        (res) => {
+          assert.equal(res.statusCode, 200);
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        },
+      );
+      req.on("error", reject);
+    });
+    assert.match(fwdInstallText, /HUB_ORIGIN='https:\/\/mac-mini\.tail1234\.ts\.net:3847'/);
+
+    // 2. Validate install.sh syntax via `sh -n` and check SKILL.md
+    const clientTmp = await mkdtemp(path.join(os.tmpdir(), "moyu-remote-client-test-"));
+    try {
+      const installPath = path.join(clientTmp, "install.sh");
+      await writeFile(installPath, fwdInstallText, "utf8");
+      const shCheck = await runAsync("sh", ["-n", installPath]);
+      assert.equal(shCheck.status, 0, shCheck.stderr);
+
+      const skillRes = await fetch(`${instance.url}/client/SKILL.md`);
+      assert.equal(skillRes.status, 200);
+      const skillText = await skillRes.text();
+      assert.match(skillText, /name:\s*moyu-cli/);
+      assert.match(skillText, /moyu recall/);
+
+      // 3. Download /client/moyu and execute with python3 against the live ephemeral Hub!
+      const moyuRes = await fetch(`${instance.url}/client/moyu`);
+      assert.equal(moyuRes.status, 200);
+      const moyuPy = await moyuRes.text();
+      const moyuBin = path.join(clientTmp, "moyu");
+      await writeFile(moyuBin, moyuPy, "utf8");
+      await chmod(moyuBin, 0o755);
+
+      const cleanEnv = { ...process.env, HOME: clientTmp };
+      delete cleanEnv.MOYU_REMOTE;
+      delete cleanEnv.MOYU_HUB_TOKEN;
+
+      const runPy = (args) =>
+        runAsync(process.env.PYTHON || "python3", [moyuBin, ...args], {
+          env: cleanEnv,
+        });
+
+      // help --agent
+      const helpRes = await runPy(["help", "--agent"]);
+      assert.equal(helpRes.status, 0, helpRes.stderr);
+      assert.ok(helpRes.stdout.includes(instance.url));
+      assert.ok(helpRes.stdout.includes("moyu recall"));
+
+      // capabilities --json (uses baked-in origin automatically!)
+      const capRes = await runPy(["capabilities", "--json"]);
+      assert.equal(capRes.status, 0, capRes.stderr || capRes.stdout);
+      const capJson = JSON.parse(capRes.stdout);
+      assert.equal(capJson.ok, true);
+      assert.equal(capJson.hub, true);
+
+      // recall
+      const recRes = await runPy(["recall", "PagedAttention", "--top", "2"]);
+      assert.equal(recRes.status, 0, recRes.stderr || recRes.stdout);
+      const recJson = JSON.parse(recRes.stdout);
+      assert.equal(recJson.ok, true);
+      assert.equal(recJson.hits[0].vault_slug, "kv-cache-serving");
+
+      // qgraph vaults
+      const vaultsRes = await runPy(["qgraph", "vaults"]);
+      assert.equal(vaultsRes.status, 0, vaultsRes.stderr || vaultsRes.stdout);
+      const vaultsJson = JSON.parse(vaultsRes.stdout);
+      assert.equal(vaultsJson.ok, true);
+      assert.ok(vaultsJson.vaults.some((v) => v.slug === "kv-cache-serving"));
+
+      // pele render --file ... --out ...
+      const localMmd = path.join(clientTmp, "sample.mmd");
+      const outSvg = path.join(clientTmp, "out", "sample.svg");
+      await writeFile(localMmd, 'flowchart TD\n  Q0(("Remote Render"))\n  Q1["Check"] --> Q0\n', "utf8");
+
+      const peleRes = await runPy(["pele", "render", "--file", localMmd, "--format", "svg", "--out", outSvg]);
+      assert.equal(peleRes.status, 0, peleRes.stderr || peleRes.stdout);
+      const peleReceipt = JSON.parse(peleRes.stdout);
+      assert.equal(peleReceipt.ok, true);
+      assert.equal(peleReceipt.format, "svg");
+      assert.equal(peleReceipt.nodeCount, 2);
+      const writtenSvg = await readFile(outSvg, "utf8");
+      assert.ok(writtenSvg.includes("<svg"));
+
+      // pele edit --file updates local file cleanly
+      const editRes = await runPy([
+        "pele",
+        "edit",
+        "--file",
+        localMmd,
+        "--op",
+        "update",
+        "--node",
+        "Q1",
+        "--label",
+        "Updated Remote Check",
+      ]);
+      assert.equal(editRes.status, 0, editRes.stderr || editRes.stdout);
+      assert.match(await readFile(localMmd, "utf8"), /Updated Remote Check/);
+
+      // search read over remote Python CLI
+      const readRes = await runPy([
+        "search",
+        "read",
+        "--store",
+        "~/.moyu/vault/kv-cache-serving",
+        "--id",
+        "E01",
+        "--goal",
+        "PagedAttention",
+      ]);
+      assert.equal(readRes.status, 0, readRes.stderr || readRes.stdout);
+      const readJson = JSON.parse(readRes.stdout);
+      assert.equal(readJson.ok, true);
+      assert.equal(readJson.matched, 1);
+
+      // brief render over remote Python CLI
+      const localReport = path.join(clientTmp, "remote-report.md");
+      const outBrief = path.join(clientTmp, "out", "remote-brief.html");
+      await writeFile(localReport, "# Remote Brief\n\nRendered via Hub.\n", "utf8");
+      const briefRes = await runPy([
+        "brief",
+        "render",
+        "--input",
+        localReport,
+        "--store",
+        "kv-cache-serving",
+        "--target",
+        "orca-visual",
+        "--out",
+        outBrief,
+      ]);
+      assert.equal(briefRes.status, 0, briefRes.stderr || briefRes.stdout);
+      const briefJson = JSON.parse(briefRes.stdout);
+      assert.equal(briefJson.ok, true);
+      assert.ok((await readFile(outBrief, "utf8")).includes("<!doctype html>"));
+
+      // Error-as-Hint contract preserved on bad args
+      const badRes = await runPy(["recall"]);
+      assert.notEqual(badRes.status, 0);
+      const badJson = JSON.parse(badRes.stdout);
+      assert.equal(badJson.ok, false);
+      assert.ok(badJson.fix.startsWith("moyu "));
+
+      // 4. End-to-end execution of /client/install.sh in an isolated temp HOME
+      const installHome = path.join(clientTmp, "install-home");
+      await mkdir(path.join(installHome, ".moyu"), { recursive: true });
+      await mkdir(path.join(installHome, ".claude", "skills"), { recursive: true });
+      await mkdir(path.join(installHome, ".orca", "bots", "demo", "skills"), { recursive: true });
+      await writeFile(
+        path.join(installHome, ".moyu", "config.json"),
+        JSON.stringify({ token: "preserve-me" }, null, 2),
+        "utf8",
+      );
+
+      const liveInstallScript = await (await fetch(`${instance.url}/client/install.sh`)).text();
+      const liveInstallPath = path.join(clientTmp, "live-install.sh");
+      await writeFile(liveInstallPath, liveInstallScript, "utf8");
+      const instRun = await runAsync("sh", [liveInstallPath], {
+        env: { ...process.env, HOME: installHome },
+      });
+      assert.equal(instRun.status, 0, instRun.stderr || instRun.stdout);
+      assert.match(instRun.stdout, /Smoke check passed!/);
+
+      const savedCfg = JSON.parse(await readFile(path.join(installHome, ".moyu", "config.json"), "utf8"));
+      assert.equal(savedCfg.remote, instance.url);
+      assert.equal(savedCfg.token, "preserve-me");
+
+      const claudeLink = path.join(installHome, ".claude", "skills", "moyu-cli");
+      const orcaLink = path.join(installHome, ".orca", "bots", "demo", "skills", "moyu-cli");
+      assert.equal((await lstat(claudeLink)).isSymbolicLink(), true);
+      assert.equal((await lstat(orcaLink)).isSymbolicLink(), true);
+      assert.equal(await readlink(claudeLink), path.join(installHome, ".moyu", "skills", "moyu-cli"));
+    } finally {
+      await rm(clientTmp, { recursive: true, force: true });
+    }
   });
 });

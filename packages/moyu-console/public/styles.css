@@ -2014,6 +2014,47 @@ kbd {
   border-bottom: none;
 }
 
+.hub-connect-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.hub-connect-row {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.hub-connect-row:last-child {
+  border-bottom: none;
+}
+
+.hub-connect-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg-secondary);
+}
+
+.hub-connect-value-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hub-connect-code {
+  font-size: 12px;
+  color: var(--fg);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
 /* ==========================================================================
    Modals (⌘K Search Palette & New Vault) + Toast
    ========================================================================== */

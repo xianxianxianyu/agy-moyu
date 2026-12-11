@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { timingSafeEqual } from "node:crypto";
 import { existsSync, watch as fsWatch } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import http from "node:http";
@@ -7,6 +8,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { createHubRpc } from "./lib/hub-rpc.mjs";
+import { createMcpHandler } from "./lib/mcp-handler.mjs";
+import {
+  deriveHubOrigin,
+  readClientSkillMarkdown,
+  renderInstallScript,
+  renderRemoteMoyuScript,
+} from "./lib/remote-client.mjs";
 import { getSystemStatus } from "./lib/system-info.mjs";
 import { expandHome, isValidSlug, VaultManager } from "./lib/vault-store.mjs";
 
@@ -37,8 +46,36 @@ function sendJson(res, statusCode, data) {
 
 function sendError(res, err) {
   const status = Number.isInteger(err?.statusCode) ? err.statusCode : 500;
+  if (err?.payload && typeof err.payload === "object") {
+    sendJson(res, status, err.payload);
+    return;
+  }
   const message = err instanceof Error ? err.message : String(err || "Internal server error");
-  sendJson(res, status, { error: message });
+  sendJson(res, status, { ok: false, error: message });
+}
+
+function verifyBearerToken(req, expectedToken) {
+  if (!expectedToken) return true;
+  const auth = String(req.headers.authorization || "");
+  if (!auth.startsWith("Bearer ")) return false;
+  const provided = auth.slice("Bearer ".length).trim();
+  const expectedBuf = Buffer.from(expectedToken, "utf8");
+  const providedBuf = Buffer.from(provided, "utf8");
+  if (expectedBuf.length !== providedBuf.length) return false;
+  return timingSafeEqual(expectedBuf, providedBuf);
+}
+
+function requiresAuth(method, pathname) {
+  if (pathname === "/mcp" || pathname.startsWith("/api/rpc/")) {
+    return true;
+  }
+  if (
+    (method === "POST" || method === "PUT" || method === "DELETE") &&
+    (pathname === "/api/vaults" || pathname.startsWith("/api/vaults/"))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 async function readJsonBody(req) {
@@ -124,9 +161,13 @@ export async function createConsoleServer(options = {}) {
   const repoRoot = path.resolve(options.repoRoot || DEFAULT_REPO_ROOT);
   const vaultRoot = expandHome(options.vaultRoot || path.join(os.homedir(), ".moyu", "vault"));
   const extraRoots = (options.extraRoots || []).filter(Boolean).map((r) => expandHome(r));
+  const peleDataDir = options.peleDataDir ? expandHome(options.peleDataDir) : undefined;
   const host = options.host || "127.0.0.1";
   const requestedPort = options.port !== undefined ? Number(options.port) : 3847;
   const watchEnabled = options.watch !== false;
+  const token = String(
+    options.token !== undefined ? options.token : process.env.MOYU_HUB_TOKEN || "",
+  ).trim();
 
   const vaults = new VaultManager({ vaultRoot, extraRoots, repoRoot });
   const sseClients = new Set();
@@ -141,6 +182,15 @@ export async function createConsoleServer(options = {}) {
       }
     }
   }
+
+  const hubRpc = createHubRpc({
+    repoRoot,
+    vaultRoot,
+    peleDataDir,
+    token,
+    broadcast,
+  });
+  const mcpHandler = createMcpHandler(hubRpc);
 
   // Debounced live file watcher + lightweight fallback polling
   const watchers = [];
@@ -224,9 +274,139 @@ export async function createConsoleServer(options = {}) {
     heartbeatTimer.unref?.();
   }
 
+  let actualPort = requestedPort;
+
+  async function handleClientDistribution(req, res, pathname) {
+    const method = (req.method || "GET").toUpperCase();
+    if (method !== "GET" && method !== "HEAD") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+
+    const origin = deriveHubOrigin(req, actualPort);
+    if (pathname === "/client/moyu") {
+      const script = renderRemoteMoyuScript(origin);
+      res.writeHead(200, {
+        "Content-Type": "text/x-python; charset=utf-8",
+        "Content-Disposition": 'inline; filename="moyu"',
+        "Cache-Control": "no-store",
+      });
+      res.end(method === "HEAD" ? "" : script);
+      return;
+    }
+
+    if (pathname === "/client/SKILL.md") {
+      const md = await readClientSkillMarkdown(repoRoot);
+      res.writeHead(200, {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(method === "HEAD" ? "" : md);
+      return;
+    }
+
+    if (pathname === "/client/install.sh") {
+      const script = renderInstallScript(origin);
+      res.writeHead(200, {
+        "Content-Type": "text/x-sh; charset=utf-8",
+        "Content-Disposition": 'inline; filename="install.sh"',
+        "Cache-Control": "no-store",
+      });
+      res.end(method === "HEAD" ? "" : script);
+      return;
+    }
+
+    sendJson(res, 404, { ok: false, error: `Unknown client distribution path: ${pathname}` });
+  }
+
+  async function handleMcpEndpoint(req, res) {
+    const method = (req.method || "POST").toUpperCase();
+    if (method !== "POST") {
+      sendJson(res, 405, {
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: "MCP endpoint accepts POST JSON-RPC 2.0 requests." },
+      });
+      return;
+    }
+
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      const code = err?.statusCode === 413 ? 413 : 400;
+      sendJson(res, code, {
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32700, message: err instanceof Error ? err.message : "Parse error" },
+      });
+      return;
+    }
+
+    const result = await mcpHandler.handleRequest(body);
+    if (result.body === null) {
+      res.writeHead(result.statusCode || 202, { "Cache-Control": "no-store" });
+      res.end();
+      return;
+    }
+    sendJson(res, result.statusCode || 200, result.body);
+  }
+
+  async function handleRpc(req, res, pathname) {
+    const method = (req.method || "GET").toUpperCase();
+
+    if (method === "GET" && pathname === "/api/rpc/capabilities") {
+      const out = hubRpc.handleCapabilities();
+      sendJson(res, out.statusCode, out.body);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/rpc/recall") {
+      const body = await readJsonBody(req);
+      const out = hubRpc.handleRecall(body);
+      sendJson(res, out.statusCode, out.body);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/rpc/search") {
+      const body = await readJsonBody(req);
+      const out = await hubRpc.handleSearch(body);
+      sendJson(res, out.statusCode, out.body);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/rpc/qgraph") {
+      const body = await readJsonBody(req);
+      const out = await hubRpc.handleQgraph(body);
+      sendJson(res, out.statusCode, out.body);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/rpc/pele") {
+      const body = await readJsonBody(req);
+      const out = await hubRpc.handlePele(body);
+      sendJson(res, out.statusCode, out.body);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/rpc/brief") {
+      const body = await readJsonBody(req);
+      const out = await hubRpc.handleBrief(body);
+      sendJson(res, out.statusCode, out.body);
+      return;
+    }
+
+    sendJson(res, 404, { ok: false, error: `Unknown RPC route: ${method} ${pathname}` });
+  }
+
   async function handleApi(req, res, parsedUrl) {
     const pathname = parsedUrl.pathname;
     const method = (req.method || "GET").toUpperCase();
+
+    if (pathname.startsWith("/api/rpc/")) {
+      await handleRpc(req, res, pathname);
+      return;
+    }
 
     // SSE stream
     if (method === "GET" && pathname === "/api/events") {
@@ -271,7 +451,12 @@ export async function createConsoleServer(options = {}) {
     // System / Plugins / Providers / Orca Bridge
     if (method === "GET" && pathname === "/api/system") {
       const info = await getSystemStatus({ repoRoot, vaultRoot, extraRoots });
-      sendJson(res, 200, info);
+      sendJson(res, 200, {
+        ...info,
+        hub: {
+          authRequired: Boolean(token),
+        },
+      });
       return;
     }
 
@@ -347,10 +532,27 @@ export async function createConsoleServer(options = {}) {
   const server = http.createServer(async (req, res) => {
     try {
       const parsedUrl = new URL(req.url || "/", `http://${req.headers.host || `${host}:${requestedPort}`}`);
-      if (parsedUrl.pathname.startsWith("/api/")) {
+      const pathname = parsedUrl.pathname;
+      const method = (req.method || "GET").toUpperCase();
+
+      if (token && requiresAuth(method, pathname) && !verifyBearerToken(req, token)) {
+        res.writeHead(401, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          "WWW-Authenticate": 'Bearer realm="moyu-hub"',
+        });
+        res.end(JSON.stringify({ ok: false, error: "Unauthorized" }));
+        return;
+      }
+
+      if (pathname === "/mcp") {
+        await handleMcpEndpoint(req, res);
+      } else if (pathname.startsWith("/client/")) {
+        await handleClientDistribution(req, res, pathname);
+      } else if (pathname.startsWith("/api/")) {
         await handleApi(req, res, parsedUrl);
       } else {
-        await serveStatic(res, parsedUrl.pathname);
+        await serveStatic(res, pathname);
       }
     } catch (err) {
       if (!res.headersSent) {
@@ -373,6 +575,7 @@ export async function createConsoleServer(options = {}) {
 
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : requestedPort;
+  actualPort = port;
   const url = `http://${host}:${port}`;
 
   async function close() {
@@ -405,6 +608,7 @@ export async function createConsoleServer(options = {}) {
     url,
     vaultRoot,
     extraRoots,
+    authRequired: Boolean(token),
     broadcast,
     close,
   };
@@ -422,6 +626,44 @@ function openUrlInBrowser(url) {
   }
 }
 
+export function printTailscaleHint(port = 3847) {
+  const tsCheck = spawnSync("tailscale", ["status", "--json"], {
+    encoding: "utf8",
+    timeout: 2500,
+  });
+  if (tsCheck.error || tsCheck.status !== 0) {
+    console.log("[moyu-console] Tailscale CLI not detected or not logged in.");
+    console.log(`[moyu-console] Once Tailscale is active, expose this Hub tailnet-only via:`);
+    console.log(`  tailscale serve --bg --https=${port} http://127.0.0.1:${port}`);
+    return;
+  }
+
+  let dnsName = "";
+  try {
+    const parsed = JSON.parse(tsCheck.stdout || "{}");
+    dnsName = String(parsed?.Self?.DNSName || "").replace(/\.$/, "");
+  } catch {
+    // ignore JSON parse issues
+  }
+
+  const serveCheck = spawnSync("tailscale", ["serve", "status"], {
+    encoding: "utf8",
+    timeout: 2500,
+  });
+  const serveStatus = (serveCheck.stdout || "").trim();
+  if (dnsName) {
+    console.log(`[moyu-console] Tailscale peer: https://${dnsName}:${port}`);
+    console.log(`[moyu-console] Remote CLI install: curl -fsSL https://${dnsName}:${port}/client/install.sh | sh`);
+    console.log(`[moyu-console] Remote MCP endpoint: https://${dnsName}:${port}/mcp`);
+  }
+  if (serveStatus && !/No serve config/i.test(serveStatus)) {
+    console.log(`[moyu-console] Tailscale Serve status:\n${serveStatus}`);
+  } else {
+    console.log(`[moyu-console] To expose this Hub tailnet-only via Tailscale Serve, run:`);
+    console.log(`  tailscale serve --bg --https=${port} http://127.0.0.1:${port}`);
+  }
+}
+
 function parseCliArgs(argv) {
   const opts = {
     vaultRoot: process.env.MOYU_VAULT_ROOT || path.join(os.homedir(), ".moyu", "vault"),
@@ -429,6 +671,8 @@ function parseCliArgs(argv) {
     port: 3847,
     host: "127.0.0.1",
     repoRoot: DEFAULT_REPO_ROOT,
+    token: process.env.MOYU_HUB_TOKEN || "",
+    tailscale: false,
     open: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -451,12 +695,18 @@ function parseCliArgs(argv) {
       opts.host = argv[++i];
     } else if (arg.startsWith("--host=")) {
       opts.host = arg.slice("--host=".length);
+    } else if (arg === "--token" && argv[i + 1]) {
+      opts.token = argv[++i];
+    } else if (arg.startsWith("--token=")) {
+      opts.token = arg.slice("--token=".length);
+    } else if (arg === "--tailscale") {
+      opts.tailscale = true;
     } else if (arg === "--repo-root" && argv[i + 1]) {
       opts.repoRoot = argv[++i];
     } else if (arg === "--open") {
       opts.open = true;
     } else if (arg === "--help" || arg === "-h") {
-      console.log(`moyu ui — Local Knowledge Vault & Plugin Governance Console
+      console.log(`moyu ui — Local Knowledge Vault, Tailnet Hub & Plugin Governance Console
 
 Usage:
   moyu ui [options]
@@ -467,6 +717,8 @@ Options:
   --extra-roots <dirs>   Comma-separated extra vault roots (e.g. .research)
   --port <num>           HTTP port (default: 3847)
   --host <addr>          Bind address (default: 127.0.0.1)
+  --token <secret>       Optional Bearer token protecting /api/rpc/*, /mcp & mutating /api/vaults/* (or MOYU_HUB_TOKEN)
+  --tailscale            Print Tailscale Serve status & remote Hub setup hints on startup
   --open                 Automatically open the console URL in your browser
   --repo-root <dir>      agy-moyu monorepo root
 `);
@@ -483,8 +735,12 @@ if (isMain) {
     .then((inst) => {
       console.log(`[moyu-console] listening on ${inst.url}`);
       console.log(`[moyu-console] vault root: ${inst.vaultRoot}`);
+      console.log(`[moyu-console] hub auth: ${inst.authRequired ? "Bearer token enabled" : "open (personal tailnet mode)"}`);
       if (inst.extraRoots.length > 0) {
         console.log(`[moyu-console] extra roots: ${inst.extraRoots.join(", ")}`);
+      }
+      if (opts.tailscale) {
+        printTailscaleHint(inst.port);
       }
       if (opts.open) {
         openUrlInBrowser(inst.url);
