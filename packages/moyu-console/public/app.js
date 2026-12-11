@@ -1,4 +1,4 @@
-import { escapeHtml, renderMarkdown } from "./markdown.js";
+import { escapeHtml, renderEvidenceMarkdown, renderInlineMarkdown, renderMarkdown } from "./markdown.js";
 
 const DEFAULT_NEW_MERMAID = `flowchart TD
   Q0(("核心研究问题：待定义"))
@@ -66,6 +66,7 @@ const state = {
   focusDepth: 0,
   inspectorTab: "report",
   showAllEvidence: false,
+  downstreamExpanded: false,
   activeViewName: null,
   pivotSeed: null,
   popoverLinkMode: null,
@@ -403,6 +404,7 @@ async function applyRoute(route) {
         state.pivotSeed = null;
         state.activeViewName = null;
         state.showAllEvidence = false;
+        state.downstreamExpanded = false;
         await loadVault(targetSlug);
       } else {
         requestAnimationFrame(() => fitToView());
@@ -448,6 +450,9 @@ function switchInspectorTab(tabName) {
   el.panelReport.classList.toggle("active", validTab === "report");
   el.panelEvidence.classList.toggle("active", validTab === "evidence");
   el.panelPivots.classList.toggle("active", validTab === "pivots");
+  if (validTab === "evidence") {
+    requestAnimationFrame(() => syncEvidenceCardOverflows());
+  }
   if (validTab === "pivots" && state.activeVault?.pivotNode && !state.pivotSeed) {
     void loadPivotSeed(state.activeVault.pivotNode);
   }
@@ -1487,6 +1492,7 @@ function openNodePopover(nodeId, anchorEl) {
   if (!node) return;
 
   state.selectedNodeId = nodeId;
+  state.downstreamExpanded = false;
   decorateSvgNodes();
   renderNodeAndEvidencePanel();
 
@@ -1649,6 +1655,50 @@ async function hydrateNode(nodeId) {
    Right Inspector: Node Evidence & Pivot Views
    ========================================================================== */
 
+const EVIDENCE_COLLAPSED_HEIGHT = 128;
+
+function safeExternalUrl(raw) {
+  const trimmed = String(raw || "").trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return "";
+}
+
+function extractHostname(rawUrl) {
+  if (!rawUrl) return "";
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, "");
+  } catch {
+    return "";
+  }
+}
+
+function getNodeDotSpec(node, edge = null) {
+  if (node?.role === "fringe" || edge?.dashed) {
+    return { cls: "fringe", title: "延伸方向" };
+  }
+  const st = node?.status || "draft";
+  return { cls: st, title: STATUS_LABELS[st] || st };
+}
+
+function syncEvidenceCardOverflows() {
+  if (!el.panelEvidence.classList.contains("active")) return;
+  if (!el.evidenceList || el.evidenceList.offsetParent === null) return;
+  el.evidenceList.querySelectorAll(".evidence-card").forEach((card) => {
+    const body = card.querySelector("[data-ev-body]");
+    if (!body) {
+      card.classList.remove("is-overflowing");
+      return;
+    }
+    if (card.classList.contains("is-expanded")) {
+      card.classList.add("is-overflowing");
+      return;
+    }
+    const hasLongerRaw = card.dataset.hasLongerRaw === "1";
+    const overflows = hasLongerRaw || body.scrollHeight > EVIDENCE_COLLAPSED_HEIGHT + 8;
+    card.classList.toggle("is-overflowing", overflows);
+  });
+}
+
 function getNodeEvidence(vault, node) {
   if (!vault || !node) return [];
   const idSet = new Set((node.evidence_ids || []).map((x) => String(x).toUpperCase()));
@@ -1670,59 +1720,116 @@ function renderNodeAndEvidencePanel() {
     return;
   }
 
-  const incoming = vault.edges.filter((e) => e.to === node.id);
-  const outgoing = vault.edges.filter((e) => e.from === node.id);
+  const incoming = (vault.edges || []).filter((e) => e.to === node.id);
+  const outgoing = (vault.edges || []).filter((e) => e.from === node.id);
   const nodeById = new Map(vault.nodes.map((n) => [n.id, n]));
   const isHydrating = state.hydratingNodeId === node.id;
+  const isPivot = Boolean(node.isPivot || vault.pivotNode === node.id);
 
-  const renderNeighbors = (edges, dir) => {
-    if (edges.length === 0) return "";
-    const label = dir === "in" ? "前因" : "后续";
-    const chips = edges
-      .map((e) => {
-        const otherId = dir === "in" ? e.from : e.to;
-        const other = nodeById.get(otherId);
-        const rel = e.label ? `${e.label} · ` : "";
-        const title = other ? other.question : otherId;
-        const snippet = title.length > 22 ? `${title.slice(0, 22)}…` : title;
-        const text = `${dir === "in" ? "← " : ""}${rel}${snippet}${dir === "out" ? " →" : ""}`;
-        return `<button class="neighbor-chip" type="button" data-jump-node="${escapeHtml(otherId)}" title="${escapeHtml(title)}">${escapeHtml(text)}</button>`;
-      })
-      .join("");
-    return `<div class="causal-group"><span class="causal-label">${label}</span>${chips}</div>`;
+  const renderConnector = () => `
+    <div class="causal-connector" aria-hidden="true">
+      <span class="causal-stem"></span>
+      <svg class="causal-chevron" viewBox="0 0 12 7" width="12" height="7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 1.5L6 5.5L10 1.5"/>
+      </svg>
+    </div>`;
+
+  const renderNeighborCard = (e, dir) => {
+    const otherId = dir === "in" ? e.from : e.to;
+    const other = nodeById.get(otherId);
+    const title = other ? other.question : otherId;
+    const isFringe = Boolean(other?.role === "fringe" || e.dashed);
+    const dot = getNodeDotSpec(other, e);
+    const relLabel = e.label ? e.label : dir === "in" ? "前置" : isFringe ? "延伸方向" : "推导";
+    const relMuted = e.label ? "" : " is-muted";
+
+    return `
+      <button class="causal-node-card ${dir === "in" ? "is-upstream" : "is-downstream"}${isFringe ? " is-fringe" : ""}" type="button" data-jump-node="${escapeHtml(otherId)}" title="${escapeHtml(title)}">
+        <div class="causal-card-eyebrow">
+          <span class="causal-rel-chip${relMuted}">${escapeHtml(relLabel)}</span>
+          <span class="causal-card-trail">
+            <i class="causal-status-dot ${escapeHtml(dot.cls)}" title="${escapeHtml(dot.title)}"></i>
+            ${dir === "out" ? '<span class="causal-hover-arrow" aria-hidden="true">→</span>' : ""}
+          </span>
+        </div>
+        <div class="causal-card-question">${escapeHtml(title)}</div>
+      </button>`;
   };
 
-  el.nodeInspectorCard.innerHTML = `
-    <div class="node-insp-head">
-      <div class="node-status-inline">
-        <i class="status-dot ${escapeHtml(node.status || "draft")}"></i>
-        <span>${escapeHtml(STATUS_LABELS[node.status] || node.status || "待检索")}</span>
-        ${node.isPivot ? '<span class="node-pivot-inline">· ★ 延伸焦点</span>' : ""}
+  const upstreamHtml =
+    incoming.length > 0
+      ? `
+        <section class="causal-tier causal-tier-up" aria-label="前置由来">
+          <div class="causal-tier-head">
+            <span class="causal-tier-label">前置由来</span>
+          </div>
+          <div class="causal-grid ${incoming.length <= 2 ? "cols-1" : "cols-2"}">
+            ${incoming.map((e) => renderNeighborCard(e, "in")).join("")}
+          </div>
+        </section>
+        ${renderConnector()}`
+      : "";
+
+  const focalDot = getNodeDotSpec(node);
+  const focalHtml = `
+    <section class="focal-node-card${isPivot ? " is-pivot" : ""}" aria-label="当前焦点问题">
+      <div class="focal-node-head">
+        <div class="node-status-inline">
+          <i class="status-dot ${escapeHtml(focalDot.cls)}"></i>
+          <span>${escapeHtml(STATUS_LABELS[node.status] || node.status || "待检索")}</span>
+          ${isPivot ? '<span class="node-pivot-inline">· ★ 延伸焦点</span>' : ""}
+        </div>
+        <button class="btn sm quiet focal-hydrate-btn" type="button" id="insp-btn-hydrate" ${state.hydratingNodeId ? "disabled" : ""}>
+          ${isHydrating ? '<span class="spinner"></span> 检索中' : "⚡ 检索"}
+        </button>
       </div>
-      <button class="btn sm quiet" type="button" id="insp-btn-hydrate" ${state.hydratingNodeId ? "disabled" : ""}>
-        ${isHydrating ? '<span class="spinner"></span> 检索中' : "⚡ 检索"}
-      </button>
-    </div>
-    <h3 class="node-insp-question">${escapeHtml(node.question)}</h3>
-    ${
-      node.answer_gist
-        ? `<div class="node-gist-box">${escapeHtml(node.answer_gist)}</div>`
-        : '<div class="muted-text">尚未记录结论摘要，可点击「⚡ 检索」补充一手证据。</div>'
-    }
-    ${
-      incoming.length > 0 || outgoing.length > 0
-        ? `<div class="causal-links">${renderNeighbors(incoming, "in")}${renderNeighbors(outgoing, "out")}</div>`
-        : ""
-    }
-  `;
+      <h3 class="focal-node-question">${escapeHtml(node.question)}</h3>
+      ${
+        node.answer_gist
+          ? `<div class="focal-gist-box">${renderInlineMarkdown(node.answer_gist)}</div>`
+          : '<div class="focal-gist-empty">尚未记录结论摘要，可点击「⚡ 检索」补充一手证据。</div>'
+      }
+    </section>`;
+
+  const hasOverflowDownstream = outgoing.length > 6;
+  const visibleOutgoing = hasOverflowDownstream && !state.downstreamExpanded ? outgoing.slice(0, 6) : outgoing;
+  const downstreamHtml =
+    outgoing.length > 0
+      ? `
+        ${renderConnector()}
+        <section class="causal-tier causal-tier-down" aria-label="下游延伸">
+          <div class="causal-tier-head">
+            <span class="causal-tier-label">下游延伸</span>
+          </div>
+          <div class="causal-grid ${outgoing.length === 1 ? "cols-1" : "cols-2"}">
+            ${visibleOutgoing.map((e) => renderNeighborCard(e, "out")).join("")}
+          </div>
+          ${
+            hasOverflowDownstream
+              ? `<button class="causal-more-btn" type="button" id="btn-toggle-downstream">${
+                  state.downstreamExpanded ? "收起部分延伸 ▴" : "展开其余延伸 ▾"
+                }</button>`
+              : ""
+          }
+        </section>`
+      : "";
+
+  el.nodeInspectorCard.innerHTML = `${upstreamHtml}${focalHtml}${downstreamHtml}`;
 
   el.nodeInspectorCard.querySelector("#insp-btn-hydrate")?.addEventListener("click", () => {
     void hydrateNode(node.id);
   });
+  el.nodeInspectorCard.querySelector("#btn-toggle-downstream")?.addEventListener("click", () => {
+    state.downstreamExpanded = !state.downstreamExpanded;
+    renderNodeAndEvidencePanel();
+  });
   el.nodeInspectorCard.querySelectorAll("[data-jump-node]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const targetId = btn.dataset.jumpNode;
-      if (targetId) selectNodeById(targetId, { openPopover: false });
+      if (targetId) {
+        selectNodeById(targetId, { openPopover: false });
+        el.panelEvidence.scrollTo({ top: 0, behavior: "smooth" });
+      }
     });
   });
 
@@ -1738,55 +1845,108 @@ function renderNodeAndEvidencePanel() {
     return;
   }
 
+  const evidencePayloadByIdx = new Map();
+
   el.evidenceList.innerHTML = itemsToShow
     .map((ev, idx) => {
-      const sources = Array.isArray(ev.sources) ? ev.sources : ev.source ? [ev.source] : [];
-      const rawSnippet = String(ev.snippet || ev.raw_text || ev.readme || "")
-        .replace(/^#{1,6}\s+/gm, "")
-        .replace(/\n{3,}/g, "\n\n")
-        .trim();
-      const safeUrl = ev.url || ev.canonical_url || "";
+      const rawSources = Array.isArray(ev.sources) ? ev.sources : ev.source ? [ev.source] : [];
+      const seenSources = new Set();
+      const sources = [];
+      for (const s of rawSources) {
+        const label = formatSourceLabel(s);
+        const key = label.toLowerCase();
+        if (label && !seenSources.has(key)) {
+          seenSources.add(key);
+          sources.push(label);
+        }
+      }
+
+      const safeUrl = safeExternalUrl(ev.url || ev.canonical_url || "");
+      const hostname = extractHostname(safeUrl);
       const isReused = Boolean(ev.reused_from_vault || ev.reused_from);
+
+      const snippetText = String(ev.snippet || "").trim();
+      const rawText = String(ev.raw_text || ev.readme || "").trim();
+      const hasDistinctLongerRaw = Boolean(
+        snippetText &&
+          rawText &&
+          rawText.length > snippetText.length + 40 &&
+          !rawText.startsWith(snippetText.slice(0, 48)),
+      );
+      const collapsedSource = hasDistinctLongerRaw
+        ? snippetText
+        : rawText.length >= snippetText.length
+          ? rawText
+          : snippetText;
+      const expandedSource = hasDistinctLongerRaw ? rawText : collapsedSource;
+
+      const collapsedHtml = collapsedSource ? renderEvidenceMarkdown(collapsedSource) : "";
+      const expandedHtml = hasDistinctLongerRaw ? renderEvidenceMarkdown(expandedSource) : collapsedHtml;
+      if (hasDistinctLongerRaw) {
+        evidencePayloadByIdx.set(idx, { collapsedHtml, expandedHtml });
+      }
+
       return `
-        <article class="evidence-card" data-ev-idx="${idx}">
-          <div class="evidence-card-top">
+        <article class="evidence-card" data-ev-idx="${idx}" data-has-longer-raw="${hasDistinctLongerRaw ? "1" : "0"}">
+          <header class="evidence-card-head">
+            <div class="evidence-card-top">
+              ${
+                safeUrl
+                  ? `<a class="evidence-title" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer"><span class="evidence-title-text">${escapeHtml(ev.title || hostname || safeUrl)}</span><span class="evidence-ext-icon" aria-hidden="true">↗</span></a>`
+                  : `<span class="evidence-title"><span class="evidence-title-text">${escapeHtml(ev.title || "未命名证据")}</span></span>`
+              }
+            </div>
             ${
-              safeUrl
-                ? `<a class="evidence-title" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(ev.title || safeUrl)}</a>`
-                : `<span class="evidence-title">${escapeHtml(ev.title || "未命名证据")}</span>`
+              hostname || sources.length > 0 || isReused
+                ? `<div class="evidence-meta-row">
+                    ${hostname ? `<span class="evidence-domain">${escapeHtml(hostname)}</span>` : ""}
+                    ${
+                      sources.length > 0
+                        ? `<span class="evidence-sources">${sources
+                            .map((s) => `<span class="source-tag">${escapeHtml(s)}</span>`)
+                            .join("")}</span>`
+                        : ""
+                    }
+                    ${isReused ? '<span class="evidence-reuse-hint">来自过往调研</span>' : ""}
+                  </div>`
+                : ""
             }
-          </div>
+          </header>
           ${
-            sources.length > 0 || isReused
-              ? `<div class="evidence-meta-row">
-                  ${sources.map((s) => `<span class="source-tag">${escapeHtml(formatSourceLabel(s))}</span>`).join("")}
-                  ${isReused ? '<span class="evidence-reuse-hint">来自过往调研</span>' : ""}
-                </div>`
-              : ""
-          }
-          ${
-            rawSnippet
-              ? `<div class="evidence-snippet"><div class="evidence-snippet-text clamped" data-snippet>${escapeHtml(rawSnippet)}</div></div>
-                 ${
-                   rawSnippet.length > 210
-                     ? '<button class="link-btn subtle" type="button" data-expand-snippet style="align-self:flex-start;">展开原文</button>'
-                     : ""
-                 }`
+            collapsedHtml
+              ? `<div class="ev-body-wrap" data-ev-wrap>
+                   <div class="ev-body" data-ev-body>${collapsedHtml}</div>
+                   <div class="ev-body-fade" aria-hidden="true"></div>
+                 </div>
+                 <div class="ev-card-foot">
+                   <button class="ev-expand-btn" type="button" data-expand-evidence aria-expanded="false">
+                     <span data-expand-label>展开全文</span>
+                   </button>
+                 </div>`
               : ""
           }
         </article>`;
     })
     .join("");
 
-  el.evidenceList.querySelectorAll("[data-expand-snippet]").forEach((btn) => {
+  el.evidenceList.querySelectorAll("[data-expand-evidence]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const card = btn.closest(".evidence-card");
-      const box = card?.querySelector("[data-snippet]");
-      if (!box) return;
-      const expanded = !box.classList.toggle("clamped");
-      btn.textContent = expanded ? "收起原文" : "展开原文";
+      if (!card) return;
+      const expanded = card.classList.toggle("is-expanded");
+      const idx = Number(card.dataset.evIdx);
+      const swap = evidencePayloadByIdx.get(idx);
+      if (swap) {
+        const body = card.querySelector("[data-ev-body]");
+        if (body) body.innerHTML = expanded ? swap.expandedHtml : swap.collapsedHtml;
+      }
+      btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+      const labelEl = btn.querySelector("[data-expand-label]");
+      if (labelEl) labelEl.textContent = expanded ? "收起" : "展开全文";
     });
   });
+
+  requestAnimationFrame(() => syncEvidenceCardOverflows());
 }
 
 async function loadPivotSeed(nodeId) {
@@ -1887,6 +2047,7 @@ function renderPivotsPanel() {
 
 function selectNodeById(nodeId, { openPopover = false } = {}) {
   state.selectedNodeId = nodeId;
+  state.downstreamExpanded = false;
   decorateSvgNodes();
   renderNodeAndEvidencePanel();
   const svgEl = findNodeSvgEl(nodeId);
@@ -2178,6 +2339,7 @@ function setupRightResizer() {
     resizing = false;
     el.rightResizer.classList.remove("dragging");
     document.body.style.cursor = "";
+    requestAnimationFrame(() => syncEvidenceCardOverflows());
   });
 }
 

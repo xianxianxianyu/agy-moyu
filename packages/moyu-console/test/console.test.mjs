@@ -20,6 +20,7 @@ function runAsync(bin, args, opts = {}) {
 }
 
 import { createConsoleServer } from "../server.mjs";
+import { renderEvidenceMarkdown, renderInlineMarkdown } from "../public/markdown.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
@@ -1331,5 +1332,108 @@ describe("packages/moyu-console local server & API", () => {
     } finally {
       await rm(clientTmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe("public/markdown.js renderEvidenceMarkdown & XSS safety", () => {
+  it("renders headings, bold, inline code, links, lists, tables, and cleans scraped noise without leaking raw Markdown", () => {
+    const sample = [
+      "### Abstract",
+      "",
+      "",
+      "",
+      "## Key Findings",
+      "",
+      "Using **Compaction** with `test_utils.py` and [Claude Code](https://anthropic.com/claude-code) improves coherence.",
+      "",
+      "...",
+      "",
+      "- First *italic* bullet with https://arxiv.org/abs/2502.14802",
+      "- Second bullet with [https://proceedings.colm.cc/paper_files/paper/2026/very-long-paper-slug-example.pdf](https://proceedings.colm.cc/paper_files/paper/2026/very-long-paper-slug-example.pdf)",
+      "",
+      "1. Ordered step one",
+      "2. Ordered step two",
+      "",
+      "> Quoted insight with **emphasis**.",
+      "",
+      "| Method | Gain |",
+      "| :--- | ---: |",
+      "| RadixTree | 5x |",
+      "",
+      "```python",
+      "def compact(ctx):",
+      "    return ctx[:10]",
+      "```",
+    ].join("\n");
+
+    const html = renderEvidenceMarkdown(sample);
+
+    // Leading bare Abstract header stripped cleanly
+    assert.doesNotMatch(html, /###\s*Abstract/);
+    assert.doesNotMatch(html, />Abstract</);
+
+    // Headings become compact <div class="ev-h"> (never giant <h1>/<h2>)
+    assert.match(html, /<div class="ev-h ev-h-2">Key Findings<\/div>/);
+    assert.doesNotMatch(html, /<h[1-6]\b/);
+    assert.doesNotMatch(html, /(^|\s)##\s/);
+
+    // Inline formatting & links without raw markdown syntax leakage
+    assert.match(html, /<strong>Compaction<\/strong>/);
+    assert.match(html, /<code>test_utils\.py<\/code>/);
+    assert.match(
+      html,
+      /<a href="https:\/\/anthropic\.com\/claude-code" class="ev-link" target="_blank" rel="noopener noreferrer">Claude Code<\/a>/,
+    );
+    assert.doesNotMatch(html, /\*\*Compaction\*\*/);
+    assert.doesNotMatch(html, /\[Claude Code\]\(https:/);
+
+    // Bare URL & long URL label compacted cleanly
+    assert.match(html, /href="https:\/\/arxiv\.org\/abs\/2502\.14802"/);
+    assert.match(html, /<em>italic<\/em>/);
+    assert.match(html, /proceedings\.colm\.cc\/[^<]+…<\/a>/);
+
+    // Excerpt ellipsis divider, lists, blockquote, table, and fenced code
+    assert.match(html, /class="ev-ellipsis"/);
+    assert.match(html, /<ul class="ev-list"><li>/);
+    assert.match(html, /<ol class="ev-list"><li>Ordered step one<\/li>/);
+    assert.match(html, /<blockquote class="ev-quote">/);
+    assert.match(html, /<table class="ev-table">/);
+    assert.match(html, /<pre class="ev-pre" data-lang="python"><code>/);
+
+    // Stray unmatched fence & scraped CDN <img> tag must clean up cleanly
+    const strayFence =
+      '```\n\n<img src="https://cdn.example.com/diagram.svg" alt="diagram" width="760" />\n\n**Recovered** _Proceedings_ with snake_case_var intact.';
+    const strayHtml = renderEvidenceMarkdown(strayFence);
+    assert.doesNotMatch(strayHtml, /<pre\b/);
+    assert.doesNotMatch(strayHtml, /cdn\.example\.com/);
+    assert.match(strayHtml, /<strong>Recovered<\/strong>/);
+    assert.match(strayHtml, /<em>Proceedings<\/em>/);
+    assert.match(strayHtml, /snake_case_var/);
+  });
+
+  it("strictly escapes HTML/script payloads and strips javascript:/data: URLs (XSS-safe)", () => {
+    const hostile = [
+      '## <script>alert(1)</script> Title',
+      "",
+      'Click [evil](javascript:alert(1)) or [sneaky](JaVaScRiPt:alert(2)) or [data](data:text/html,<script>alert(3)</script>).',
+      "",
+      '<img src="x" onerror="alert(4)" /> and **<b>safe</b>** and `<script>x</script>`',
+    ].join("\n");
+
+    const html = renderEvidenceMarkdown(hostile);
+    assert.doesNotMatch(html, /<script\b/i);
+    assert.doesNotMatch(html, /<img\b/i);
+    assert.doesNotMatch(html, /<[a-z][^>]*\sonerror=/i);
+    assert.doesNotMatch(html, /href="javascript:/i);
+    assert.doesNotMatch(html, /href="data:/i);
+    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.match(html, /&lt;img src=&quot;x&quot; onerror=&quot;alert\(4\)&quot; \/&gt;/);
+    assert.match(html, /Click evil or sneaky or data\./);
+
+    const inlineHtml = renderInlineMarkdown('Use `KV` with **bold** and <script>alert(9)</script> [x](javascript:alert(1))');
+    assert.doesNotMatch(inlineHtml, /<script\b/i);
+    assert.doesNotMatch(inlineHtml, /href="javascript:/i);
+    assert.match(inlineHtml, /<code>KV<\/code>/);
+    assert.match(inlineHtml, /<strong>bold<\/strong>/);
   });
 });
