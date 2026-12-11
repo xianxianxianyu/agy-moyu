@@ -12,7 +12,17 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -308,6 +318,165 @@ export function checkHubHealth(port = DEFAULT_PORT, host = DEFAULT_HOST, timeout
   });
 }
 
+/**
+ * Poll localhost health endpoint until healthy or timeout expires (default 3s).
+ */
+export async function waitForHubHealth(
+  port = DEFAULT_PORT,
+  host = DEFAULT_HOST,
+  { timeoutMs = 3000, intervalMs = 200 } = {}
+) {
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  while (true) {
+    const remaining = deadline - Date.now();
+    const probeTimeout = Math.max(150, Math.min(500, remaining > 0 ? remaining : 150));
+    if (await checkHubHealth(port, host, probeTimeout)) {
+      return true;
+    }
+    const left = deadline - Date.now();
+    if (left <= 0) {
+      return false;
+    }
+    await new Promise((r) => setTimeout(r, Math.min(intervalMs, left)));
+  }
+}
+
+const RUNTIME_STAGE_ENTRIES = [
+  'package.json',
+  'registry.json',
+  'scripts',
+  path.join('packages', 'moyu-console'),
+  path.join('packages', 'agy-updater'),
+  'plugins',
+];
+
+const RUNTIME_EXCLUDED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'test',
+  '.research',
+  '__pycache__',
+  '.DS_Store',
+]);
+
+/**
+ * Returns true if `targetPath` (or its resolved realpath) lives on a macOS external volume (/Volumes/...).
+ */
+export function isExternalVolumePath(targetPath) {
+  const raw = String(targetPath || '').trim();
+  if (!raw) return false;
+  const resolved = path.resolve(raw);
+  if (resolved === '/Volumes' || resolved.startsWith('/Volumes/')) {
+    return true;
+  }
+  try {
+    const real = realpathSync(resolved);
+    return real === '/Volumes' || real.startsWith('/Volumes/');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Filter predicate for staging a clean runtime copy without git metadata, tests, caches, or node_modules.
+ */
+export function shouldIncludeInRuntimeStage(srcPath, sourceRoot) {
+  const rel = path.relative(sourceRoot, srcPath);
+  if (!rel || rel === '.') return true;
+  const parts = rel.split(path.sep);
+  for (const part of parts) {
+    if (RUNTIME_EXCLUDED_DIRS.has(part)) return false;
+  }
+  const base = parts[parts.length - 1];
+  if (/\.test\.[^.]+$/i.test(base) || /\.test-helper\.[^.]+$/i.test(base)) {
+    return false;
+  }
+  if (/\.(pyc|tmp|log)$/i.test(base)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Determine whether the daemon should run from a staged internal-volume runtime copy
+ * (required on macOS when repoRoot resides under /Volumes/ due to launchd TCC restrictions).
+ */
+export function resolveRuntimeStaging({
+  platform = process.platform,
+  repoRoot = DEFAULT_REPO_ROOT,
+  homeDir = os.homedir(),
+  runtimeDir = '',
+  stageDir = '',
+  forceStage = false,
+} = {}) {
+  const explicitStageDir = String(stageDir || '').trim();
+  const explicitRuntimeDir = String(runtimeDir || '').trim();
+  const needsStaging = Boolean(forceStage || explicitStageDir) || (platform === 'darwin' && isExternalVolumePath(repoRoot));
+  if (!needsStaging) {
+    return {
+      needsStaging: false,
+      runtimeDir: null,
+      cliPath: resolveCliPath(repoRoot),
+    };
+  }
+  const targetDir = expandHome(
+    explicitStageDir || explicitRuntimeDir || path.join(homeDir, '.moyu', 'runtime'),
+    homeDir
+  );
+  return {
+    needsStaging: true,
+    runtimeDir: targetDir,
+    cliPath: path.join(targetDir, 'scripts', 'agy-moyu.mjs'),
+  };
+}
+
+/**
+ * Stage a clean, self-contained runtime copy of agy-moyu into `runtimeDir` (default ~/.moyu/runtime).
+ */
+export function stageRuntimeCopy({
+  repoRoot = DEFAULT_REPO_ROOT,
+  runtimeDir = '',
+  homeDir = os.homedir(),
+} = {}) {
+  const sourceRoot = path.resolve(repoRoot);
+  const destDir = expandHome(runtimeDir || path.join(homeDir, '.moyu', 'runtime'), homeDir);
+  if (path.resolve(destDir) === sourceRoot) {
+    return {
+      runtimeDir: destDir,
+      cliPath: path.join(destDir, 'scripts', 'agy-moyu.mjs'),
+    };
+  }
+
+  const parentDir = path.dirname(destDir);
+  mkdirSync(parentDir, { recursive: true });
+  const stagingTmp = path.join(parentDir, `.${path.basename(destDir)}.staging-${process.pid}-${Date.now()}`);
+
+  try {
+    mkdirSync(stagingTmp, { recursive: true });
+    for (const relEntry of RUNTIME_STAGE_ENTRIES) {
+      const src = path.join(sourceRoot, relEntry);
+      if (!existsSync(src)) continue;
+      const dst = path.join(stagingTmp, relEntry);
+      mkdirSync(path.dirname(dst), { recursive: true });
+      cpSync(src, dst, {
+        recursive: true,
+        force: true,
+        filter: (candidate) => shouldIncludeInRuntimeStage(candidate, sourceRoot),
+      });
+    }
+    rmSync(destDir, { recursive: true, force: true });
+    renameSync(stagingTmp, destDir);
+  } catch (err) {
+    rmSync(stagingTmp, { recursive: true, force: true });
+    throw err;
+  }
+
+  return {
+    runtimeDir: destDir,
+    cliPath: path.join(destDir, 'scripts', 'agy-moyu.mjs'),
+  };
+}
+
 function parseServiceFlags(argv) {
   const opts = {
     port: DEFAULT_PORT,
@@ -316,6 +485,9 @@ function parseServiceFlags(argv) {
     token: process.env.MOYU_HUB_TOKEN || '',
     tailscale: false,
     serviceDir: '',
+    runtimeDir: '',
+    stageDir: '',
+    forceStage: false,
     logFile: '',
     dryRun: false,
     json: false,
@@ -353,6 +525,18 @@ function parseServiceFlags(argv) {
       opts.serviceDir = argv[++i];
     } else if (arg.startsWith('--service-dir=')) {
       opts.serviceDir = arg.slice('--service-dir='.length);
+    } else if (arg === '--runtime-dir' && argv[i + 1]) {
+      opts.runtimeDir = argv[++i];
+    } else if (arg.startsWith('--runtime-dir=')) {
+      opts.runtimeDir = arg.slice('--runtime-dir='.length);
+    } else if (arg === '--stage-dir') {
+      opts.forceStage = true;
+      if (argv[i + 1] && !argv[i + 1].startsWith('--')) {
+        opts.stageDir = argv[++i];
+      }
+    } else if (arg.startsWith('--stage-dir=')) {
+      opts.forceStage = true;
+      opts.stageDir = arg.slice('--stage-dir='.length);
     } else if (arg === '--log-file' && argv[i + 1]) {
       opts.logFile = argv[++i];
     } else if (arg.startsWith('--log-file=')) {
@@ -408,12 +592,14 @@ Options:
   --token <secret>      Optional Bearer token (or MOYU_HUB_TOKEN)
   --tailscale           Configure (install) or disable (uninstall) Tailscale Serve HTTPS proxy
   --service-dir <dir>   Override LaunchAgents / systemd user directory
+  --runtime-dir <dir>   Override staged runtime directory (default: ~/.moyu/runtime on macOS /Volumes/*)
+  --stage-dir [dir]     Force staging a clean runtime copy (optionally specifying destination dir)
   --dry-run             Preview generated service config & Tailscale command without writing
   --lines <n>           Number of log lines to print for \`logs\` (default: 50)
   --json                Emit machine-readable JSON`);
 }
 
-function cmdInstall(opts, { repoRoot = DEFAULT_REPO_ROOT, platform = process.platform, homeDir = os.homedir(), env = process.env } = {}) {
+async function cmdInstall(opts, { repoRoot = DEFAULT_REPO_ROOT, platform = process.platform, homeDir = os.homedir(), env = process.env } = {}) {
   if (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535) {
     emitErrorHint(`Invalid --port "${opts.port}". Expected 1-65535.`, 'moyu service install --port 3847');
     return 1;
@@ -426,7 +612,15 @@ function cmdInstall(opts, { repoRoot = DEFAULT_REPO_ROOT, platform = process.pla
     logFile: opts.logFile,
   });
   const nodePath = resolveStableNodePath(process.execPath);
-  const cliPath = resolveCliPath(repoRoot);
+  const staging = resolveRuntimeStaging({
+    platform,
+    repoRoot,
+    homeDir,
+    runtimeDir: opts.runtimeDir,
+    stageDir: opts.stageDir,
+    forceStage: opts.forceStage,
+  });
+  const cliPath = staging.cliPath;
   const vaultRoot = expandHome(opts.vaultRoot, homeDir);
 
   const generatorArgs = {
@@ -456,12 +650,23 @@ function cmdInstall(opts, { repoRoot = DEFAULT_REPO_ROOT, platform = process.pla
       ok: true,
       dryRun: true,
       platform,
+      staged: staging.needsStaging,
+      runtimeDir: staging.runtimeDir,
+      cliPath,
       servicePath: paths.servicePath,
       logFile: paths.logFile,
       content,
       tailscaleCommand,
     });
     return 0;
+  }
+
+  if (staging.needsStaging) {
+    stageRuntimeCopy({
+      repoRoot,
+      runtimeDir: staging.runtimeDir,
+      homeDir,
+    });
   }
 
   mkdirSync(paths.serviceDir, { recursive: true });
@@ -522,11 +727,17 @@ function cmdInstall(opts, { repoRoot = DEFAULT_REPO_ROOT, platform = process.pla
     }
   }
 
+  const healthy = loaded ? await waitForHubHealth(opts.port, opts.host, { timeoutMs: 3000 }) : false;
+
   const result = {
     ok: loaded,
     platform,
     installed: true,
     loaded,
+    healthy,
+    staged: staging.needsStaging,
+    runtimeDir: staging.runtimeDir,
+    cliPath,
     port: opts.port,
     host: opts.host,
     vaultRoot,
@@ -543,9 +754,12 @@ function cmdInstall(opts, { repoRoot = DEFAULT_REPO_ROOT, platform = process.pla
   if (opts.json) {
     emitJson(result);
   } else {
+    if (staging.needsStaging) {
+      console.log(`[moyu service] Staged runtime copy -> ${staging.runtimeDir}`);
+    }
     console.log(`[moyu service] Wrote ${paths.servicePath}`);
     console.log(`[moyu service] Logs: ${paths.logFile}`);
-    console.log(`[moyu service] Local URL: ${result.localUrl}`);
+    console.log(`[moyu service] Local URL: ${result.localUrl} (healthy: ${healthy ? 'yes' : 'no'})`);
     if (loaded) {
       console.log(`[moyu service] Service loaded (${paths.serviceName}).`);
     } else {
@@ -625,7 +839,7 @@ async function cmdStatus(opts, { platform = process.platform, homeDir = os.homed
   return 0;
 }
 
-function cmdRestart(opts, { platform = process.platform, homeDir = os.homedir() } = {}) {
+async function cmdRestart(opts, { repoRoot = DEFAULT_REPO_ROOT, platform = process.platform, homeDir = os.homedir() } = {}) {
   const paths = getServicePaths({
     platform,
     homeDir,
@@ -639,6 +853,22 @@ function cmdRestart(opts, { platform = process.platform, homeDir = os.homedir() 
       'moyu service install --tailscale'
     );
     return 1;
+  }
+
+  const staging = resolveRuntimeStaging({
+    platform,
+    repoRoot,
+    homeDir,
+    runtimeDir: opts.runtimeDir,
+    stageDir: opts.stageDir,
+    forceStage: opts.forceStage,
+  });
+  if (staging.needsStaging) {
+    stageRuntimeCopy({
+      repoRoot,
+      runtimeDir: staging.runtimeDir,
+      homeDir,
+    });
   }
 
   let ok = false;
@@ -674,10 +904,23 @@ function cmdRestart(opts, { platform = process.platform, homeDir = os.homedir() 
     return 1;
   }
 
+  const healthy = await waitForHubHealth(opts.port, opts.host, { timeoutMs: 3000 });
+
   if (opts.json) {
-    emitJson({ ok: true, platform, action: 'restart', servicePath: paths.servicePath });
+    emitJson({
+      ok: true,
+      platform,
+      action: 'restart',
+      healthy,
+      staged: staging.needsStaging,
+      runtimeDir: staging.runtimeDir,
+      servicePath: paths.servicePath,
+    });
   } else {
-    console.log(`[moyu service] Restarted ${paths.serviceName}.`);
+    if (staging.needsStaging) {
+      console.log(`[moyu service] Re-synced runtime copy -> ${staging.runtimeDir}`);
+    }
+    console.log(`[moyu service] Restarted ${paths.serviceName} (healthy: ${healthy ? 'yes' : 'no'}).`);
   }
   return 0;
 }

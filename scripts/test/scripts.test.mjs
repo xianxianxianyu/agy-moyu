@@ -15,8 +15,12 @@ import {
   buildLaunchAgentPlist,
   buildSystemdUnit,
   DEFAULT_SERVICE_LABEL,
+  isExternalVolumePath,
   parseLaunchctlPid,
   parseSystemctlShow,
+  resolveRuntimeStaging,
+  stageRuntimeCopy,
+  waitForHubHealth,
 } from '../lib/service-cli.mjs';
 import {
   findTailscaleBinary,
@@ -1114,6 +1118,150 @@ describe('moyu service 7x24 OS daemon manager, Tailscale detection & npm packagi
       assert.equal(pkg.engines.node, '>=20');
       assert.ok(Array.isArray(pkg.files) && pkg.files.includes('scripts/') && pkg.files.includes('packages/moyu-console/'));
       assert.ok(existsSync(path.join(repoRoot, 'LICENSE')));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('detects macOS /Volumes/* external volume paths and resolves staged runtime plist targets', () => {
+    assert.equal(isExternalVolumePath('/Volumes/NVMe2T/project/agy-moyu'), true);
+    assert.equal(isExternalVolumePath('/Users/alice/project/agy-moyu'), false);
+
+    const extMac = resolveRuntimeStaging({
+      platform: 'darwin',
+      repoRoot: '/Volumes/NVMe2T/project/agy-moyu',
+      homeDir: '/Users/alice',
+    });
+    assert.equal(extMac.needsStaging, true);
+    assert.equal(extMac.runtimeDir, '/Users/alice/.moyu/runtime');
+    assert.equal(extMac.cliPath, '/Users/alice/.moyu/runtime/scripts/agy-moyu.mjs');
+
+    const extCustom = resolveRuntimeStaging({
+      platform: 'darwin',
+      repoRoot: '/Volumes/NVMe2T/project/agy-moyu',
+      homeDir: '/Users/alice',
+      runtimeDir: '/Users/alice/custom-runtime',
+    });
+    assert.equal(extCustom.needsStaging, true);
+    assert.equal(extCustom.runtimeDir, '/Users/alice/custom-runtime');
+    assert.equal(extCustom.cliPath, '/Users/alice/custom-runtime/scripts/agy-moyu.mjs');
+
+    const extLinux = resolveRuntimeStaging({
+      platform: 'linux',
+      repoRoot: '/Volumes/NVMe2T/project/agy-moyu',
+      homeDir: '/home/alice',
+    });
+    assert.equal(extLinux.needsStaging, false);
+    assert.equal(extLinux.runtimeDir, null);
+
+    const forcedStage = resolveRuntimeStaging({
+      platform: 'darwin',
+      repoRoot: '/Users/alice/project/agy-moyu',
+      homeDir: '/Users/alice',
+      stageDir: '/tmp/forced-moyu-runtime',
+    });
+    assert.equal(forcedStage.needsStaging, true);
+    assert.equal(forcedStage.runtimeDir, '/tmp/forced-moyu-runtime');
+    assert.equal(forcedStage.cliPath, '/tmp/forced-moyu-runtime/scripts/agy-moyu.mjs');
+
+    // CLI --stage-dir + --dry-run previews staged plist path without creating runtimeDir
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-stage-dryrun-'));
+    const stageTarget = path.join(tmp, 'runtime');
+    const fakeServiceDir = path.join(tmp, 'LaunchAgents');
+    try {
+      const res = spawnSync(
+        process.execPath,
+        [
+          cliPath,
+          'service',
+          'install',
+          '--stage-dir',
+          stageTarget,
+          '--service-dir',
+          fakeServiceDir,
+          '--dry-run',
+          '--json',
+        ],
+        { encoding: 'utf8' }
+      );
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      const data = JSON.parse(res.stdout);
+      assert.equal(data.ok, true);
+      assert.equal(data.dryRun, true);
+      assert.equal(data.staged, true);
+      assert.equal(data.runtimeDir, stageTarget);
+      assert.equal(data.cliPath, path.join(stageTarget, 'scripts', 'agy-moyu.mjs'));
+      assert.ok(data.content.includes(path.join(stageTarget, 'scripts', 'agy-moyu.mjs')));
+      assert.equal(existsSync(stageTarget), false, '--dry-run must not stage runtime copy');
+      assert.equal(existsSync(fakeServiceDir), false, '--dry-run must not write service dir');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('stages a clean, self-contained runtime copy into --runtime-dir excluding tests/git/caches and polls hub health', async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-runtime-stage-test-'));
+    const runtimeDir = path.join(tmp, 'runtime');
+    try {
+      // Seed a stale file to prove re-sync replaces runtimeDir cleanly
+      mkdirSync(runtimeDir, { recursive: true });
+      writeFileSync(path.join(runtimeDir, 'STALE_OLD_FILE.txt'), 'stale', 'utf8');
+
+      const staged = stageRuntimeCopy({ repoRoot, runtimeDir, homeDir: tmp });
+      assert.equal(staged.runtimeDir, runtimeDir);
+      assert.equal(staged.cliPath, path.join(runtimeDir, 'scripts', 'agy-moyu.mjs'));
+
+      // Stale files purged; required runtime assets present
+      assert.equal(existsSync(path.join(runtimeDir, 'STALE_OLD_FILE.txt')), false);
+      assert.equal(existsSync(path.join(runtimeDir, 'package.json')), true);
+      assert.equal(existsSync(path.join(runtimeDir, 'registry.json')), true);
+      assert.equal(existsSync(path.join(runtimeDir, 'scripts', 'agy-moyu.mjs')), true);
+      assert.equal(existsSync(path.join(runtimeDir, 'packages', 'moyu-console', 'server.mjs')), true);
+      assert.equal(existsSync(path.join(runtimeDir, 'packages', 'moyu-console', 'public', 'manifest.webmanifest')), true);
+      assert.equal(existsSync(path.join(runtimeDir, 'plugins', 'pstack', 'plugin.json')), true);
+      assert.equal(existsSync(path.join(runtimeDir, 'plugins', 'pele', 'dist', 'render.mjs')), true);
+      assert.equal(existsSync(path.join(runtimeDir, 'plugins', 'focus', 'plugin.json')), true);
+      // Principle skill with "test" in slug must NOT be excluded
+      assert.equal(
+        existsSync(path.join(runtimeDir, 'plugins', 'pstack', 'skills', 'principle-test-behavior-not-implementation', 'SKILL.md')),
+        true
+      );
+
+      // Excluded dirs & test files must NOT be copied
+      assert.equal(existsSync(path.join(runtimeDir, '.git')), false);
+      assert.equal(existsSync(path.join(runtimeDir, 'scripts', 'test')), false);
+      assert.equal(existsSync(path.join(runtimeDir, 'packages', 'moyu-console', 'test')), false);
+      assert.equal(existsSync(path.join(runtimeDir, 'plugins', 'pele', 'test')), false);
+      assert.equal(existsSync(path.join(runtimeDir, 'plugins', 'pstack', 'sidecars', 'studio', 'test')), false);
+      assert.equal(existsSync(path.join(runtimeDir, 'plugins', 'pstack', 'skills', 'topic-research', 'test')), false);
+      assert.equal(
+        existsSync(path.join(runtimeDir, 'plugins', 'pstack', 'skills', 'poteto-mode', 'scripts', 'watch-pr', 'cli.test.ts')),
+        false
+      );
+
+      // Staged CLI executes cleanly as a standalone copy
+      const capRes = spawnSync(process.execPath, [staged.cliPath, 'capabilities', '--json'], {
+        encoding: 'utf8',
+      });
+      assert.equal(capRes.status, 0, capRes.stderr || capRes.stdout);
+      const cap = JSON.parse(capRes.stdout);
+      assert.equal(cap.runtime.web_console, true);
+      assert.equal(cap.runtime.pele_headless, true);
+
+      // waitForHubHealth confirms live Hub responds 200 and returns false on closed port
+      const hub = await createConsoleServer({
+        vaultRoot: path.join(tmp, 'vault'),
+        repoRoot: runtimeDir,
+        port: 0,
+        host: '127.0.0.1',
+        watch: false,
+      });
+      try {
+        assert.equal(await waitForHubHealth(hub.port, '127.0.0.1', { timeoutMs: 1500 }), true);
+      } finally {
+        await hub.close();
+      }
+      assert.equal(await waitForHubHealth(hub.port, '127.0.0.1', { timeoutMs: 200, intervalMs: 50 }), false);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

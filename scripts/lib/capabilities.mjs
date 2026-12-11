@@ -89,7 +89,7 @@ export function buildCapabilitiesManifest(env = process.env, { repoRoot = DEFAUL
       service: {
         description: 'Manage 7x24 OS daemon (launchd / systemd) & optional Tailscale Serve',
         subcommands: ['install', 'status', 'restart', 'logs', 'uninstall'],
-        options: ['--port', '--host', '--vault-root', '--token', '--tailscale', '--service-dir', '--dry-run', '--lines', '--json'],
+        options: ['--port', '--host', '--vault-root', '--token', '--tailscale', '--service-dir', '--runtime-dir', '--stage-dir', '--dry-run', '--lines', '--json'],
       },
       search: {
         description: 'Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv with cross-vault reuse & drill-down',
