@@ -2027,6 +2027,22 @@ COMMANDS = {
 }
 
 
+def _qgraph_fix_hint(command: str | None) -> str:
+    fixes = {
+        "sync": "moyu qgraph sync --store <vault_dir> --mermaid-file <graph.mmd>",
+        "merge-pivot": "moyu qgraph merge-pivot --store <vault_dir> --mermaid-file <sub.mmd>",
+        "plan": "moyu qgraph plan --store <vault_dir>",
+        "record": 'moyu qgraph record --store <vault_dir> --id Q1 --gist "<=120c>" --status verified --evidence E01',
+        "index": "moyu qgraph index --store <vault_dir>",
+        "pivot": "moyu qgraph pivot --store <vault_dir> [--node Q2]",
+        "check-report": "moyu qgraph check-report --store <vault_dir> --report <vault_dir>/report.md",
+        "vaults": "moyu qgraph vaults [--vault-root ~/.moyu/vault]",
+        "focus": "moyu qgraph focus --store <vault_dir> --node Q1 --depth 1",
+        "reuse-check": "moyu qgraph reuse-check --store <vault_dir>",
+    }
+    return fixes.get(command or "", "moyu qgraph sync --store <vault_dir> --mermaid-file <graph.mmd>")
+
+
 def main(argv: list[str] | None = None) -> int:
     core.WARNINGS.clear()
     raw_argv = sys.argv[1:] if argv is None else list(argv)
@@ -2042,13 +2058,23 @@ def main(argv: list[str] | None = None) -> int:
             out["warnings"] = list(core.WARNINGS)
         code = 1 if (a.command == "check-report" and payload.get("errors")) else 0
     except core.Fail as e:
-        out = {"command": getattr(a, "command", command), "error": str(e), "hint": e.hint}
+        cmd_name = getattr(a, "command", command)
+        out = {
+            "ok": False,
+            "command": cmd_name,
+            "error": str(e),
+            "hint": e.hint,
+            "fix": e.fix or _qgraph_fix_hint(cmd_name),
+        }
         code = 2
     except Exception as e:  # noqa: BLE001
+        cmd_name = getattr(a, "command", command)
         out = {
-            "command": getattr(a, "command", command),
+            "ok": False,
+            "command": cmd_name,
             "error": f"{type(e).__name__}: {e}",
             "hint": "unexpected failure in ops/qgraph.py",
+            "fix": _qgraph_fix_hint(cmd_name),
         }
         code = 2
 

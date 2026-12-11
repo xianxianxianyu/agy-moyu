@@ -38,7 +38,7 @@ import alphaxiv as alphaxiv_op
 import eng as eng_op
 import web as web_op
 
-for _reuse_field in ("reused_from_vault", "reused_from_evidence_id"):
+for _reuse_field in ("reused_from_vault", "reused_from_evidence_id", "cache_hit"):
     if _reuse_field not in core.ITEM_ORDER:
         core.ITEM_ORDER = (*core.ITEM_ORDER, _reuse_field)
 
@@ -1202,6 +1202,7 @@ def apply_cross_vault_reuse(
             it["kind"] = prec["kind"]
 
         it["reused_from_vault"] = prior_slug
+        it["cache_hit"] = True
         if prec.get("evidence_id"):
             it["reused_from_evidence_id"] = prec["evidence_id"]
         _note_vault(prior_slug)
@@ -1270,6 +1271,7 @@ def apply_cross_vault_reuse(
             "snippet": snippet,
             "reused_from_vault": prior_slug,
             "reused_from_evidence_id": prec.get("evidence_id"),
+            "cache_hit": True,
             "_raw_text": raw_text,
             "_readme": readme,
             "_obj_score": obj_score,
@@ -1487,6 +1489,8 @@ def _strip_internal_fields(items: list[dict]) -> list[dict]:
             finished["reused_from_vault"] = it["reused_from_vault"]
         if it.get("reused_from_evidence_id"):
             finished["reused_from_evidence_id"] = it["reused_from_evidence_id"]
+        if it.get("cache_hit"):
+            finished["cache_hit"] = True
         cleaned.append(finished)
     return cleaned
 
@@ -1559,6 +1563,34 @@ def enforce_stdout_budget(payload: dict, max_chars: int, *, warnings: list[str] 
 
 # ---------------------------------------------------------------- commands
 
+def resolve_effective_reuse_spec(a) -> tuple[str | None, bool]:
+    """Resolve cross-vault reuse source. Auto-enables default vault root unless --no-reuse or MOYU_VAULT_ROOT=''."""
+    if getattr(a, "no_reuse", False):
+        return None, False
+    explicit = (getattr(a, "reuse_from", None) or "").strip()
+    if explicit:
+        return explicit, False
+
+    vault_root_arg = (getattr(a, "vault_root", None) or "").strip()
+    if vault_root_arg:
+        candidate_root = os.path.abspath(os.path.expanduser(vault_root_arg))
+    elif "MOYU_VAULT_ROOT" in os.environ:
+        env_root = os.environ.get("MOYU_VAULT_ROOT", "").strip()
+        if not env_root:
+            # Explicit empty MOYU_VAULT_ROOT disables auto-reuse (clean test isolation).
+            return None, False
+        candidate_root = os.path.abspath(os.path.expanduser(env_root))
+    else:
+        candidate_root = os.path.abspath(os.path.expanduser(DEFAULT_VAULT_ROOT_PATH))
+
+    if not os.path.isdir(candidate_root):
+        return None, False
+    vaults = discover_reuse_vaults(candidate_root, exclude_store=getattr(a, "save_store", None))
+    if not vaults:
+        return None, False
+    return candidate_root, True
+
+
 def cmd_search(a):
     positional = " ".join(a.query or []).strip()
     objective = (a.objective or "").strip() or positional
@@ -1569,6 +1601,7 @@ def cmd_search(a):
         raise core.Fail(
             "provide --objective or a positional query",
             hint='example: quick.py --objective "compare vLLM vs SGLang throughput" --queries "vllm sglang benchmark" "sglang radix attention"',
+            fix='moyu search --objective "<question>" --queries "<en_q1>" "<en_q2>"',
         )
 
     if len(raw_queries) > MAX_QUERIES:
@@ -1592,7 +1625,7 @@ def cmd_search(a):
     )
 
     t0 = time.monotonic()
-    reuse_spec = getattr(a, "reuse_from", None)
+    reuse_spec, is_auto_reuse = resolve_effective_reuse_spec(a)
     prior_entries: list[tuple[str, dict]] = []
     if reuse_spec:
         prior_entries = load_prior_vault_evidence(
@@ -1614,6 +1647,7 @@ def cmd_search(a):
             queries=raw_queries,
             entities=entities,
         )
+        reuse_meta["mode"] = "auto" if is_auto_reuse else "explicit"
 
     # Top-3 GitHub Auto-Verification (live stars, updated date, concise README excerpt)
     # Repos already hydrated from prior vault cache have stars + updated + _readme and are skipped automatically.
@@ -1710,6 +1744,7 @@ def cmd_read(a):
         raise core.Fail(
             "provide --id (e.g. E01) and/or --question-id (e.g. Q3)",
             hint="example: quick.py read --store ./ev --id E01 --goal \"latency benchmarks\"",
+            fix='moyu search read --store <vault_dir> --id E01 --goal "<focus>"',
         )
 
     matched: list[dict] = []
@@ -1811,7 +1846,8 @@ def build_parser():
     s.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS, help=f"strict stdout JSON character budget (default: {DEFAULT_MAX_CHARS})")
     s.add_argument("--save-store", metavar="DIR", help="persist deduplicated evidence into <DIR>/evidence.jsonl")
     s.add_argument("--question-id", help="optional question ID tag (e.g. Q3) saved with evidence records")
-    s.add_argument("--reuse-from", metavar="DIRS", help="vault root or comma-separated vault dirs to reuse cached evidence from")
+    s.add_argument("--reuse-from", metavar="DIRS", help="vault root or comma-separated vault dirs to reuse cached evidence from (auto-enabled from default vault root unless --no-reuse)")
+    s.add_argument("--no-reuse", action="store_true", help="disable automatic local vault cache reuse")
     s.add_argument("--vault-root", metavar="DIR", help="default permanent vault root (default: MOYU_VAULT_ROOT or ~/.moyu/vault)")
 
     r = add("read", aliases=["drill-down"], help="zero-network verbatim drill-down from saved evidence.jsonl")
@@ -1834,11 +1870,17 @@ def _mark_timeout() -> None:
     _HAD_TIMEOUT = True
 
 
+def _quick_fix_hint(command: str | None, _err: str = "") -> str:
+    if command in ("read", "drill-down"):
+        return 'moyu search read --store <vault_dir> --question-id Q1 --goal "<focus>"'
+    return 'moyu search --objective "<question>" --queries "<en_q1>" "<en_q2>"'
+
+
 def main(argv: list[str] | None = None) -> int:
     global _HAD_TIMEOUT
     _HAD_TIMEOUT = False
     raw_argv = sys.argv[1:] if argv is None else list(argv)
-    return core.run_cli(build_parser, COMMANDS, KINDS, "ops/quick.py", argv=_normalize_argv(raw_argv))
+    return core.run_cli(build_parser, COMMANDS, KINDS, "ops/quick.py", argv=_normalize_argv(raw_argv), fix_fn=_quick_fix_hint)
 
 
 if __name__ == "__main__":

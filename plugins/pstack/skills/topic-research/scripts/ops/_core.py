@@ -139,9 +139,9 @@ def secret(name: str) -> str | None:
 class Fail(Exception):
     """User-facing failure. Messages never contain key values."""
 
-    def __init__(self, message: str, hint: str = "", status: int | None = None):
+    def __init__(self, message: str, hint: str = "", status: int | None = None, fix: str = ""):
         super().__init__(message)
-        self.hint, self.status = hint, status
+        self.hint, self.status, self.fix = hint, status, fix
 
 
 class HttpFail(Fail):
@@ -627,7 +627,7 @@ def save_json(path: str, obj: dict) -> None:
 
 
 def run_cli(build_parser, commands: dict, kinds: dict, prog_name: str,
-            *, budget_n_fn=None, argv=None) -> int:
+            *, budget_n_fn=None, argv=None, fix_fn=None) -> int:
     WARNINGS.clear()
     CALLS.clear()
     argv = sys.argv[1:] if argv is None else argv
@@ -640,10 +640,20 @@ def run_cli(build_parser, commands: dict, kinds: dict, prog_name: str,
             payload["items"] = [finish_item(it) for it in payload["items"]]
         out, code = {"command": a.command, **payload}, 0
     except Fail as e:
-        out, code = {"command": getattr(a, "command", command), "error": str(e), "hint": e.hint}, 2
+        cmd_name = getattr(a, "command", command)
+        fix = e.fix or (fix_fn(cmd_name, str(e)) if fix_fn else "")
+        out = {"ok": False, "command": cmd_name, "error": str(e), "hint": e.hint}
+        if fix:
+            out["fix"] = fix
+        code = 2
     except Exception as e:  # noqa: BLE001
-        out, code = {"command": getattr(a, "command", command), "error": f"{type(e).__name__}: {e}",
-                     "hint": f"unexpected failure in {prog_name}"}, 2
+        cmd_name = getattr(a, "command", command)
+        fix = fix_fn(cmd_name, str(e)) if fix_fn else ""
+        out = {"ok": False, "command": cmd_name, "error": f"{type(e).__name__}: {e}",
+               "hint": f"unexpected failure in {prog_name}"}
+        if fix:
+            out["fix"] = fix
+        code = 2
 
     cmd = getattr(a, "command", None) or ""
     kind = kinds.get(cmd)

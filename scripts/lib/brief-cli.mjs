@@ -624,9 +624,25 @@ Usage:
   moyu brief render --input <report.md> [--store <vault-dir>] --target orca-visual|standalone --out <path> [--title "..."]`);
 }
 
+const BRIEF_RENDER_FIX = 'moyu brief render --input <report.md> --target orca-visual --out <brief.html>';
+
 export function runBriefCli(argv) {
   const [sub, ...rest] = argv;
-  if (!sub || sub === '-h' || sub === '--help' || sub === 'help') {
+  if (!sub) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          error: 'Missing brief subcommand. Expected: render.',
+          fix: BRIEF_RENDER_FIX,
+        },
+        null,
+        2
+      )
+    );
+    return 1;
+  }
+  if (sub === '-h' || sub === '--help' || sub === 'help') {
     printHelp();
     return 0;
   }
@@ -636,7 +652,17 @@ export function runBriefCli(argv) {
     return 0;
   }
   if (sub !== 'render') {
-    console.log(JSON.stringify({ ok: false, error: `Unknown brief subcommand: ${sub}. Expected: render` }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          error: `Unknown brief subcommand: ${sub}. Expected: render`,
+          fix: BRIEF_RENDER_FIX,
+        },
+        null,
+        2
+      )
+    );
     return 1;
   }
 
@@ -647,6 +673,9 @@ export function runBriefCli(argv) {
     out: flags.out,
     title: flags.title,
   });
+  if (!res.ok && !res.fix) {
+    res.fix = BRIEF_RENDER_FIX;
+  }
   console.log(JSON.stringify(res, null, 2));
   return res.ok ? 0 : 1;
 }

@@ -37,6 +37,10 @@ class QuickResearchUnitTests(unittest.TestCase):
     def setUp(self):
         core.WARNINGS.clear()
         core.CALLS.clear()
+        # Isolate unit tests from the developer's real ~/.moyu/vault by default
+        self._env_patcher = mock.patch.dict(os.environ, {"MOYU_VAULT_ROOT": ""}, clear=False)
+        self._env_patcher.start()
+        self.addCleanup(self._env_patcher.stop)
 
     def test_url_canonicalization_and_dedup_key(self):
         u1 = "http://www.Example.com/blog/vllm/?utm_source=hn&b=2&fbclid=abc&a=1#section"
@@ -599,6 +603,152 @@ class QuickResearchUnitTests(unittest.TestCase):
         self.assertEqual(default_args.timeout, 8.0)
         custom_args = parser.parse_args(["search", "test query", "--timeout", "1.5"])
         self.assertEqual(custom_args.timeout, 1.5)
+
+    def test_default_auto_reuse_without_save_store_and_no_reuse_opt_out(self):
+        with tempfile.TemporaryDirectory(prefix="quick-auto-reuse-") as tmpdir:
+            vault_root = os.path.join(tmpdir, "vaults")
+            prior_vault = os.path.join(vault_root, "mcp-vs-cli-agent-tools")
+            os.makedirs(prior_vault, exist_ok=True)
+
+            prior_records = [
+                {
+                    "evidence_id": "E01",
+                    "key": "gh:modelcontextprotocol/servers",
+                    "canonical_url": "https://github.com/modelcontextprotocol/servers",
+                    "url": "https://github.com/modelcontextprotocol/servers",
+                    "kind": "repo",
+                    "title": "modelcontextprotocol/servers",
+                    "updated": "2026-12-09",
+                    "sources": ["github", "parallel"],
+                    "multi_source_hits": 2,
+                    "metrics": {"stars": 42000, "forks": 4100},
+                    "extra": {"github_verified": True},
+                    "raw_text": "Official MCP reference servers and schema definitions.",
+                    "readme": "Model Context Protocol reference servers supporting stdio and HTTP transports.",
+                },
+                {
+                    "evidence_id": "E02",
+                    "key": "url:https://bench.example.dev/mcp-cli-token-tax",
+                    "canonical_url": "https://bench.example.dev/mcp-cli-token-tax",
+                    "url": "https://bench.example.dev/mcp-cli-token-tax",
+                    "kind": "web",
+                    "title": "MCP vs CLI Tool Schema Token Tax Benchmark",
+                    "published": "2026-11-20",
+                    "sources": ["exa", "parallel"],
+                    "multi_source_hits": 2,
+                    "objectives": ["MCP vs CLI context token overhead benchmark"],
+                    "raw_text": (
+                        "Full MCP JSON schema preloading adds 55k tokens per turn compared to lightweight CLI tool "
+                        "discovery, reducing tool selection accuracy under long context windows."
+                    ),
+                },
+            ]
+            with open(os.path.join(prior_vault, "evidence.jsonl"), "w", encoding="utf-8") as f:
+                for rec in prior_records:
+                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+            fake_channels = {
+                "parallel": lambda intent, timeout: [
+                    {
+                        "kind": "web",
+                        "url": "https://github.com/modelcontextprotocol/servers?utm_source=test",
+                        "title": "MCP Servers Repo",
+                        "source": "parallel",
+                        "snippet": "MCP servers repository.",
+                    },
+                    {
+                        "kind": "web",
+                        "url": "https://fresh.example.dev/new-mcp-post",
+                        "title": "Fresh MCP CLI Notes",
+                        "source": "parallel",
+                        "snippet": "Comparing MCP and CLI tool discovery latency.",
+                    },
+                ],
+                "exa": lambda intent, timeout: [],
+                "github": lambda intent, timeout: [],
+                "hn": lambda intent, timeout: [],
+            }
+
+            # 1) Ad-hoc search WITHOUT --save-store and WITHOUT --reuse-from -> auto-reuses MOYU_VAULT_ROOT!
+            with mock.patch.dict(os.environ, {"MOYU_VAULT_ROOT": vault_root}, clear=False), \
+                 mock.patch.dict(quick.CHANNEL_RUNNERS, fake_channels), \
+                 mock.patch.object(quick, "verify_github_repo") as mock_verify:
+                code, out, _ = _run_quick_main([
+                    "--objective", "MCP vs CLI tool schema context token overhead benchmark",
+                    "--queries", "mcp cli token tax benchmark",
+                    "--sources", "web",
+                ])
+
+            self.assertEqual(code, 0)
+            mock_verify.assert_not_called()
+            self.assertNotIn("store", out)
+            self.assertIn("reuse", out)
+            self.assertEqual(out["reuse"]["mode"], "auto")
+            self.assertGreaterEqual(out["reuse"]["reused_count"], 2)
+            self.assertEqual(out["reuse"]["reused_from_vaults"], ["mcp-vs-cli-agent-tools"])
+            self.assertGreaterEqual(out["reuse"]["skipped_refetches"], 1)
+
+            by_url = {it["url"]: it for it in out["items"]}
+            self.assertIn("https://github.com/modelcontextprotocol/servers", by_url)
+            self.assertEqual(by_url["https://github.com/modelcontextprotocol/servers"]["cache_hit"], True)
+            self.assertEqual(
+                by_url["https://github.com/modelcontextprotocol/servers"]["reused_from_vault"],
+                "mcp-vs-cli-agent-tools",
+            )
+            self.assertIn("https://bench.example.dev/mcp-cli-token-tax", by_url)
+            self.assertEqual(by_url["https://bench.example.dev/mcp-cli-token-tax"]["cache_hit"], True)
+            self.assertEqual(
+                by_url["https://bench.example.dev/mcp-cli-token-tax"]["reused_from_vault"],
+                "mcp-vs-cli-agent-tools",
+            )
+
+            # 2) Auto-reuse WITH --save-store (excludes target store itself, still reuses sibling vaults)
+            target_vault = os.path.join(vault_root, "new-target-vault")
+            os.makedirs(target_vault, exist_ok=True)
+            with mock.patch.dict(os.environ, {"MOYU_VAULT_ROOT": vault_root}, clear=False), \
+                 mock.patch.dict(quick.CHANNEL_RUNNERS, fake_channels), \
+                 mock.patch.object(quick, "verify_github_repo") as mock_verify_save:
+                code_s, out_s, _ = _run_quick_main([
+                    "--objective", "MCP vs CLI tool schema context token overhead benchmark",
+                    "--queries", "mcp cli token tax benchmark",
+                    "--sources", "web",
+                    "--save-store", target_vault,
+                    "--question-id", "Q1",
+                ])
+
+            self.assertEqual(code_s, 0)
+            mock_verify_save.assert_not_called()
+            self.assertEqual(out_s["reuse"]["mode"], "auto")
+            self.assertGreaterEqual(out_s["reuse"]["reused_count"], 2)
+            self.assertIn("store", out_s)
+            self.assertEqual(out_s["question_id"], "Q1")
+
+            # 3) Same search with --no-reuse -> disables auto-reuse completely and calls live GitHub verify
+            with mock.patch.dict(os.environ, {"MOYU_VAULT_ROOT": vault_root}, clear=False), \
+                 mock.patch.dict(quick.CHANNEL_RUNNERS, fake_channels), \
+                 mock.patch.object(quick, "verify_github_repo", return_value=None) as mock_verify2:
+                code2, out2, _ = _run_quick_main([
+                    "--objective", "MCP vs CLI tool schema context token overhead benchmark",
+                    "--queries", "mcp cli token tax benchmark",
+                    "--sources", "web",
+                    "--no-reuse",
+                ])
+
+            self.assertEqual(code2, 0)
+            mock_verify2.assert_called_once_with("modelcontextprotocol", "servers", quick.DEFAULT_TIMEOUT)
+            self.assertNotIn("reuse", out2)
+            urls2 = {it["url"] for it in out2["items"]}
+            self.assertNotIn("https://bench.example.dev/mcp-cli-token-tax", urls2)
+            for it in out2["items"]:
+                self.assertNotIn("cache_hit", it)
+                self.assertNotIn("reused_from_vault", it)
+
+            # 4) Error-as-Hint includes ok:false and fix command on missing objective/query
+            code3, err3, _ = _run_quick_main(["search", "--top", "3"])
+            self.assertEqual(code3, 2)
+            self.assertEqual(err3["ok"], False)
+            self.assertIn("fix", err3)
+            self.assertTrue(err3["fix"].startswith("moyu search"))
 
 
 if __name__ == "__main__":

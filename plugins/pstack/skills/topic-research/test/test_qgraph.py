@@ -51,6 +51,9 @@ class QuestionGraphTests(unittest.TestCase):
     def setUp(self):
         core.WARNINGS.clear()
         core.CALLS.clear()
+        self._env_patcher = mock.patch.dict(os.environ, {"MOYU_VAULT_ROOT": ""}, clear=False)
+        self._env_patcher.start()
+        self.addCleanup(self._env_patcher.stop)
         self.tmp = tempfile.TemporaryDirectory(prefix="qgraph-test-")
         self.store = os.path.join(self.tmp.name, "kv-cache-vault")
 

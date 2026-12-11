@@ -817,9 +817,26 @@ Options:
   --data-dir <dir>   Override Pele diagram store directory (default: PELE_DATA_DIR or ~/.cache/agy-pele)`);
 }
 
+const PELE_RENDER_FIX = 'moyu pele render --file <graph.mmd> --format orca-html --out <out.html>';
+const PELE_EDIT_FIX = 'moyu pele edit --file <graph.mmd> --op update --node Q1 --label "<text>"';
+
 export function runPeleCli(argv) {
   const [sub, ...rest] = argv;
-  if (!sub || sub === '-h' || sub === '--help' || sub === 'help') {
+  if (!sub) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          error: 'Missing pele subcommand. Expected one of: render, edit, get, list.',
+          fix: PELE_RENDER_FIX,
+        },
+        null,
+        2
+      )
+    );
+    return 1;
+  }
+  if (sub === '-h' || sub === '--help' || sub === 'help') {
     printHelp();
     return 0;
   }
@@ -842,6 +859,7 @@ export function runPeleCli(argv) {
       out: flags.out,
       dataDir: flags['data-dir'],
     });
+    if (!res.ok && !res.fix) res.fix = PELE_RENDER_FIX;
   } else if (sub === 'edit') {
     res = editDiagram({
       id: flags.id,
@@ -854,11 +872,13 @@ export function runPeleCli(argv) {
       clear: Boolean(flags.clear),
       dataDir: flags['data-dir'],
     });
+    if (!res.ok && !res.fix) res.fix = PELE_EDIT_FIX;
   } else if (sub === 'get') {
     res = getDiagram({
       id: flags.id,
       dataDir: flags['data-dir'],
     });
+    if (!res.ok && !res.fix) res.fix = 'moyu pele list --json';
   } else if (sub === 'list') {
     res = listDiagrams({
       limit: flags.limit,
@@ -868,6 +888,7 @@ export function runPeleCli(argv) {
     res = {
       ok: false,
       error: `Unknown pele subcommand: ${sub}. Expected: render, edit, get, list`,
+      fix: PELE_RENDER_FIX,
     };
   }
 

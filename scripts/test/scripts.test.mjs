@@ -198,7 +198,7 @@ describe('moyu bin alias & capabilities manifest', () => {
       assert.deepEqual(cap.aliases, ['moyu', 'agy-moyu']);
       assert.equal(cap.default_vault_root, customVaultRoot);
       assert.equal(cap.vault_root_source, 'env');
-      for (const cmd of ['ui', 'search', 'qgraph', 'pele', 'brief', 'orca', 'capabilities', 'doctor', 'install']) {
+      for (const cmd of ['recall', 'ui', 'search', 'qgraph', 'pele', 'brief', 'orca', 'capabilities', 'doctor', 'install']) {
         assert.ok(cap.commands[cmd], `capabilities.commands missing ${cmd}`);
       }
       assert.equal(cap.runtime.web_console, true);
@@ -531,11 +531,11 @@ describe('moyu orca setup bridge', () => {
       const dryJson = JSON.parse(dryRes.stdout);
       assert.equal(dryJson.ok, true);
       assert.equal(dryJson.dryRun, true);
-      assert.equal(dryJson.linked.length, 4);
+      assert.equal(dryJson.linked.length, 5);
       assert.match(dryJson.mcpHint, /orca bot tools add --bot research-bot/);
       assert.equal(existsSync(path.join(botsRoot, 'research-bot', 'skills')), false);
 
-      // 2. Real apply creates valid symlinks for all 4 default skills
+      // 2. Real apply creates valid symlinks for all 5 default skills (including moyu-cli)
       const applyRes = spawnSync(
         process.execPath,
         [cliPath, 'orca', 'setup', '--bot', 'research-bot', '--bots-root', botsRoot, '--json'],
@@ -544,15 +544,20 @@ describe('moyu orca setup bridge', () => {
       assert.equal(applyRes.status, 0, applyRes.stderr || applyRes.stdout);
       const applyJson = JSON.parse(applyRes.stdout);
       assert.equal(applyJson.ok, true);
-      assert.equal(applyJson.linked.length, 4);
+      assert.equal(applyJson.linked.length, 5);
       assert.equal(applyJson.alreadyLinked.length, 0);
 
-      for (const skill of ['quick-research', 'question-graph', 'pele-diagram', 'html-brief']) {
+      for (const skill of ['moyu-cli', 'quick-research', 'question-graph', 'pele-diagram', 'html-brief']) {
         const linkPath = path.join(botsRoot, 'research-bot', 'skills', skill);
         assert.equal(lstatSync(linkPath).isSymbolicLink(), true, `${skill} should be a symlink`);
         const targetDir = readlinkSync(linkPath);
         assert.equal(existsSync(path.join(targetDir, 'SKILL.md')), true, `${skill} target must contain SKILL.md`);
       }
+
+      // Verify moyu-cli SKILL.md stays ultra-lean (<= 40 lines)
+      const moyuSkillPath = path.join(repoRoot, 'scripts', 'lib', 'orca-skills', 'moyu-cli', 'SKILL.md');
+      const moyuSkillLines = readFileSync(moyuSkillPath, 'utf8').trim().split(/\r?\n/);
+      assert.ok(moyuSkillLines.length <= 40, `moyu-cli SKILL.md must be <= 40 lines (got ${moyuSkillLines.length})`);
 
       // 3. Second apply is 100% idempotent
       const secondRes = spawnSync(
@@ -564,7 +569,250 @@ describe('moyu orca setup bridge', () => {
       const secondJson = JSON.parse(secondRes.stdout);
       assert.equal(secondJson.ok, true);
       assert.equal(secondJson.linked.length, 0);
-      assert.equal(secondJson.alreadyLinked.length, 4);
+      assert.equal(secondJson.alreadyLinked.length, 5);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('moyu recall pure-Node local vault search', () => {
+  it('ranks bilingual CJK + English queries with causal links, top verbatim evidence, drill-down, and max-chars cap', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-recall-test-'));
+    try {
+      const vaultRoot = path.join(tmp, 'vault');
+      const v1 = path.join(vaultRoot, 'mcp-vs-cli-agent-tools');
+      const v2 = path.join(vaultRoot, 'long-horizon-context-compression');
+      mkdirSync(v1, { recursive: true });
+      mkdirSync(v2, { recursive: true });
+
+      writeFileSync(
+        path.join(v1, 'graph.mmd'),
+        [
+          'flowchart TD',
+          '  Q1["多工具 JSON Schema 全量预加载为何推高上下文 Token 消耗？"] -->|"上下文倒逼"| Q0(("给 AI Coding Agent 提供工具能力：MCP 还是本地 CLI？"))',
+          '  Q0 -->|"减负方案"| Q5["渐进式工具加载与 MCP Tool Search 如何压低上下文开销？"]',
+          '  Q5 -.->|"前沿分叉"| Q9["Cloudflare Code Mode 沙盒执行对比"]',
+        ].join('\n'),
+        'utf8'
+      );
+      writeFileSync(
+        path.join(v1, 'nodes.jsonl'),
+        [
+          JSON.stringify({
+            id: 'Q0',
+            question: '给 AI Coding Agent 提供工具能力：MCP 还是本地 CLI？',
+            role: 'center',
+            status: 'verified',
+            answer_gist: '本地终端优先轻量 CLI，跨宿主与集中 OAuth 审计选 MCP。',
+            evidence_ids: ['E01', 'E02'],
+          }),
+          JSON.stringify({
+            id: 'Q1',
+            question: '多工具 JSON Schema 全量预加载为何推高上下文 Token 消耗？',
+            role: 'up',
+            status: 'verified',
+            answer_gist: 'MCP 全量预加载 Schema 动辄占用 55K Token，直接拖累工具选择准确率。',
+            evidence_ids: ['E01', 'E02', 'E03'],
+          }),
+          JSON.stringify({
+            id: 'Q5',
+            question: '渐进式工具加载与 MCP Tool Search 如何压低上下文开销？',
+            role: 'down',
+            status: 'verified',
+            answer_gist: '按需发现与 Code Mode 将 MCP 上下文成本压低一个量级。',
+            evidence_ids: ['E02'],
+          }),
+        ].join('\n') + '\n',
+        'utf8'
+      );
+      writeFileSync(
+        path.join(v1, 'evidence.jsonl'),
+        [
+          JSON.stringify({
+            evidence_id: 'E01',
+            canonical_url: 'https://arxiv.org/abs/2604.21816',
+            title: 'Tool Attention: Eliminating the MCP Tools Tax',
+            sources: ['parallel', 'exa'],
+            question_ids: ['Q1', 'Q0'],
+            raw_text: 'Eager MCP JSON schema injection adds 10k to 60k tokens per turn. Lazy schema loading cuts context overhead dramatically.',
+          }),
+          JSON.stringify({
+            evidence_id: 'E02',
+            canonical_url: 'https://deepthinkingai.org/progressive-mcp-vs-cli',
+            title: 'Progressive MCP vs CLI Context Benchmark',
+            sources: ['exa'],
+            question_ids: ['Q1', 'Q5'],
+            reused_from_vault: 'agentic-search-architecture',
+            raw_text: 'Progressive MCP tool search narrows the token gap against local CLI while preserving typed contracts.',
+          }),
+          JSON.stringify({
+            evidence_id: 'E03',
+            canonical_url: 'https://example.dev/extra-note',
+            title: 'Third Note on CLI Pipes',
+            sources: ['hn'],
+            question_ids: ['Q1'],
+            raw_text: 'Unix pipes compose lightweight CLI outputs without daemon state drift.',
+          }),
+        ].join('\n') + '\n',
+        'utf8'
+      );
+
+      writeFileSync(
+        path.join(v2, 'graph.mmd'),
+        'flowchart TD\n  Q1["长轨迹 Context Rot 为何由注意力竞争塌缩主导？"] -->|"注意力稀释"| Q0(("长程 Agent 上下文压缩策略"))\n',
+        'utf8'
+      );
+      writeFileSync(
+        path.join(v2, 'nodes.jsonl'),
+        JSON.stringify({
+          id: 'Q1',
+          question: '长轨迹 Context Rot 为何由注意力竞争塌缩主导？',
+          role: 'up',
+          status: 'verified',
+          answer_gist: '冗余工具输出造成的信噪比塌缩是 Context Rot 的核心驱动力。',
+          evidence_ids: ['E01'],
+        }) + '\n',
+        'utf8'
+      );
+      writeFileSync(
+        path.join(v2, 'evidence.jsonl'),
+        JSON.stringify({
+          evidence_id: 'E01',
+          canonical_url: 'https://alphaxiv.org/abs/2611.04169',
+          title: 'Attention Predicts Context Rot in Retrieval',
+          sources: ['arxiv', 'exa'],
+          question_ids: ['Q1'],
+          raw_text: 'In retrieval, Context Rot is driven by competition for attention across noisy tool outputs.',
+        }) + '\n',
+        'utf8'
+      );
+
+      // 1. Bilingual CJK + English query
+      const res1 = spawnSync(
+        process.execPath,
+        [cliPath, 'recall', 'MCP CLI 上下文', '--vault-root', vaultRoot, '--top', '3'],
+        { encoding: 'utf8' }
+      );
+      assert.equal(res1.status, 0, res1.stderr || res1.stdout);
+      const out1 = JSON.parse(res1.stdout);
+      assert.equal(out1.ok, true);
+      assert.equal(out1.vaults_scanned, 2);
+      assert.ok(out1.total_hits >= 2);
+      assert.equal(typeof out1.elapsed_ms, 'number');
+      assert.ok(out1.hits.length <= 3);
+      assert.equal(out1.hits[0].vault_slug, 'mcp-vs-cli-agent-tools');
+      assert.ok(out1.hits[0].top_evidence.length <= 2);
+      assert.match(out1.hits[0].drill_down, /^moyu search read --store .+ --question-id Q\d+ --goal "MCP CLI 上下文"$/);
+
+      // Check causal_links parsed from graph.mmd on Q5 or Q1
+      const q5Hit = out1.hits.find((h) => h.node_id === 'Q5');
+      const q1Hit = out1.hits.find((h) => h.node_id === 'Q1');
+      assert.ok(q5Hit || q1Hit, 'Expected Q1 or Q5 in top hits');
+      if (q5Hit) {
+        assert.equal(q5Hit.causal_links.upstream[0].id, 'Q0');
+        assert.equal(q5Hit.causal_links.downstream[0].id, 'Q9');
+        assert.equal(q5Hit.causal_links.downstream[0].dashed, true);
+        assert.equal(q5Hit.top_evidence[0].reused_from_vault, 'agentic-search-architecture');
+      }
+
+      // 2. English query hits Context Rot vault first
+      const res2 = spawnSync(
+        process.execPath,
+        [cliPath, 'recall', '--query', 'Context Rot', '--vault-root', vaultRoot, '--top', '2'],
+        { encoding: 'utf8' }
+      );
+      assert.equal(res2.status, 0, res2.stderr || res2.stdout);
+      const out2 = JSON.parse(res2.stdout);
+      assert.equal(out2.hits[0].vault_slug, 'long-horizon-context-compression');
+      assert.equal(out2.hits[0].node_id, 'Q1');
+      assert.equal(out2.hits[0].causal_links.downstream[0].id, 'Q0');
+
+      // 3. Strict --max-chars budget cap produces valid compact JSON
+      const resCap = spawnSync(
+        process.execPath,
+        [cliPath, 'recall', 'MCP CLI 上下文', '--vault-root', vaultRoot, '--max-chars', '900'],
+        { encoding: 'utf8' }
+      );
+      assert.equal(resCap.status, 0, resCap.stderr || resCap.stdout);
+      assert.ok(resCap.stdout.trim().length <= 900, `recall exceeded --max-chars 900 (got ${resCap.stdout.trim().length})`);
+      const outCap = JSON.parse(resCap.stdout);
+      assert.equal(outCap.ok, true);
+
+      // 4. --text concise Markdown mode
+      const resText = spawnSync(
+        process.execPath,
+        [cliPath, 'recall', 'Context Rot', '--vault-root', vaultRoot, '--text'],
+        { encoding: 'utf8' }
+      );
+      assert.equal(resText.status, 0, resText.stderr);
+      assert.match(resText.stdout, /# moyu recall: "Context Rot"/);
+      assert.match(resText.stdout, /long-horizon-context-compression \/ Q1/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('moyu agent ergonomics (help --agent, Error-as-Hint fix, install CLI bins)', () => {
+  it('emits ultra-compact 15-22 line cheat sheet for help --agent, help -a, and --agent-help', () => {
+    for (const args of [['help', '--agent'], ['help', '-a'], ['--agent-help']]) {
+      const res = spawnSync(process.execPath, [cliPath, ...args], { encoding: 'utf8' });
+      assert.equal(res.status, 0, res.stderr);
+      const text = res.stdout.trim();
+      const lines = text.split(/\r?\n/);
+      assert.ok(lines.length >= 15 && lines.length <= 22, `Expected 15-22 lines for ${args.join(' ')}, got ${lines.length}`);
+      assert.ok(text.length < 1800, `Agent help too long (${text.length} chars)`);
+      for (const needle of ['moyu recall', 'moyu search', 'moyu qgraph', 'moyu pele', 'moyu brief', 'moyu ui', 'moyu orca setup']) {
+        assert.ok(text.includes(needle), `Agent help missing ${needle}`);
+      }
+    }
+  });
+
+  it('emits clean Error-as-Hint JSON { ok: false, error, fix } across subcommands on bad/missing args', () => {
+    const cases = [
+      ['recall'],
+      ['search'],
+      ['qgraph'],
+      ['pele'],
+      ['pele', 'render'],
+      ['brief'],
+      ['brief', 'render'],
+      ['orca'],
+      ['orca', 'setup'],
+      ['nonexistent-subcommand'],
+    ];
+    for (const args of cases) {
+      const res = spawnSync(process.execPath, [cliPath, ...args], { encoding: 'utf8' });
+      assert.notEqual(res.status, 0, `Expected non-zero exit for: moyu ${args.join(' ')}`);
+      let parsed;
+      try {
+        parsed = JSON.parse(res.stdout);
+      } catch (err) {
+        assert.fail(`Expected clean JSON on stdout for moyu ${args.join(' ')}, got:\n${res.stdout}\nstderr:\n${res.stderr}`);
+      }
+      assert.equal(parsed.ok, false, `Expected ok:false for moyu ${args.join(' ')}`);
+      assert.ok(typeof parsed.error === 'string' && parsed.error.length > 0, `Missing error for moyu ${args.join(' ')}`);
+      assert.ok(typeof parsed.fix === 'string' && parsed.fix.startsWith('moyu '), `Expected actionable fix starting with "moyu " for moyu ${args.join(' ')}, got: ${parsed.fix}`);
+    }
+  });
+
+  it('scripts/install.mjs installs both agy-moyu and moyu symlinks cleanly into --bin-dir', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-install-bins-'));
+    try {
+      const pluginsDir = path.join(tmp, 'plugins');
+      const binDir = path.join(tmp, 'bin');
+      const res = spawnSync(
+        process.execPath,
+        [path.join(repoRoot, 'scripts', 'install.mjs'), `--plugins-dir=${pluginsDir}`, `--bin-dir=${binDir}`],
+        { encoding: 'utf8' }
+      );
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      for (const binName of ['agy-moyu', 'moyu']) {
+        const dest = path.join(binDir, binName);
+        assert.equal(lstatSync(dest).isSymbolicLink(), true, `${binName} must be symlinked`);
+        assert.equal(readlinkSync(dest), cliPath);
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

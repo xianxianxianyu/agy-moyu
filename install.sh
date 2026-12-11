@@ -102,15 +102,16 @@ fi
 log "Linking Antigravity plugins (zero runtime npm dependencies)..."
 node "$INSTALL_DIR/scripts/install.mjs" "${INSTALL_FLAGS[@]}"
 
-# 4. Install lightweight CLI shim (~/.local/bin/agy-moyu)
+# 4. Install lightweight CLI shims (~/.local/bin/agy-moyu and ~/.local/bin/moyu)
 if [ "$INSTALL_BIN" -eq 1 ]; then
   mkdir -p "$BIN_DIR"
   chmod +x "$INSTALL_DIR/scripts/agy-moyu.mjs"
   ln -sfn "$INSTALL_DIR/scripts/agy-moyu.mjs" "$BIN_DIR/agy-moyu"
-  log "Installed CLI command: $BIN_DIR/agy-moyu"
+  ln -sfn "$INSTALL_DIR/scripts/agy-moyu.mjs" "$BIN_DIR/moyu"
+  log "Installed CLI commands: $BIN_DIR/moyu, $BIN_DIR/agy-moyu"
   case ":${PATH:-}:" in
     *":$BIN_DIR:"*) ;;
-    *) warn "Add $BIN_DIR to your PATH to run 'agy-moyu' directly (e.g. export PATH=\"$BIN_DIR:\$PATH\")." ;;
+    *) warn "Add $BIN_DIR to your PATH to run 'moyu' / 'agy-moyu' directly (e.g. export PATH=\"$BIN_DIR:\$PATH\")." ;;
   esac
 fi
 

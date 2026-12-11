@@ -28,6 +28,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { findChromeBinary, resolvePeleDataDir } from './lib/pele-cli.mjs';
+import { runRecallCli } from './lib/recall-cli.mjs';
 import { getKeysFilePath, inspectKeysStatus } from './setup-keys.mjs';
 
 const selfPath = realpathSync(fileURLToPath(import.meta.url));
@@ -135,6 +136,10 @@ function buildCapabilitiesManifest(env = process.env) {
     vault_root_source: vault.source,
     pele_data_dir: resolvePeleDataDir('', env),
     commands: {
+      recall: {
+        description: 'Fast (<100ms) pure-Node local vault recall with causal links & verbatim evidence',
+        options: ['--query', '--top', '--vault-root', '--max-chars', '--text'],
+      },
       ui: {
         description: 'Launch local web knowledge vault & plugin governance console (moyu-console)',
         options: ['--port', '--host', '--vault-root', '--extra-roots', '--open'],
@@ -209,16 +214,45 @@ function buildCapabilitiesManifest(env = process.env) {
   };
 }
 
+function printAgentHelp() {
+  console.log(`# moyu CLI — Agent Quick Reference (auto-reuses ~/.moyu/vault)
+1. Recall local vaults FIRST (<100ms, zero-network):
+   moyu recall "<query>" [--top 5] [--max-chars 6000] [--text]
+   moyu search read --store <vault_dir> --question-id Q1 --goal "<focus>"
+2. Multi-source search (Parallel+Exa+GitHub+HN; auto-reuses cache, --no-reuse to skip):
+   moyu search --objective "<question>" --queries "<en_q1>" "<en_q2>" [--entities owner/repo]
+   moyu search --objective "<question>" --queries "<en_q1>" --save-store <vault_dir> --question-id Q1
+3. Causal question graph (Mermaid vault & O(1) pivot loop):
+   moyu qgraph sync --store <vault_dir> --mermaid-file <graph.mmd>
+   moyu qgraph plan --store <vault_dir>
+   moyu qgraph record --store <vault_dir> --id Q1 --gist "<=120c>" --status verified --evidence E01
+   moyu qgraph index --store <vault_dir>  |  moyu qgraph pivot --store <vault_dir> [--node Q2]
+4. Headless Pele diagram render & structured flowchart edit:
+   moyu pele render --file <graph.mmd> --format orca-html|svg|png --out <path>
+   moyu pele edit --file <graph.mmd> --op update|add-up|add-down|delete|pivot --node Q1 --label "<text>"
+5. Host-adaptive HTML brief (Orca inline <512KB or standalone):
+   moyu brief render --input <report.md> [--store <vault_dir>] --target orca-visual|standalone --out <out.html>
+6. Web vault console, Orca bot skills & readiness:
+   moyu ui [--port 3847] [--open]  |  moyu orca setup --bot <name>
+   moyu capabilities --json`);
+}
+
+function emitErrorHint(error, fix) {
+  console.log(JSON.stringify({ ok: false, error, fix }, null, 2));
+}
+
 function printHelp() {
   console.log(`moyu (agy-moyu) — Unified host-agnostic Antigravity & Orca research/diagram CLI
 
 Usage:
   moyu <command> [options]
+  moyu help --agent              Compact Agent cheat sheet (<400 tokens)
 
 Commands:
+  recall "<query>" [--top 5]     Fast (<100ms) pure-Node local vault recall with causal links & evidence
   ui [--port 3847] [--vault-root ...] [--open]
                                  Launch local web knowledge vault & plugin governance console
-  search <query|--objective ...> Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv (or \`search read --store ...\`)
+  search <query|--objective ...> Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv (auto-reuses local cache)
   qgraph <subcommand> [...]      Mermaid question-graph vault engine (sync/plan/record/index/pivot/merge-pivot/check-report/vaults/focus/reuse-check)
   pele <render|edit|get|list>    Headless obsidianmd/pele SVG/PNG/Orca-HTML renderer & flowchart editor
   brief render --input <md> ...  Host-adaptive Markdown/vault HTML renderer (orca-visual|standalone)
@@ -235,9 +269,17 @@ Commands:
 }
 
 const [cmd, ...rest] = process.argv.slice(2);
+if (cmd === '--agent-help' || (cmd === 'help' && (rest.includes('--agent') || rest.includes('-a')))) {
+  printAgentHelp();
+  process.exit(0);
+}
 if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
   printHelp();
   process.exit(0);
+}
+
+if (cmd === 'recall') {
+  process.exit(runRecallCli(rest, process.env));
 }
 
 if (cmd === 'capabilities') {
@@ -284,24 +326,41 @@ if (cmd === 'ui') {
     process.exit(1);
   });
 } else if (cmd === 'search' || cmd === 'qgraph') {
+  if (rest.length === 0) {
+    if (cmd === 'search') {
+      emitErrorHint(
+        'Missing query or --objective for `moyu search`.',
+        'moyu search --objective "<question>" --queries "<en_q1>" "<en_q2>"'
+      );
+    } else {
+      emitErrorHint(
+        'Missing subcommand for `moyu qgraph`. Expected: sync, plan, record, index, pivot, merge-pivot, check-report, vaults, focus, reuse-check.',
+        'moyu qgraph sync --store <vault_dir> --mermaid-file <graph.mmd>'
+      );
+    }
+    process.exit(1);
+  }
   const targetScript = cmd === 'search' ? quickSearchScript : qgraphScript;
   if (!existsSync(targetScript)) {
-    console.error(`[agy-moyu ${cmd}] Missing operator script: ${targetScript}`);
+    emitErrorHint(`Missing operator script: ${targetScript}`, 'moyu doctor');
     process.exit(1);
   }
   const pyRes = spawnSync(process.env.PYTHON || 'python3', [targetScript, ...rest], {
     stdio: 'inherit',
   });
   if (pyRes.error) {
-    console.error(`[agy-moyu ${cmd}] Failed to invoke python3: ${pyRes.error.message}`);
+    emitErrorHint(`Failed to invoke python3: ${pyRes.error.message}`, 'python3 --version');
     process.exit(1);
   }
   process.exit(pyRes.status ?? 1);
 } else {
   const route = ROUTES[cmd];
   if (!route) {
-    console.error(`Unknown command: ${cmd}\n`);
-    printHelp();
+    const validCmds = ['recall', 'search', 'qgraph', 'pele', 'brief', 'orca', 'ui', 'capabilities', ...Object.keys(ROUTES).filter((k) => !['pele', 'brief', 'orca'].includes(k))];
+    emitErrorHint(
+      `Unknown command: "${cmd}". Expected one of: ${validCmds.join(', ')}.`,
+      'moyu help --agent'
+    );
     process.exit(1);
   }
 

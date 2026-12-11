@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, '..', '..');
-export const DEFAULT_ORCA_SKILLS = ['quick-research', 'question-graph', 'pele-diagram', 'html-brief'];
+export const DEFAULT_ORCA_SKILLS = ['moyu-cli', 'quick-research', 'question-graph', 'pele-diagram', 'html-brief'];
 
 function expandHome(p) {
   if (!p) return '';
@@ -47,12 +47,13 @@ export function resolveSkillSourceDir(skillName, repoRoot = REPO_ROOT) {
 export function setupOrcaBot(opts) {
   const bot = String(opts.bot || '').trim();
   if (!bot) {
-    return { ok: false, error: '--bot <name> is required.' };
+    return { ok: false, error: '--bot <name> is required.', fix: 'moyu orca setup --bot <name>' };
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(bot)) {
     return {
       ok: false,
       error: `Invalid --bot name "${bot}". Use letters, digits, ".", "_", or "-" without path separators.`,
+      fix: 'moyu orca setup --bot my-bot',
     };
   }
 
@@ -64,7 +65,11 @@ export function setupOrcaBot(opts) {
     : [...DEFAULT_ORCA_SKILLS];
 
   if (rawSkills.length === 0) {
-    return { ok: false, error: '--skills must specify at least one skill.' };
+    return {
+      ok: false,
+      error: '--skills must specify at least one skill.',
+      fix: `moyu orca setup --bot ${bot} --skills ${DEFAULT_ORCA_SKILLS.join(',')}`,
+    };
   }
 
   const repoRoot = opts.repoRoot ? path.resolve(opts.repoRoot) : REPO_ROOT;
@@ -89,6 +94,7 @@ export function setupOrcaBot(opts) {
       ok: false,
       error: `Unknown skill(s): ${missing.join(', ')}`,
       hint: `Default skills: ${DEFAULT_ORCA_SKILLS.join(', ')}. Any skill directory under plugins/pstack/skills/ or plugins/pele/skills/ is also supported.`,
+      fix: `moyu orca setup --bot ${bot} --skills ${DEFAULT_ORCA_SKILLS.join(',')}`,
     };
   }
 
@@ -187,12 +193,26 @@ function printHelp() {
   console.log(`moyu orca — Cross-engine Orca bot skill bridge
 
 Usage:
-  moyu orca setup --bot <name> [--skills quick-research,question-graph,pele-diagram,html-brief] [--bots-root <dir>] [--dry-run] [--json]`);
+  moyu orca setup --bot <name> [--skills ${DEFAULT_ORCA_SKILLS.join(',')}] [--bots-root <dir>] [--dry-run] [--json]`);
 }
 
 export function runOrcaCli(argv) {
   const [sub, ...rest] = argv;
-  if (!sub || sub === '-h' || sub === '--help' || sub === 'help') {
+  if (!sub) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          error: 'Missing orca subcommand. Expected: setup.',
+          fix: 'moyu orca setup --bot <name>',
+        },
+        null,
+        2
+      )
+    );
+    return 1;
+  }
+  if (sub === '-h' || sub === '--help' || sub === 'help') {
     printHelp();
     return 0;
   }
@@ -202,7 +222,17 @@ export function runOrcaCli(argv) {
     return 0;
   }
   if (sub !== 'setup') {
-    console.log(JSON.stringify({ ok: false, error: `Unknown orca subcommand: ${sub}. Expected: setup` }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          error: `Unknown orca subcommand: ${sub}. Expected: setup`,
+          fix: 'moyu orca setup --bot <name>',
+        },
+        null,
+        2
+      )
+    );
     return 1;
   }
 
