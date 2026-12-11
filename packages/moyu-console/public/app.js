@@ -44,6 +44,8 @@ const PROVIDER_SOURCE_LABELS = {
 
 const ICON_SUN = `<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="9" cy="9" r="3.2"/><path d="M9 2v1.6M9 14.4V16M2 9h1.6M14.4 9H16M4.05 4.05l1.13 1.13M12.82 12.82l1.13 1.13M13.95 4.05l-1.13 1.13M5.18 12.82l-1.13 1.13"/></svg>`;
 const ICON_MOON = `<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 11.2A5.8 5.8 0 0 1 6.8 3.5a6.2 6.2 0 1 0 7.7 7.7Z"/></svg>`;
+const ICON_COPY_MMD = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.6"/><path d="M10.75 5.25V3.6a1.35 1.35 0 0 0-1.35-1.35H3.6A1.35 1.35 0 0 0 2.25 3.6v5.8a1.35 1.35 0 0 0 1.35 1.35h1.65"/></svg>`;
+const ICON_CHECK_MMD = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.6"/></svg>`;
 
 function formatSourceLabel(raw) {
   const key = String(raw || "").trim().toLowerCase();
@@ -147,6 +149,7 @@ const el = {
   btnZoomOut: document.getElementById("btn-zoom-out"),
   btnZoomIn: document.getElementById("btn-zoom-in"),
   btnZoomFit: document.getElementById("btn-zoom-fit"),
+  btnCopyMmd: document.getElementById("btn-copy-mmd"),
   undoDivider: document.getElementById("undo-divider"),
   btnUndo: document.getElementById("btn-undo"),
   focusExitPill: document.getElementById("focus-exit-pill"),
@@ -177,7 +180,6 @@ const el = {
   panelReport: document.getElementById("panel-report"),
   panelEvidence: document.getElementById("panel-evidence"),
   panelPivots: document.getElementById("panel-pivots"),
-  panelSource: document.getElementById("panel-source"),
   reportMarkdown: document.getElementById("report-markdown"),
   nodeInspectorCard: document.getElementById("node-inspector-card"),
   evidenceSectionTitle: document.getElementById("evidence-section-title"),
@@ -186,10 +188,6 @@ const el = {
   pivotSeedBox: document.getElementById("pivot-seed-box"),
   pivotViewsBar: document.getElementById("pivot-views-bar"),
   pivotViewMarkdown: document.getElementById("pivot-view-markdown"),
-  sourceEditor: document.getElementById("source-editor"),
-  sourceError: document.getElementById("source-error"),
-  btnSourceReset: document.getElementById("btn-source-reset"),
-  btnSourceSave: document.getElementById("btn-source-save"),
 
   // Plugin explorer elements
   pluginPstackPane: document.getElementById("plugin-pstack-pane"),
@@ -442,15 +440,15 @@ function applyTheme(theme, reloadSvg = false) {
 }
 
 function switchInspectorTab(tabName) {
-  state.inspectorTab = tabName;
+  const validTab = ["report", "evidence", "pivots"].includes(tabName) ? tabName : "report";
+  state.inspectorTab = validTab;
   el.inspTabs.forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.tab === tabName);
+    btn.classList.toggle("active", btn.dataset.tab === validTab);
   });
-  el.panelReport.classList.toggle("active", tabName === "report");
-  el.panelEvidence.classList.toggle("active", tabName === "evidence");
-  el.panelPivots.classList.toggle("active", tabName === "pivots");
-  el.panelSource.classList.toggle("active", tabName === "source");
-  if (tabName === "pivots" && state.activeVault?.pivotNode && !state.pivotSeed) {
+  el.panelReport.classList.toggle("active", validTab === "report");
+  el.panelEvidence.classList.toggle("active", validTab === "evidence");
+  el.panelPivots.classList.toggle("active", validTab === "pivots");
+  if (validTab === "pivots" && state.activeVault?.pivotNode && !state.pivotSeed) {
     void loadPivotSeed(state.activeVault.pivotNode);
   }
 }
@@ -1268,8 +1266,8 @@ function fitToView() {
 
   const naturalW = Math.max(vault.svgWidth || 400, 1);
   const naturalH = Math.max(vault.svgHeight || 300, 1);
-  const padTop = 62;
-  const padBottom = 42;
+  const padTop = 44;
+  const padBottom = 64;
   const padX = 36;
   const availW = Math.max(rect.width - padX * 2, 80);
   const availH = Math.max(rect.height - padTop - padBottom, 80);
@@ -1378,15 +1376,17 @@ function renderActiveVault({ fit = true } = {}) {
     el.canvasEmpty.classList.remove("hidden");
     el.pivotBanner.classList.add("hidden");
     el.focusExitPill.classList.add("hidden");
+    el.btnCopyMmd.disabled = true;
     el.btnUndo.disabled = true;
     el.btnUndo.classList.add("hidden");
     el.undoDivider.classList.add("hidden");
     el.reportMarkdown.innerHTML = '<div class="md-empty">请选择左侧检索库。</div>';
     el.nodeInspectorCard.innerHTML = "";
     el.evidenceList.innerHTML = "";
-    el.sourceEditor.value = "";
     return;
   }
+
+  el.btnCopyMmd.disabled = !vault.graphMmd;
 
   el.canvasEmpty.classList.add("hidden");
   el.canvasStage.innerHTML = vault.svg || "";
@@ -1419,11 +1419,6 @@ function renderActiveVault({ fit = true } = {}) {
   }
 
   el.reportMarkdown.innerHTML = renderMarkdown(vault.reportMd);
-
-  if (document.activeElement !== el.sourceEditor) {
-    el.sourceEditor.value = vault.graphMmd;
-  }
-  el.sourceError.classList.add("hidden");
 
   renderNodeAndEvidencePanel();
   renderPivotsPanel();
@@ -1565,12 +1560,7 @@ async function mutateGraph(payload, toastMsg, options = {}) {
     }
     return updated;
   } catch (err) {
-    if (options.showInSourceError) {
-      el.sourceError.textContent = err.message;
-      el.sourceError.classList.remove("hidden");
-    } else {
-      showToast(`操作失败：${err.message}`, { duration: 4200 });
-    }
+    showToast(`操作失败：${err.message}`, { duration: 4200 });
     return null;
   }
 }
@@ -2262,6 +2252,25 @@ function setupEvents() {
     zoomAt(1.18, r.left + r.width / 2, r.top + r.height / 2);
   });
   el.btnZoomFit.addEventListener("click", () => fitToView());
+
+  let copyMmdTimer = null;
+  el.btnCopyMmd.addEventListener("click", async () => {
+    const mmd = state.activeVault?.graphMmd;
+    if (!mmd) {
+      showToast("当前检索库暂无可复制的 graph.mmd");
+      return;
+    }
+    await copyText(mmd, "已复制 graph.mmd 到剪贴板");
+    el.btnCopyMmd.innerHTML = ICON_CHECK_MMD;
+    el.btnCopyMmd.classList.add("is-copied");
+    if (copyMmdTimer) clearTimeout(copyMmdTimer);
+    copyMmdTimer = setTimeout(() => {
+      el.btnCopyMmd.innerHTML = ICON_COPY_MMD;
+      el.btnCopyMmd.classList.remove("is-copied");
+      copyMmdTimer = null;
+    }, 1800);
+  });
+
   el.btnUndo.addEventListener("click", () => void undoGraph());
 
   el.pivotBanner.addEventListener("click", () => {
@@ -2345,22 +2354,6 @@ function setupEvents() {
   el.btnToggleAllEvidence.addEventListener("click", () => {
     state.showAllEvidence = !state.showAllEvidence;
     renderNodeAndEvidencePanel();
-  });
-
-  el.btnSourceReset.addEventListener("click", () => {
-    if (state.activeVault) {
-      el.sourceEditor.value = state.activeVault.graphMmd;
-      el.sourceError.classList.add("hidden");
-    }
-  });
-
-  el.btnSourceSave.addEventListener("click", async () => {
-    el.sourceError.classList.add("hidden");
-    await mutateGraph(
-      { op: "raw", mermaid: el.sourceEditor.value },
-      "Mermaid 源码已验证并保存",
-      { showInSourceError: true },
-    );
   });
 
   // ⌘K Search palette

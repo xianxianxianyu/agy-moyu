@@ -159,13 +159,20 @@
 
       <!-- Center Canvas: Interactive Pele Question Graph -->
       <section id="canvas-pane" class="canvas-pane" aria-label="交互式问题图谱画布">
-        <!-- Minimal Floating Controls -->
+        <!-- Minimal Floating Controls (Bottom-Center) -->
         <div class="canvas-floating-bar">
           <div class="zoom-controls" aria-label="缩放控制">
             <button id="btn-zoom-out" class="bar-btn icon-only" type="button" title="缩小">−</button>
             <button id="btn-zoom-fit" class="bar-btn" type="button" title="适应画面（或双击画布空白处）">适应画面</button>
             <button id="btn-zoom-in" class="bar-btn icon-only" type="button" title="放大">+</button>
           </div>
+          <div class="bar-divider"></div>
+          <button id="btn-copy-mmd" class="bar-btn icon-only copy-mmd-btn" type="button" title="复制 Mermaid (graph.mmd)" aria-label="复制 Mermaid (graph.mmd)">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.6"/>
+              <path d="M10.75 5.25V3.6a1.35 1.35 0 0 0-1.35-1.35H3.6A1.35 1.35 0 0 0 2.25 3.6v5.8a1.35 1.35 0 0 0 1.35 1.35h1.65"/>
+            </svg>
+          </button>
           <div id="undo-divider" class="bar-divider hidden"></div>
           <button id="btn-undo" class="bar-btn hidden" type="button" disabled title="撤销上一步图谱编辑 (⌘Z)">撤销</button>
         </div>
@@ -197,7 +204,7 @@
           </div>
         </div>
 
-        <!-- Quiet bottom-left legend -->
+        <!-- Quiet top-left legend -->
         <div class="canvas-legend" aria-label="图例">
           <span class="legend-item"><i class="dot verified"></i>已核实</span>
           <span class="legend-item"><i class="dot draft"></i>待检索</span>
@@ -258,7 +265,6 @@
           <button class="insp-tab active" type="button" role="tab" data-tab="report">报告</button>
           <button class="insp-tab" type="button" role="tab" data-tab="evidence">节点证据</button>
           <button class="insp-tab" type="button" role="tab" data-tab="pivots">延伸专题</button>
-          <button class="insp-tab" type="button" role="tab" data-tab="source">Mermaid</button>
         </div>
 
         <div class="inspector-body">
@@ -282,19 +288,6 @@
             <div id="pivot-seed-box" class="pivot-seed-box"></div>
             <div id="pivot-views-bar" class="pivot-views-bar"></div>
             <article id="pivot-view-markdown" class="editorial-md"></article>
-          </div>
-
-          <!-- Tab 4: Mermaid Source Editor -->
-          <div id="panel-source" class="insp-panel source-panel">
-            <div class="source-toolbar">
-              <span class="source-hint">编辑 <code>graph.mmd</code>，保存前由 obsidianmd/pele 严格校验</span>
-              <div class="source-btns">
-                <button id="btn-source-reset" class="btn sm" type="button">重置</button>
-                <button id="btn-source-save" class="btn btn-primary sm" type="button">验证并保存</button>
-              </div>
-            </div>
-            <div id="source-error" class="inline-error hidden" role="alert"></div>
-            <textarea id="source-editor" class="source-editor" spellcheck="false" placeholder="flowchart TD&#10;  Q0((&quot;核心问题&quot;))"></textarea>
           </div>
         </div>
       </aside>

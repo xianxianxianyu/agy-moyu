@@ -1178,6 +1178,9 @@ function renderComposerBlock() {
           </svg>
           <span>编辑发送指令</span>
         </span>
+        <div class="wysiwyg-launch-slot">
+          ${renderSplitLaunchButton()}
+        </div>
         <div class="wysiwyg-tools">
           <button type="button" class="text-link" data-action="toggle-lang">
             语言: ${state.lang === 'zh' ? '中文' : 'English'}
@@ -1205,7 +1208,7 @@ function renderComposerBlock() {
       </div>
 
       <div id="host-hint-el" class="host-hint ${composed.hostOnlySlashes.length > 0 ? '' : 'hidden'}">
-        已附加客户端原生命令 <strong>${esc(composed.hostOnlySlashes.join(' '))}</strong>：建议在右下角下拉切到「复制到剪贴板」粘贴至输入框发送以激活客户端模式，或直接发送作为提示词。
+        已附加客户端原生命令 <strong>${esc(composed.hostOnlySlashes.join(' '))}</strong>：建议在上方下拉切到「复制到剪贴板」粘贴至输入框发送以激活客户端模式，或直接发送作为提示词。
       </div>
 
       ${state.customizeOpen ? renderCustomizeShelfHtml() : ''}
@@ -1214,10 +1217,6 @@ function renderComposerBlock() {
         <button type="button" class="text-link" data-action="toggle-customize">
           ${state.customizeOpen ? '收起搭配选项 ▴' : '展开全部搭配选项 ▾'}
         </button>
-
-        <div class="composer-actions">
-          ${renderSplitLaunchButton()}
-        </div>
       </div>
     </section>
   `;
@@ -3405,7 +3404,10 @@ function handleGlobalKeydown(e) {
     return;
   }
   if (e.key === 'Escape') {
-    if (state.modal) {
+    if (state.launchMenuOpen) {
+      state.launchMenuOpen = false;
+      renderStageRegion();
+    } else if (state.modal) {
       state.modal = null;
       renderModalRegion();
     } else if (state.settingsOpen) {
