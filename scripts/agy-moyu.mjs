@@ -9,11 +9,15 @@
  *                                                  Manage 7x24 OS daemon (launchd / systemd) & Tailscale Serve
  *   moyu recall "<query>" [--top 5]                Fast (<100ms) local or remote Hub vault recall
  *   moyu search <query|--objective ...|read ...>   Fast multi-source hourglass search & evidence drill-down
+ *   moyu playbook <list|get> [...]                 Self-serving local Playbook catalog & reader (100% offline)
  *   moyu qgraph <sync|plan|record|index|pivot|merge-pivot|check-report|vaults|focus|reuse-check>
  *                                                  Mermaid question-graph vault & pivot engine
  *   moyu pele <render|edit|get|list>               Headless obsidianmd/pele SVG/PNG/Orca-HTML renderer & editor
  *   moyu brief render --input <md> ...             Host-adaptive Markdown/vault report renderer (orca-visual|standalone)
- *   moyu orca setup --bot <name> ...               Idempotent Orca bot skill bridge
+ *   moyu connect <hub-url> [--token <secret>]      Connect CLI to a remote Tailnet Hub
+ *   moyu disconnect [--clear-token]                Switch CLI back to local vault mode
+ *   moyu status [--json]                           Inspect CLI mode (local vs remote), vault root & local Hub service
+ *   moyu orca setup --bot <name> ...               Legacy Orca bot skill bridge helper
  *   moyu capabilities [--json]                     Machine-readable CLI capabilities & provider readiness manifest
  *   moyu update [--check] [--force]                Check or apply ff-only suite update
  *   moyu check                                     Alias for `update --check`
@@ -34,6 +38,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildCapabilitiesManifest } from './lib/capabilities.mjs';
+import { runConnectCli } from './lib/connect-cli.mjs';
+import { runPlaybookCli } from './lib/playbook-cli.mjs';
 import { runRecallCli } from './lib/recall-cli.mjs';
 import { runServiceCli } from './lib/service-cli.mjs';
 import {
@@ -83,26 +89,22 @@ const ROUTES = {
 };
 
 function printAgentHelp() {
-  console.log(`# moyu CLI — Agent Quick Reference (auto-reuses ~/.moyu/vault)
-1. Recall local vaults FIRST (<100ms, zero-network):
+  console.log(`# moyu CLI — Self-Serving Agent Protocol (follow \`next\` in JSON outputs)
+1. Recall local/Hub vaults FIRST (<100ms):
    moyu recall "<query>" [--top 5] [--max-chars 6000] [--text]
    moyu search read --store <vault_dir> --question-id Q1 --goal "<focus>"
 2. Multi-source search (Parallel+Exa+GitHub+HN; auto-reuses cache, --no-reuse to skip):
    moyu search --objective "<question>" --queries "<en_q1>" "<en_q2>" [--entities owner/repo]
    moyu search --objective "<question>" --queries "<en_q1>" --save-store <vault_dir> --question-id Q1
-3. Causal question graph (Mermaid vault & O(1) pivot loop):
-   moyu qgraph sync --store <vault_dir> --mermaid-file <graph.mmd>
-   moyu qgraph plan --store <vault_dir>
-   moyu qgraph record --store <vault_dir> --id Q1 --gist "<=120c>" --status verified --evidence E01
-   moyu qgraph index --store <vault_dir>  |  moyu qgraph pivot --store <vault_dir> [--node Q2]
-4. Headless Pele diagram render & structured flowchart edit:
-   moyu pele render --file <graph.mmd> --format orca-html|svg|png --out <path>
-   moyu pele edit --file <graph.mmd> --op update|add-up|add-down|delete|pivot --node Q1 --label "<text>"
-5. Host-adaptive HTML brief (Orca inline <512KB or standalone):
-   moyu brief render --input <report.md> [--store <vault_dir>] --target orca-visual|standalone --out <out.html>
-6. Web vault console, 7x24 daemon, Orca bot skills & readiness:
-   moyu ui [--port 3847] [--open]  |  moyu service <install|status|restart|logs|uninstall>
-   moyu orca setup --bot <name>  |  moyu capabilities --json`);
+3. On-demand Playbooks (100% local offline — zero skill copying):
+   moyu playbook list [--query "<kw>"] [--category "<cat>"] [--text]
+   moyu playbook get <name> [--json]    # e.g. question-graph, quick-research, bug-fix
+4. Causal question graph, Pele diagrams & HTML briefs:
+   moyu qgraph <sync|plan|record|index|pivot|merge-pivot|check-report|vaults|focus|reuse-check>
+   moyu pele <render|edit|get|list>  |  moyu brief render --input <report.md> --target orca-visual|standalone --out <out.html>
+5. Hub connection, 7x24 daemon & capabilities:
+   moyu connect <hub-url> [--token <secret>]  |  moyu disconnect  |  moyu status [--json]
+   moyu ui [--port 3847] [--open]  |  moyu service <install|status|restart|logs|uninstall>  |  moyu capabilities --json`);
 }
 
 function emitErrorHint(error, fix) {
@@ -118,15 +120,19 @@ Usage:
 
 Commands:
   recall "<query>" [--top 5]     Fast (<100ms) pure-Node local vault recall with causal links & evidence
+  search <query|--objective ...> Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv (auto-reuses local cache)
+  playbook <list|get> [...]      Self-serving local Playbook catalog & reader (100% offline)
+  qgraph <subcommand> [...]      Mermaid question-graph vault engine (sync/plan/record/index/pivot/merge-pivot/check-report/vaults/focus/reuse-check)
+  pele <render|edit|get|list>    Headless obsidianmd/pele SVG/PNG/Orca-HTML renderer & flowchart editor
+  brief render --input <md> ...  Host-adaptive Markdown/vault HTML renderer (orca-visual|standalone)
+  connect <hub-url> [...]        Connect CLI to a remote Tailnet Hub (stores ~/.moyu/config.json)
+  disconnect [--clear-token]     Disconnect remote Hub and switch back to local vault mode
+  status [--json]                Show CLI mode (local vs remote), vault root, config path & local Hub service
   ui [--port 3847] [--vault-root ...] [--token <secret>] [--tailscale] [--open]
                                  Launch local web knowledge vault, Tailnet Hub & plugin governance console
   service <install|status|restart|logs|uninstall> [--port 3847] [--tailscale] [--dry-run] [--json]
                                  Manage 7x24 OS daemon (launchd / systemd) & Tailscale Serve
-  search <query|--objective ...> Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv (auto-reuses local cache)
-  qgraph <subcommand> [...]      Mermaid question-graph vault engine (sync/plan/record/index/pivot/merge-pivot/check-report/vaults/focus/reuse-check)
-  pele <render|edit|get|list>    Headless obsidianmd/pele SVG/PNG/Orca-HTML renderer & flowchart editor
-  brief render --input <md> ...  Host-adaptive Markdown/vault HTML renderer (orca-visual|standalone)
-  orca setup --bot <name> [...]  Idempotently link moyu skills into an Orca bot
+  orca setup --bot <name> [...]  Legacy helper to link moyu skills into an Orca bot
   capabilities [--json]          Emit capabilities manifest, default vault root, and provider readiness
   update [--check] [--force]     Check remote updates or apply safe ff-only pull
   check                          Check whether new commits are available on GitHub
@@ -140,10 +146,18 @@ Commands:
 
 async function main() {
   const rawArgv = process.argv.slice(2);
-  // Preserve raw flags (including --token and --tailscale) untouched for `moyu ui` and `moyu service`
+  // Preserve raw flags (including --token and --tailscale) untouched for local management commands
   const firstRaw = rawArgv[0];
   if (firstRaw === 'service') {
     const exitCode = await runServiceCli(rawArgv.slice(1), { repoRoot });
+    process.exit(exitCode);
+  }
+  if (firstRaw === 'connect' || firstRaw === 'disconnect' || firstRaw === 'status') {
+    const exitCode = await runConnectCli(firstRaw, rawArgv.slice(1), { env: process.env });
+    process.exit(exitCode);
+  }
+  if (firstRaw === 'playbook') {
+    const exitCode = await runPlaybookCli(rawArgv.slice(1), { repoRoot });
     process.exit(exitCode);
   }
   if (firstRaw === 'ui') {
@@ -253,9 +267,13 @@ async function main() {
     const validCmds = [
       'recall',
       'search',
+      'playbook',
       'qgraph',
       'pele',
       'brief',
+      'connect',
+      'disconnect',
+      'status',
       'orca',
       'ui',
       'service',

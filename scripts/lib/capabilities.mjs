@@ -95,6 +95,23 @@ export function buildCapabilitiesManifest(env = process.env, { repoRoot = DEFAUL
         description: 'Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv with cross-vault reuse & drill-down',
         subcommands: ['search', 'read', 'drill-down'],
       },
+      playbook: {
+        description: 'Self-serving local Playbook catalog & reader (100% offline)',
+        subcommands: ['list', 'get'],
+        options: ['--query', '--category', '--text', '--json'],
+      },
+      connect: {
+        description: 'Connect CLI to a remote Tailnet Hub (stores ~/.moyu/config.json)',
+        options: ['--token', '--no-verify', '--force', '--status', '--json'],
+      },
+      disconnect: {
+        description: 'Disconnect remote Hub and switch CLI back to local vault mode',
+        options: ['--clear-token', '--json'],
+      },
+      status: {
+        description: 'Show current CLI mode (local vs remote), vault root, config path & local Hub service',
+        options: ['--json'],
+      },
       qgraph: {
         description: 'Mermaid question-graph vault, focus scaling, reuse-check, and pivot engine',
         subcommands: [

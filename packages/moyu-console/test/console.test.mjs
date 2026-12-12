@@ -576,8 +576,12 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(html, /id="pstack-studio-frame"/);
     assert.doesNotMatch(html, /id="pstack-detail-stage"|id="pstack-filter"/);
     assert.match(html, /id="provider-modal"/);
+    assert.match(html, /id="agent-rule-card"/);
+    assert.match(html, /id="btn-copy-agent-rule"/);
+    assert.match(html, /Agent 通用接入/);
     assert.match(html, /id="tailnet-hub-card"/);
-    assert.match(html, /Tailnet 远程接入/);
+    assert.match(html, /GitHub 安装与 Tailnet 连接/);
+    assert.doesNotMatch(html, /Orca Bots 技能桥接/);
     assert.doesNotMatch(html, /插件与治理/);
     assert.doesNotMatch(html, /class="nav-tab"/);
     const homePos = html.indexOf('id="view-home"');
@@ -821,6 +825,7 @@ describe("packages/moyu-console local server & API", () => {
     assert.equal(cap.ok, true);
     assert.equal(cap.hub, true);
     assert.ok(cap.endpoints.includes("/api/rpc/recall"));
+    assert.ok(cap.endpoints.includes("/api/rpc/playbook"));
     assert.ok(cap.endpoints.includes("/mcp"));
     assert.ok(cap.endpoints.includes("/client/moyu"));
     assert.ok(cap.endpoints.includes("/client/install.sh"));
@@ -981,6 +986,50 @@ describe("packages/moyu-console local server & API", () => {
     assert.equal(briefData.target, "orca-visual");
     assert.ok(briefData.html.includes("<!doctype html>"));
     assert.ok(briefData.bytes > 0 && briefData.bytes < 512 * 1024);
+
+    // 7. POST /api/rpc/playbook (list + get + traversal 400 + unknown 404)
+    const pbListRes = await fetch(`${instance.url}/api/rpc/playbook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "list" }),
+    });
+    assert.equal(pbListRes.status, 200);
+    const pbList = await pbListRes.json();
+    assert.equal(pbList.ok, true);
+    assert.equal(pbList.count, 26);
+    assert.match(pbList.next, /moyu playbook get <name>/);
+
+    const pbGetRes = await fetch(`${instance.url}/api/rpc/playbook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "get", name: "question-graph" }),
+    });
+    assert.equal(pbGetRes.status, 200);
+    const pbGet = await pbGetRes.json();
+    assert.equal(pbGet.ok, true);
+    assert.equal(pbGet.name, "question-graph");
+    assert.ok(pbGet.markdown.length > 200);
+    assert.match(pbGet.mermaid, /^flowchart TD/);
+
+    const pbBadRes = await fetch(`${instance.url}/api/rpc/playbook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "get", name: "../escape" }),
+    });
+    assert.equal(pbBadRes.status, 400);
+    const pbBad = await pbBadRes.json();
+    assert.equal(pbBad.ok, false);
+    assert.equal(pbBad.fix, "moyu playbook list");
+
+    const pbMissRes = await fetch(`${instance.url}/api/rpc/playbook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "get", name: "no-such-playbook" }),
+    });
+    assert.equal(pbMissRes.status, 404);
+    const pbMiss = await pbMissRes.json();
+    assert.equal(pbMiss.ok, false);
+    assert.equal(pbMiss.fix, "moyu playbook list");
   });
 
   it("handles Streamable HTTP JSON-RPC 2.0 MCP at POST /mcp with exactly 3 coarse-grained tools", async () => {

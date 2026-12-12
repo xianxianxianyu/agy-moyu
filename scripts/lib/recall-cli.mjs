@@ -338,6 +338,14 @@ function buildDrillDownCommand(vaultPath, nodeId, query) {
   return `moyu search read --store ${safeStore} --question-id ${nodeId} --goal "${safeGoal}"`;
 }
 
+function buildRecallNext(query, hits) {
+  const safeQuery = String(query || '').replace(/"/g, '\\"');
+  if (Array.isArray(hits) && hits.length > 0 && hits[0]?.drill_down) {
+    return `Drill down top hit: ${hits[0].drill_down} — or if coverage is insufficient, run: moyu search --objective "${safeQuery}" --queries "<en_q1>" "<en_q2>"`;
+  }
+  return `No local vault hit. For quick lookup run: moyu search --objective "${safeQuery}" --queries "<en_q1>" "<en_q2>" ; for complex/multi-angle problems run: moyu playbook get question-graph`;
+}
+
 function loadVault(vaultPath, slug) {
   const graphMmd = readTextSafe(path.join(vaultPath, 'graph.mmd')) || '';
   const nodesRows = readJsonlSafe(path.join(vaultPath, 'nodes.jsonl'));
@@ -547,6 +555,10 @@ function enforceJsonBudget(payload, maxChars) {
     if (measure(out) > maxChars && h.question) {
       h.question = trimVerbatim(h.question, 60);
     }
+    if (measure(out) > maxChars && out.next) {
+      const excess = measure(out) - maxChars;
+      out.next = trimVerbatim(out.next, Math.max(48, out.next.length - excess - 8));
+    }
   }
 
   return out;
@@ -558,7 +570,12 @@ export function formatRecallText(result, maxChars = DEFAULT_MAX_CHARS) {
     '',
   ];
   if (!result.hits.length) {
-    lines.push('No matching vault nodes found. Try `moyu search --objective "<query>"`.');
+    lines.push('No matching vault nodes found.');
+    if (result.next) {
+      lines.push(`Next: ${result.next}`);
+    } else {
+      lines.push('Try `moyu search --objective "<query>"`.');
+    }
     return lines.join('\n');
   }
   for (let i = 0; i < result.hits.length; i += 1) {
@@ -576,6 +593,9 @@ export function formatRecallText(result, maxChars = DEFAULT_MAX_CHARS) {
     }
     lines.push(`- Drill-down: \`${h.drill_down}\``);
     lines.push('');
+  }
+  if (result.next) {
+    lines.push(`Next: ${result.next}`);
   }
   const full = lines.join('\n').trim();
   if (maxChars > 0 && full.length > maxChars) {
@@ -608,6 +628,7 @@ export function recallVaults({ query, top = DEFAULT_TOP, vaultRoot = '', maxChar
       vaults_scanned: 0,
       total_hits: 0,
       hits: [],
+      next: buildRecallNext(cleanQuery, []),
     };
   }
 
@@ -727,6 +748,7 @@ export function recallVaults({ query, top = DEFAULT_TOP, vaultRoot = '', maxChar
   scoredHits.sort((a, b) => b.score - a.score || a.vault_slug.localeCompare(b.vault_slug) || a.node_id.localeCompare(b.node_id));
 
   const elapsedMs = Math.max(0, Math.round(performance.now() - t0));
+  const topHits = scoredHits.slice(0, topN);
   const rawPayload = {
     ok: true,
     query: cleanQuery,
@@ -734,7 +756,8 @@ export function recallVaults({ query, top = DEFAULT_TOP, vaultRoot = '', maxChar
     elapsed_ms: elapsedMs,
     vaults_scanned: vaultsScanned,
     total_hits: scoredHits.length,
-    hits: scoredHits.slice(0, topN),
+    hits: topHits,
+    next: buildRecallNext(cleanQuery, topHits),
   };
 
   return enforceJsonBudget(rawPayload, maxC);

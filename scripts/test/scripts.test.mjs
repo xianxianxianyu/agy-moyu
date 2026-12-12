@@ -780,7 +780,20 @@ describe('moyu agent ergonomics (help --agent, Error-as-Hint fix, install CLI bi
       const lines = text.split(/\r?\n/);
       assert.ok(lines.length >= 15 && lines.length <= 22, `Expected 15-22 lines for ${args.join(' ')}, got ${lines.length}`);
       assert.ok(text.length < 1800, `Agent help too long (${text.length} chars)`);
-      for (const needle of ['moyu recall', 'moyu search', 'moyu qgraph', 'moyu pele', 'moyu brief', 'moyu ui', 'moyu service', 'moyu orca setup']) {
+      for (const needle of [
+        'moyu recall',
+        'moyu search',
+        'moyu playbook list',
+        'moyu playbook get',
+        'moyu qgraph',
+        'moyu pele',
+        'moyu brief',
+        'moyu connect',
+        'moyu disconnect',
+        'moyu status',
+        'moyu ui',
+        'moyu service',
+      ]) {
         assert.ok(text.includes(needle), `Agent help missing ${needle}`);
       }
     }
@@ -799,6 +812,11 @@ describe('moyu agent ergonomics (help --agent, Error-as-Hint fix, install CLI bi
       ['orca', 'setup'],
       ['service'],
       ['service', 'nonexistent-action'],
+      ['playbook'],
+      ['playbook', 'get'],
+      ['playbook', 'get', '../secret'],
+      ['connect'],
+      ['connect', 'not-a-url'],
       ['nonexistent-subcommand'],
     ];
     for (const args of cases) {
@@ -1262,6 +1280,264 @@ describe('moyu service 7x24 OS daemon manager, Tailscale detection & npm packagi
         await hub.close();
       }
       assert.equal(await waitForHubHealth(hub.port, '127.0.0.1', { timeoutMs: 200, intervalMs: 50 }), false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('moyu self-serving playbook CLI, recall next guidance, connect/disconnect/status & install.sh', () => {
+  it('lists all 26 playbooks offline with metadata + next, and gets raw Markdown, --json (+ mermaid), and Error-as-Hint', () => {
+    // Even with an unreachable MOYU_REMOTE, `moyu playbook` must work 100% locally offline!
+    const offlineEnv = { ...process.env, MOYU_REMOTE: 'http://127.0.0.1:1' };
+
+    const listRes = spawnSync(process.execPath, [cliPath, 'playbook', 'list', '--json'], {
+      encoding: 'utf8',
+      env: offlineEnv,
+    });
+    assert.equal(listRes.status, 0, listRes.stderr || listRes.stdout);
+    const listJson = JSON.parse(listRes.stdout);
+    assert.equal(listJson.ok, true);
+    assert.equal(listJson.count, 26);
+    assert.equal(listJson.playbooks.length, 26);
+    assert.match(listJson.next, /moyu playbook get <name>/);
+
+    const qg = listJson.playbooks.find((p) => p.name === 'question-graph');
+    assert.ok(qg, 'Expected question-graph in playbook list');
+    assert.equal(qg.command, 'moyu playbook get question-graph');
+    assert.ok(qg.title && qg.summary && qg.category);
+
+    // Filter via --query and --text
+    const textRes = spawnSync(
+      process.execPath,
+      [cliPath, 'playbook', 'list', '--query', 'question-graph', '--text'],
+      { encoding: 'utf8', env: offlineEnv }
+    );
+    assert.equal(textRes.status, 0, textRes.stderr);
+    assert.match(textRes.stdout, /question-graph/);
+    assert.match(textRes.stdout, /Next:/);
+
+    // Default `moyu playbook get question-graph` emits clean raw Markdown directly
+    const rawRes = spawnSync(process.execPath, [cliPath, 'playbook', 'get', 'question-graph'], {
+      encoding: 'utf8',
+      env: offlineEnv,
+    });
+    assert.equal(rawRes.status, 0, rawRes.stderr);
+    assert.match(rawRes.stdout, /^#{1,3}\s+Question graph/i);
+    assert.match(rawRes.stdout, /qgraph/i);
+
+    // `--json` emits metadata + markdown + mermaid + next
+    const jsonRes = spawnSync(process.execPath, [cliPath, 'playbook', 'get', 'question-graph', '--json'], {
+      encoding: 'utf8',
+      env: offlineEnv,
+    });
+    assert.equal(jsonRes.status, 0, jsonRes.stderr || jsonRes.stdout);
+    const getJson = JSON.parse(jsonRes.stdout);
+    assert.equal(getJson.ok, true);
+    assert.equal(getJson.name, 'question-graph');
+    assert.equal(getJson.command, 'moyu playbook get question-graph');
+    assert.ok(getJson.markdown.length > 200);
+    assert.match(getJson.mermaid, /^flowchart TD/);
+    assert.ok(typeof getJson.next === 'string' && getJson.next.length > 10);
+
+    // Traversal and unknown names return Error-as-Hint with exit code 1
+    for (const badName of ['../etc/passwd', 'bug-fix.md', 'nonexistent-playbook-xyz']) {
+      const badRes = spawnSync(process.execPath, [cliPath, 'playbook', 'get', badName], {
+        encoding: 'utf8',
+        env: offlineEnv,
+      });
+      assert.equal(badRes.status, 1, `Expected exit code 1 for ${badName}`);
+      const badJson = JSON.parse(badRes.stdout);
+      assert.equal(badJson.ok, false);
+      assert.equal(badJson.fix, 'moyu playbook list');
+    }
+  });
+
+  it('emits actionable next guidance in moyu recall for both hit and miss cases', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-recall-next-'));
+    try {
+      const vaultRoot = path.join(tmp, 'vault');
+      const v1 = path.join(vaultRoot, 'kv-cache');
+      mkdirSync(v1, { recursive: true });
+      writeFileSync(path.join(v1, 'graph.mmd'), 'flowchart TD\n  Q0(("KV Cache 压缩方案"))\n', 'utf8');
+      writeFileSync(
+        path.join(v1, 'nodes.jsonl'),
+        JSON.stringify({
+          id: 'Q0',
+          question: 'KV Cache 压缩方案',
+          role: 'center',
+          status: 'verified',
+          answer_gist: 'FP8 量化可将显存占用减半且精度损失低于 1%。',
+          evidence_ids: ['E01'],
+        }) + '\n',
+        'utf8'
+      );
+
+      // Hit case -> next includes top hit drill_down AND fallback moyu search
+      const hitRes = spawnSync(
+        process.execPath,
+        [cliPath, 'recall', 'KV Cache', '--vault-root', vaultRoot],
+        { encoding: 'utf8' }
+      );
+      assert.equal(hitRes.status, 0, hitRes.stderr || hitRes.stdout);
+      const hitJson = JSON.parse(hitRes.stdout);
+      assert.equal(hitJson.ok, true);
+      assert.ok(hitJson.hits.length >= 1);
+      assert.ok(hitJson.next.includes(hitJson.hits[0].drill_down), `Expected next to include drill_down: ${hitJson.next}`);
+      assert.match(hitJson.next, /moyu search --objective/);
+
+      // Miss case (existing vaultRoot, 0 hits) -> next points to moyu search AND moyu playbook get question-graph
+      const missRes = spawnSync(
+        process.execPath,
+        [cliPath, 'recall', 'quantum-blockchain-unicorn-xyz', '--vault-root', vaultRoot],
+        { encoding: 'utf8' }
+      );
+      assert.equal(missRes.status, 0, missRes.stderr || missRes.stdout);
+      const missJson = JSON.parse(missRes.stdout);
+      assert.equal(missJson.ok, true);
+      assert.equal(missJson.total_hits, 0);
+      assert.match(missJson.next, /moyu search --objective/);
+      assert.match(missJson.next, /moyu playbook get question-graph/);
+
+      // Missing vaultRoot -> also emits next guidance
+      const emptyRes = spawnSync(
+        process.execPath,
+        [cliPath, 'recall', 'anything', '--vault-root', path.join(tmp, 'does-not-exist')],
+        { encoding: 'utf8' }
+      );
+      assert.equal(emptyRes.status, 0, emptyRes.stderr || emptyRes.stdout);
+      const emptyJson = JSON.parse(emptyRes.stdout);
+      assert.equal(emptyJson.ok, true);
+      assert.match(emptyJson.next, /moyu search --objective/);
+      assert.match(emptyJson.next, /moyu playbook get question-graph/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('toggles local vs remote mode via moyu connect / status / disconnect using isolated MOYU_CONFIG_FILE', async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-connect-test-'));
+    let hub = null;
+    try {
+      const cfgFile = path.join(tmp, 'config.json');
+      writeFileSync(cfgFile, JSON.stringify({ customFlag: 'preserve-me' }, null, 2) + '\n', 'utf8');
+      const env = { ...process.env, MOYU_CONFIG_FILE: cfgFile, MOYU_REMOTE: '', MOYU_HUB_TOKEN: '' };
+
+      // 1. Initial status is local
+      const st0 = spawnSync(process.execPath, [cliPath, 'status', '--json'], { encoding: 'utf8', env });
+      assert.equal(st0.status, 0, st0.stderr || st0.stdout);
+      const st0Json = JSON.parse(st0.stdout);
+      assert.equal(st0Json.ok, true);
+      assert.equal(st0Json.mode, 'local');
+      assert.equal(st0Json.remote, null);
+      assert.equal(st0Json.configFile, cfgFile);
+      assert.ok(st0Json.defaultVaultRoot);
+
+      // 2. Connect with --no-verify persists remote + token while preserving unrelated keys
+      const conn1 = spawnSync(
+        process.execPath,
+        [cliPath, 'connect', 'https://mac-mini.tail8ad092.ts.net:3847/', '--token', 'tok-abc', '--no-verify', '--json'],
+        { encoding: 'utf8', env }
+      );
+      assert.equal(conn1.status, 0, conn1.stderr || conn1.stdout);
+      const conn1Json = JSON.parse(conn1.stdout);
+      assert.equal(conn1Json.ok, true);
+      assert.equal(conn1Json.mode, 'remote');
+      assert.equal(conn1Json.remote, 'https://mac-mini.tail8ad092.ts.net:3847');
+      assert.equal(conn1Json.configFile, cfgFile);
+      assert.ok(conn1Json.next);
+
+      const saved = JSON.parse(readFileSync(cfgFile, 'utf8'));
+      assert.equal(saved.customFlag, 'preserve-me');
+      assert.equal(saved.remote, 'https://mac-mini.tail8ad092.ts.net:3847');
+      assert.equal(saved.token, 'tok-abc');
+
+      // 3. `moyu status --json` and `moyu connect --status --json` report remote mode
+      for (const args of [['status', '--json'], ['connect', '--status', '--json']]) {
+        const st1 = spawnSync(process.execPath, [cliPath, ...args], { encoding: 'utf8', env });
+        assert.equal(st1.status, 0, st1.stderr || st1.stdout);
+        const st1Json = JSON.parse(st1.stdout);
+        assert.equal(st1Json.mode, 'remote');
+        assert.equal(st1Json.remote, 'https://mac-mini.tail8ad092.ts.net:3847');
+        assert.equal(st1Json.tokenConfigured, true);
+      }
+
+      // 4. Live verification probe against an ephemeral local Hub succeeds with healthy: true
+      hub = await createConsoleServer({
+        vaultRoot: path.join(tmp, 'hub-vault'),
+        repoRoot,
+        port: 0,
+        host: '127.0.0.1',
+        watch: false,
+      });
+      const liveConn = await new Promise((resolve) => {
+        execFile(process.execPath, [cliPath, 'connect', hub.url, '--json'], { encoding: 'utf8', env }, (err, stdout, stderr) => {
+          resolve({
+            status: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+            stdout: stdout || '',
+            stderr: stderr || '',
+          });
+        });
+      });
+      assert.equal(liveConn.status, 0, liveConn.stderr || liveConn.stdout);
+      const liveJson = JSON.parse(liveConn.stdout);
+      assert.equal(liveJson.ok, true);
+      assert.equal(liveJson.healthy, true);
+      assert.equal(liveJson.remote, hub.url);
+
+      // 5. Unreachable Hub fails cleanly without --force
+      const deadConn = spawnSync(
+        process.execPath,
+        [cliPath, 'connect', 'http://127.0.0.1:1', '--json'],
+        { encoding: 'utf8', env }
+      );
+      assert.equal(deadConn.status, 1);
+      const deadJson = JSON.parse(deadConn.stdout);
+      assert.equal(deadJson.ok, false);
+      assert.equal(deadJson.healthy, false);
+      assert.ok(deadJson.fix);
+
+      // 6. Disconnect removes remote (and token when --clear-token), preserving unrelated keys
+      const disc = spawnSync(
+        process.execPath,
+        [cliPath, 'disconnect', '--clear-token', '--json'],
+        { encoding: 'utf8', env }
+      );
+      assert.equal(disc.status, 0, disc.stderr || disc.stdout);
+      const discJson = JSON.parse(disc.stdout);
+      assert.equal(discJson.ok, true);
+      assert.equal(discJson.mode, 'local');
+      assert.equal(discJson.tokenCleared, true);
+
+      const afterDisc = JSON.parse(readFileSync(cfgFile, 'utf8'));
+      assert.equal(afterDisc.customFlag, 'preserve-me');
+      assert.equal('remote' in afterDisc, false);
+      assert.equal('token' in afterDisc, false);
+    } finally {
+      if (hub) await hub.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('install.sh passes POSIX sh -n syntax check and links local checkout cleanly into isolated bin dir', () => {
+    const installScript = path.join(repoRoot, 'install.sh');
+    const syntax = spawnSync('sh', ['-n', installScript], { encoding: 'utf8' });
+    assert.equal(syntax.status, 0, syntax.stderr || syntax.stdout);
+
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-install-sh-test-'));
+    try {
+      const binDir = path.join(tmp, 'bin');
+      const run = spawnSync('sh', [installScript], {
+        encoding: 'utf8',
+        env: { ...process.env, AGY_MOYU_BIN_DIR: binDir, MOYU_HOME: path.join(tmp, 'moyu-home') },
+      });
+      assert.equal(run.status, 0, run.stderr || run.stdout);
+      assert.equal(lstatSync(path.join(binDir, 'moyu')).isSymbolicLink(), true);
+      assert.equal(lstatSync(path.join(binDir, 'agy-moyu')).isSymbolicLink(), true);
+      assert.equal(readlinkSync(path.join(binDir, 'moyu')), path.join(repoRoot, 'scripts', 'agy-moyu.mjs'));
+      assert.match(run.stdout, /moyu help --agent/);
+      assert.match(run.stdout, /moyu connect/);
+      assert.match(run.stdout, /moyu service install --tailscale/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

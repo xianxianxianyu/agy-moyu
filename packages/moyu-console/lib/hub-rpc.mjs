@@ -23,6 +23,7 @@ import {
   formatRecallText,
   recallVaults,
 } from "../../../scripts/lib/recall-cli.mjs";
+import { getPlaybook, listPlaybooks } from "../../../scripts/lib/playbook-cli.mjs";
 import { isValidSlug } from "./vault-store.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -33,6 +34,7 @@ export const HUB_RPC_ENDPOINTS = [
   "/api/rpc/qgraph",
   "/api/rpc/pele",
   "/api/rpc/brief",
+  "/api/rpc/playbook",
   "/mcp",
   "/client/moyu",
   "/client/install.sh",
@@ -738,6 +740,35 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, token, broadcas
     }
   }
 
+  async function handlePlaybook(body = {}) {
+    const rawSub = String(body.subcommand ?? body.action ?? "").trim().toLowerCase();
+    const sub = rawSub || (body.name ? "get" : "list");
+
+    if (sub === "list") {
+      const res = await listPlaybooks({
+        query: typeof body.query === "string" ? body.query : "",
+        category: typeof body.category === "string" ? body.category : "",
+        repoRoot,
+      });
+      return { statusCode: res.ok ? 200 : 400, body: res };
+    }
+
+    if (sub === "get") {
+      const res = await getPlaybook(body.name, { repoRoot });
+      if (!res.ok) {
+        const isNotFound = /Unknown playbook/.test(res.error || "");
+        return { statusCode: isNotFound ? 404 : 400, body: res };
+      }
+      return { statusCode: 200, body: res };
+    }
+
+    throw rpcError(
+      400,
+      `Unknown playbook action "${sub}". Expected "list" or "get".`,
+      "moyu playbook list",
+    );
+  }
+
   return {
     handleCapabilities,
     handleRecall,
@@ -745,5 +776,6 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, token, broadcas
     handleQgraph,
     handlePele,
     handleBrief,
+    handlePlaybook,
   };
 }

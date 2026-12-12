@@ -115,28 +115,29 @@
           <div id="home-provider-grid" class="home-provider-grid"></div>
         </section>
 
-        <!-- Section 4: 跨端与 Tailnet 双栏轻卡 -->
-        <section class="home-section" aria-label="跨端与 Tailnet">
+        <!-- Section 4: Agent 接入 & GitHub 安装 / Tailnet 连接 双栏轻卡 -->
+        <section class="home-section" aria-label="Agent 接入与跨机连接">
           <div class="home-section-head">
-            <h2>跨端与 Tailnet</h2>
+            <h2>Agent 接入与跨机连接</h2>
             <span id="tailnet-auth-hint" class="muted-text">API Keys 仅保留在本机 Hub</span>
           </div>
           <div class="home-dual-grid">
             <div class="home-card">
               <div class="home-card-head">
                 <div>
-                  <h3>Orca Bots 技能桥接</h3>
-                  <p id="orca-root-hint" class="home-card-sub">~/.orca/bots/*/skills</p>
+                  <h3>Agent 通用接入（3 行规则 · 零 Skill 搬运）</h3>
+                  <p class="home-card-sub">粘贴到 Orca Bot SOUL.md、GEMINI.md、CLAUDE.md 或 AGENTS.md</p>
                 </div>
+                <button id="btn-copy-agent-rule" class="btn btn-primary sm" type="button">复制 3 行规则</button>
               </div>
-              <div id="home-orca-list" class="home-orca-list"></div>
+              <div id="agent-rule-card" class="agent-rule-card"></div>
             </div>
 
             <div class="home-card">
               <div class="home-card-head">
                 <div>
-                  <h3>Tailnet 远程接入</h3>
-                  <p class="home-card-sub">跨设备免配置复用本机检索库与通道</p>
+                  <h3>GitHub 安装与 Tailnet 连接</h3>
+                  <p class="home-card-sub">代码独立安装，按需切换本机或 Tailnet 检索库 Hub</p>
                 </div>
               </div>
               <div id="tailnet-hub-card" class="hub-connect-card"></div>

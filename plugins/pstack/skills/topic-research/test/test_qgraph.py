@@ -527,6 +527,48 @@ class QuestionGraphTests(unittest.TestCase):
         self.assertEqual(rc_out["reusable_evidence"][0]["source_vault"], "llm-serving")
         self.assertEqual(rc_out["reusable_evidence"][0]["source_evidence_id"], "E01")
 
+    def test_next_guidance_across_qgraph_subcommands(self):
+        code, sync_out = _run_qgraph(["sync", "--store", self.store, "--mermaid", SAMPLE_GRAPH])
+        self.assertEqual(code, 0)
+        self.assertIn("moyu qgraph plan", sync_out["next"])
+
+        code, plan_out = _run_qgraph(["plan", "--store", self.store])
+        self.assertEqual(code, 0)
+        self.assertIn("moyu search --objective", plan_out["next"])
+        self.assertIn("--save-store", plan_out["next"])
+        self.assertIn("--question-id", plan_out["next"])
+
+        code, rec_out = _run_qgraph([
+            "record", "--store", self.store, "--id", "Q1",
+            "--gist", "HBM 带宽限制 decode 阶段吞吐。",
+            "--status", "verified", "--evidence", "E01",
+        ])
+        self.assertEqual(code, 0)
+        self.assertIn("moyu qgraph plan", rec_out["next"])
+
+        code, idx_out = _run_qgraph(["index", "--store", self.store])
+        self.assertEqual(code, 0)
+        self.assertIn("moyu search read", idx_out["next"])
+
+        code, piv_out = _run_qgraph(["pivot", "--store", self.store])
+        self.assertEqual(code, 0)
+        self.assertIn("moyu qgraph merge-pivot", piv_out["next"])
+
+        code, vl_out = _run_qgraph(["vaults", "--vault-root", self.tmp.name])
+        self.assertEqual(code, 0)
+        self.assertIn("moyu recall", vl_out["next"])
+
+        code, rc_out = _run_qgraph(["reuse-check", "--store", self.store, "--vault-root", self.tmp.name])
+        self.assertEqual(code, 0)
+        self.assertIn("moyu qgraph plan", rc_out["next"])
+
+        rep_path = os.path.join(self.store, "report.md")
+        with open(rep_path, "w", encoding="utf-8") as f:
+            f.write("# 推理选型结论\n\nHBM 带宽限制了 128K 长上下文下的 decode 吞吐。\n")
+        code, cr_out = _run_qgraph(["check-report", "--store", self.store, "--report", rep_path])
+        self.assertEqual(code, 0)
+        self.assertIn("moyu brief render", cr_out["next"])
+
 
 if __name__ == "__main__":
     unittest.main()

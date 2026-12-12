@@ -20,9 +20,17 @@ function expandHome(p) {
   return p;
 }
 
-export function loadMoyuConfig(env = process.env) {
+export function resolveConfigFilePath(env = process.env) {
+  const override = String(env.MOYU_CONFIG_FILE || '').trim();
+  if (override) {
+    return path.resolve(expandHome(override));
+  }
   const home = env.HOME || os.homedir();
-  const cfgPath = path.join(home, '.moyu', 'config.json');
+  return path.join(home, '.moyu', 'config.json');
+}
+
+export function loadMoyuConfig(env = process.env) {
+  const cfgPath = resolveConfigFilePath(env);
   try {
     if (!existsSync(cfgPath)) return {};
     const parsed = JSON.parse(readFileSync(cfgPath, 'utf8'));

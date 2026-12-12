@@ -426,6 +426,13 @@ export async function createConsoleServer(options = {}) {
       return;
     }
 
+    if (method === "POST" && pathname === "/api/rpc/playbook") {
+      const body = await readJsonBody(req);
+      const out = await hubRpc.handlePlaybook(body);
+      sendJson(res, out.statusCode, out.body);
+      return;
+    }
+
     sendJson(res, 404, { ok: false, error: `Unknown RPC route: ${method} ${pathname}` });
   }
 

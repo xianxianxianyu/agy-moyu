@@ -750,6 +750,56 @@ class QuickResearchUnitTests(unittest.TestCase):
             self.assertIn("fix", err3)
             self.assertTrue(err3["fix"].startswith("moyu search"))
 
+    def test_next_guidance_in_save_store_adhoc_and_read(self):
+        fake_channels = {
+            "parallel": lambda intent, timeout: [
+                {
+                    "kind": "web",
+                    "url": "https://bench.example.dev/kv-opt",
+                    "title": "KV Cache Opt Bench",
+                    "source": "parallel",
+                    "snippet": "KV cache compression cut memory by 52% on H100.",
+                }
+            ],
+            "exa": lambda intent, timeout: [],
+        }
+        with tempfile.TemporaryDirectory(prefix="quick-next-") as td:
+            store_dir = os.path.join(td, "kv-vault")
+
+            # 1) Search with --save-store + --question-id -> points to moyu qgraph record
+            with mock.patch.dict(quick.CHANNEL_RUNNERS, fake_channels):
+                code1, out1, _ = _run_quick_main([
+                    "--objective", "KV cache compression benchmark",
+                    "--queries", "kv cache compression h100",
+                    "--sources", "web",
+                    "--save-store", store_dir,
+                    "--question-id", "Q2",
+                ])
+            self.assertEqual(code1, 0)
+            self.assertIn("next", out1)
+            self.assertIn("moyu qgraph record", out1["next"])
+            self.assertIn("--id Q2", out1["next"])
+            self.assertIn("E01", out1["next"])
+
+            # 2) Ad-hoc search (no --save-store) -> points to verbatim synthesis + moyu playbook get question-graph
+            with mock.patch.dict(quick.CHANNEL_RUNNERS, fake_channels):
+                code2, out2, _ = _run_quick_main([
+                    "--objective", "KV cache compression benchmark",
+                    "--queries", "kv cache compression h100",
+                    "--sources", "web",
+                ])
+            self.assertEqual(code2, 0)
+            self.assertIn("next", out2)
+            self.assertIn("moyu playbook get question-graph", out2["next"])
+
+            # 3) Zero-network read -> instructs verbatim quote citation
+            code3, out3, _ = _run_quick_main([
+                "read", "--store", store_dir, "--id", "E01", "--goal", "memory compression",
+            ])
+            self.assertEqual(code3, 0)
+            self.assertIn("next", out3)
+            self.assertIn("verbatim quotes", out3["next"])
+
 
 if __name__ == "__main__":
     unittest.main()

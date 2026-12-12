@@ -993,6 +993,11 @@ def sync_nodes_table(
 
 # ---------------------------------------------------------------- commands
 
+def _fmt_cli_path(p: str) -> str:
+    s = str(p or "")
+    return f'"{s}"' if any(ch.isspace() for ch in s) else s
+
+
 def _do_sync(store_dir: str, raw_mermaid: str, *, merge: bool) -> dict:
     with store_lock(store_dir):
         graph_path = os.path.join(store_dir, GRAPH_FILE)
@@ -1033,11 +1038,18 @@ def _do_sync(store_dir: str, raw_mermaid: str, *, merge: bool) -> dict:
             meta_path = write_meta(store_dir, meta)
             pivot_history_count = len(history)
 
+    store_ref = _fmt_cli_path(store_dir)
+    if summary.get("unhydrated_ids"):
+        next_hint = f"Compute topological execution plan: moyu qgraph plan --store {store_ref}"
+    else:
+        next_hint = f"All nodes hydrated. Emit compact vault index: moyu qgraph index --store {store_ref}"
+
     out = {
         "store": store_dir,
         "graph_file": graph_path,
         "nodes_file": nodes_path,
         **summary,
+        "next": next_hint,
     }
     if merge:
         out["merged"] = True
@@ -1097,13 +1109,26 @@ def cmd_plan(a) -> dict:
                 "quick_hint": f'ops/quick.py --objective "{question}" --save-store "{store_dir}" --question-id {nid}',
             })
 
+    store_ref = _fmt_cli_path(store_dir)
+    pending_targets = [t for t in targets if t["status"] == "draft" or t["id"] not in hydrated_ids]
+    if pending_targets:
+        first = pending_targets[0]
+        safe_q = str(first["question"]).replace('"', '\\"')
+        next_hint = (
+            f'Search next node {first["id"]}: moyu search --objective "{safe_q}" '
+            f'--queries "<en_q1>" "<en_q2>" --save-store {store_ref} --question-id {first["id"]}'
+        )
+    else:
+        next_hint = f"All nodes hydrated. Emit vault index: moyu qgraph index --store {store_ref}"
+
     return {
         "store": store_dir,
         "topo_order": topo,
         "hydrated_ids": hydrated_ids,
-        "pending_count": sum(1 for t in targets if t["status"] == "draft" or t["id"] not in hydrated_ids),
+        "pending_count": len(pending_targets),
         "pivot_node": parsed.get("pivot"),
         "targets": targets,
+        "next": next_hint,
     }
 
 
@@ -1198,10 +1223,21 @@ def cmd_record(a) -> dict:
 
         write_jsonl(os.path.join(store_dir, NODES_FILE), rows)
 
+    remaining_pending = [
+        r["id"] for r in rows
+        if not r.get("removed") and (r.get("status") == "draft" or not r.get("answer_gist"))
+    ]
+    store_ref = _fmt_cli_path(store_dir)
+    if remaining_pending:
+        next_hint = f"Hydrate remaining {len(remaining_pending)} pending node(s): moyu qgraph plan --store {store_ref}"
+    else:
+        next_hint = f"All nodes hydrated. Emit vault index or verify report: moyu qgraph index --store {store_ref}"
+
     return {
         "store": store_dir,
         "node": by_id[target_id],
         "discovered_nodes": discovered_nodes,
+        "next": next_hint,
     }
 
 
@@ -1262,9 +1298,22 @@ def cmd_index(a) -> dict:
         if len(index_text) > max_chars:
             index_text = trim_text(index_text, max_chars)
 
+    store_ref = _fmt_cli_path(store_dir)
+    pivot_id = parsed.get("pivot")
+    if pivot_id:
+        next_hint = (
+            f'Drill down evidence: moyu search read --store {store_ref} --question-id <Q_id> --goal "<focus>" '
+            f"or pivot on {pivot_id}: moyu qgraph pivot --store {store_ref} --node {pivot_id}"
+        )
+    else:
+        next_hint = (
+            f'Drill down evidence: moyu search read --store {store_ref} --question-id <Q_id> --goal "<focus>" '
+            f"or verify report: moyu qgraph check-report --store {store_ref}"
+        )
+
     return {
         "store": store_dir,
-        "pivot_node": parsed.get("pivot"),
+        "pivot_node": pivot_id,
         "nodes_total": len(summary_rows),
         "evidence_count": evidence_count,
         "chars": len(index_text),
@@ -1273,6 +1322,7 @@ def cmd_index(a) -> dict:
         "summary_lines": compact_lines,
         "nodes": summary_rows,
         "index_markdown": index_text,
+        "next": next_hint,
     }
 
 
@@ -1393,6 +1443,7 @@ def cmd_pivot(a) -> dict:
     if len(seed_markdown) > max_chars:
         seed_markdown = trim_text(seed_markdown, max_chars)
 
+    store_ref = _fmt_cli_path(store_dir)
     return {
         "store": store_dir,
         "focal_node": focal_node,
@@ -1403,6 +1454,10 @@ def cmd_pivot(a) -> dict:
         "chars": len(seed_markdown),
         "max_chars": max_chars,
         "seed_markdown": seed_markdown,
+        "next": (
+            f"Draft a focused local Mermaid subgraph around {focal_id} and merge back: "
+            f"moyu qgraph merge-pivot --store {store_ref} --mermaid-file <pivot_sub.mmd>"
+        ),
     }
 
 
@@ -1561,9 +1616,20 @@ def check_report(store_dir: str, report_path: str) -> dict:
                         "appears uncovered in report prose"
                     )
 
+    store_ref = _fmt_cli_path(store_dir)
+    abs_report = os.path.abspath(report_path)
+    report_ref = _fmt_cli_path(abs_report)
+    if errors:
+        next_hint = f"Fix the {len(errors)} hygiene error(s) above and re-run: moyu qgraph check-report --store {store_ref} --report {report_ref}"
+    else:
+        next_hint = (
+            f"Report passed hygiene checks. Render HTML brief: "
+            f"moyu brief render --input {report_ref} --store {store_ref} --target standalone --out <brief.html>"
+        )
+
     return {
         "store": store_dir,
-        "report": os.path.abspath(report_path),
+        "report": abs_report,
         "ok": len(errors) == 0,
         "errors": errors,
         "warnings": warnings,
@@ -1575,6 +1641,7 @@ def check_report(store_dir: str, report_path: str) -> dict:
             "verified_nodes": len(verified_nodes),
             "potentially_skipped_nodes": len(skipped_nodes),
         },
+        "next": next_hint,
     }
 
 
@@ -1720,10 +1787,17 @@ def cmd_vaults(a) -> dict:
     dirs = discover_vault_dirs(vault_root)
     vaults = [summarize_vault(d) for d in dirs]
     vaults.sort(key=lambda v: (v.get("updated_at") or "", v.get("slug") or ""), reverse=True)
+    if vaults:
+        top_ref = _fmt_cli_path(vaults[0]["path"])
+        next_hint = f'Recall across vaults with `moyu recall "<query>"` or inspect latest vault: moyu qgraph index --store {top_ref}'
+    else:
+        next_hint = "No vaults found yet. Load the question-graph playbook: moyu playbook get question-graph"
+
     return {
         "vault_root": vault_root,
         "count": len(vaults),
         "vaults": vaults,
+        "next": next_hint,
     }
 
 
@@ -1810,6 +1884,7 @@ def cmd_focus(a) -> dict:
     return {
         "store": store_dir,
         **res,
+        "next": "Render this focused subgraph via `moyu pele render --file <focused.mmd> --format orca-html --out <out.html>`.",
     }
 
 
@@ -1925,6 +2000,12 @@ def cmd_reuse_check(a) -> dict:
     reusable_questions.sort(key=lambda x: (-x["score"], x["source_vault"], x["source_question_id"] or ""))
     reusable_evidence.sort(key=lambda x: (-x["score"], x["source_vault"], x["source_evidence_id"] or ""))
 
+    store_ref = _fmt_cli_path(store_dir)
+    if reusable_questions or reusable_evidence:
+        next_hint = f"Reuse matching findings above, then hydrate remaining gaps: moyu qgraph plan --store {store_ref}"
+    else:
+        next_hint = f"No cross-vault overlap found; hydrate nodes via: moyu qgraph plan --store {store_ref}"
+
     return {
         "store": store_dir,
         "vault_root": vault_root,
@@ -1937,6 +2018,7 @@ def cmd_reuse_check(a) -> dict:
             "reusable_questions_count": len(reusable_questions),
             "reusable_evidence_count": len(reusable_evidence),
         },
+        "next": next_hint,
     }
 
 

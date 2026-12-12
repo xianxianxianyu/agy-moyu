@@ -1698,6 +1698,19 @@ def cmd_search(a):
         reuse_meta["reused_ids"] = reused_ids
 
     public_items = _strip_internal_fields(selected)
+    if a.save_store and a.question_id:
+        top_eids = [str(it["evidence_id"]) for it in public_items if it.get("evidence_id")][:3]
+        ev_arg = " ".join(top_eids) if top_eids else "E01"
+        store_ref = f'"{a.save_store}"' if any(ch.isspace() for ch in str(a.save_store)) else str(a.save_store)
+        next_hint = (
+            f"Record this node's conclusion: moyu qgraph record --store {store_ref} "
+            f"--id {a.question_id} --gist '<=120c>' --status verified --evidence {ev_arg}"
+        )
+    else:
+        next_hint = (
+            "Synthesize answer from verbatim snippets above with clickable source URLs; "
+            "for deeper causal scoping run: moyu playbook get question-graph"
+        )
     payload = {
         "objective": objective,
         "queries": raw_queries,
@@ -1710,6 +1723,7 @@ def cmd_search(a):
         **store_meta,
         **({"reuse": reuse_meta} if reuse_meta is not None else {}),
         "items": public_items,
+        "next": next_hint,
     }
     return enforce_stdout_budget(payload, max_chars)
 
@@ -1799,6 +1813,7 @@ def cmd_read(a):
         "goal": goal,
         "matched": len(items),
         "items": items,
+        "next": "Use verbatim quotes above directly; cite source URL without paraphrasing numbers.",
     }
     return enforce_stdout_budget(payload, max_chars)
 

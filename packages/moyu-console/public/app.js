@@ -72,11 +72,10 @@ const state = {
   popoverLinkMode: null,
   hydratingNodeId: null,
 
-  // System / Home / Providers / Orca
+  // System / Home / Providers
   systemInfo: null,
   providers: [],
   activeProviderId: null,
-  syncingBotName: null,
 
   // Plugin explorer cache & state
   pstackCatalog: null,
@@ -133,8 +132,8 @@ const el = {
   homePluginGrid: document.getElementById("home-plugin-grid"),
   homePlaybookStrip: document.getElementById("home-playbook-strip"),
   homeProviderGrid: document.getElementById("home-provider-grid"),
-  orcaRootHint: document.getElementById("orca-root-hint"),
-  homeOrcaList: document.getElementById("home-orca-list"),
+  btnCopyAgentRule: document.getElementById("btn-copy-agent-rule"),
+  agentRuleCard: document.getElementById("agent-rule-card"),
   tailnetAuthHint: document.getElementById("tailnet-auth-hint"),
   tailnetHubCard: document.getElementById("tailnet-hub-card"),
 
@@ -477,7 +476,7 @@ function renderHomeView() {
   renderHomeRecentVaults();
   renderHomePlugins();
   renderHomeProviders();
-  renderHomeOrcaBots();
+  renderAgentRuleCard();
   renderTailnetHubCard(state.systemInfo?.hub || {});
 }
 
@@ -616,88 +615,36 @@ function renderHomeProviders() {
   });
 }
 
-function renderHomeOrcaBots() {
-  const orca = state.systemInfo?.orca || { bots: [], botsRoot: "~/.orca/bots" };
-  el.orcaRootHint.textContent = orca.botsRoot || "~/.orca/bots/*/skills";
+const AGENT_ROUTING_RULE_SNIPPET = [
+  '- 查外部资料或技术选型前，先运行 `moyu recall "<问题>"` 复用检索库，不够再用 `moyu search`。',
+  '- 复杂调研或专项工程流程按需运行 `moyu playbook list` / `moyu playbook get <name>` 加载完整指令。',
+  '- 随时运行 `moyu help --agent` 查看命令速查（含 `qgraph` 因果问题图与 `pele` 流程图）。',
+].join("\n");
 
-  if (!orca.bots || orca.bots.length === 0) {
-    const sampleCmd = "moyu orca setup --bot <name>";
-    el.homeOrcaList.innerHTML = `
-      <div class="orca-empty-box">
-        <div>本机暂未检测到 <code>~/.orca/bots/*</code> 目录。创建 Bot 后可一键挂载检索与图谱技能：</div>
-        <div class="orca-empty-cmd">
-          <code class="mono" style="font-size:11.5px;">${escapeHtml(sampleCmd)}</code>
-          <button class="btn sm" type="button" id="btn-copy-orca-sample">复制</button>
-        </div>
-      </div>`;
-    el.homeOrcaList.querySelector("#btn-copy-orca-sample")?.addEventListener("click", () => {
-      void copyText(sampleCmd, "已复制 Orca 桥接命令");
+let agentRuleCopyBound = false;
+
+function renderAgentRuleCard() {
+  if (!el.agentRuleCard) return;
+
+  el.agentRuleCard.innerHTML = `
+    <pre class="agent-rule-pre"><code class="mono">${escapeHtml(AGENT_ROUTING_RULE_SNIPPET)}</code></pre>
+    <p class="agent-rule-note">Playbook 由 <code>moyu playbook get</code> 按需自服务，无需拷贝 Skill 目录。</p>
+  `;
+
+  if (el.btnCopyAgentRule && !agentRuleCopyBound) {
+    agentRuleCopyBound = true;
+    el.btnCopyAgentRule.addEventListener("click", () => {
+      void copyText(AGENT_ROUTING_RULE_SNIPPET, "已复制 3 行 Agent 接入规则");
     });
-    return;
-  }
-
-  el.homeOrcaList.innerHTML = orca.bots
-    .map((bot) => {
-      const mounted = Boolean(bot.hasMoyu || bot.hasPstack || bot.hasPele);
-      const isSyncing = state.syncingBotName === bot.name;
-      return `
-        <div class="orca-bot-row">
-          <div class="orca-bot-info">
-            <span class="orca-bot-name">${escapeHtml(bot.name)}</span>
-            <span class="provider-status-pill${mounted ? " ready" : ""}">
-              <i class="provider-status-dot"></i>
-              <span>${mounted ? "已挂载" : "未挂载"}</span>
-            </span>
-          </div>
-          <div class="orca-bot-actions">
-            <button class="btn sm quiet" type="button" data-copy-orca="${escapeHtml(bot.setupCommand)}">复制命令</button>
-            <button class="btn sm" type="button" data-sync-orca="${escapeHtml(bot.name)}" ${isSyncing ? "disabled" : ""}>
-              ${isSyncing ? '<span class="spinner"></span> 同步中' : "一键同步"}
-            </button>
-          </div>
-        </div>`;
-    })
-    .join("");
-
-  el.homeOrcaList.querySelectorAll("[data-copy-orca]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      void copyText(btn.dataset.copyOrca || "", "已复制 Orca Bridge 命令");
-    });
-  });
-
-  el.homeOrcaList.querySelectorAll("[data-sync-orca]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const botName = btn.dataset.syncOrca;
-      if (botName) void runOrcaBotSetup(botName);
-    });
-  });
-}
-
-async function runOrcaBotSetup(botName) {
-  if (state.syncingBotName) return;
-  state.syncingBotName = botName;
-  renderHomeOrcaBots();
-  try {
-    const res = await apiJson("/api/orca/setup", {
-      method: "POST",
-      body: JSON.stringify({ bot: botName }),
-    });
-    if (res.orca && state.systemInfo) {
-      state.systemInfo.orca = res.orca;
-    }
-    showToast(`已完成 Orca Bot「${botName}」技能同步`);
-  } catch (err) {
-    showToast(`同步失败：${err.message}`, { duration: 4200 });
-  } finally {
-    state.syncingBotName = null;
-    renderHomeOrcaBots();
   }
 }
 
 function renderTailnetHubCard(hubInfo = {}) {
   if (!el.tailnetHubCard) return;
   const origin = window.location.origin.replace(/\/+$/, "");
-  const installCmd = `curl -fsSL ${origin}/client/install.sh | sh`;
+  const githubInstallCmd = "curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | sh";
+  const npmInstallCmd = "npm i -g github:xianxianxianyu/agy-moyu";
+  const connectCmd = `moyu connect ${origin}`;
   const mcpUrl = `${origin}/mcp`;
 
   if (el.tailnetAuthHint) {
@@ -707,9 +654,22 @@ function renderTailnetHubCard(hubInfo = {}) {
   }
 
   const rows = [
-    { label: "Web / Hub 地址", value: origin, copyMsg: "已复制 Hub 地址" },
-    { label: "远程 CLI 一键安装", value: installCmd, copyMsg: "已复制安装命令" },
-    { label: "远程 MCP 地址", value: mcpUrl, copyMsg: "已复制 MCP 地址" },
+    {
+      label: "1. 从 GitHub 独立安装",
+      value: githubInstallCmd,
+      alt: `或 ${npmInstallCmd}`,
+      copyMsg: "已复制 GitHub 安装命令",
+    },
+    {
+      label: "2. 连接本机检索库 Hub",
+      value: connectCmd,
+      copyMsg: "已复制 moyu connect 命令",
+    },
+    {
+      label: "3. 无 Shell 客户端远程 MCP",
+      value: mcpUrl,
+      copyMsg: "已复制远程 MCP 地址",
+    },
   ];
 
   el.tailnetHubCard.innerHTML = rows
@@ -721,6 +681,7 @@ function renderTailnetHubCard(hubInfo = {}) {
           <code class="mono hub-connect-code">${escapeHtml(row.value)}</code>
           <button class="btn sm quiet" type="button" data-hub-copy="${idx}">复制</button>
         </div>
+        ${row.alt ? `<span class="hub-connect-alt mono">${escapeHtml(row.alt)}</span>` : ""}
       </div>`,
     )
     .join("");
