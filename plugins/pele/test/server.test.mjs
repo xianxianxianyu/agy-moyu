@@ -14,6 +14,7 @@ import {
   setPivotNode,
   updateNodeLabel,
 } from "../shared/flowchart-editor.mjs";
+import { applySvgTheme, renderMermaidSvg } from "../dist/render.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -522,5 +523,31 @@ describe("agy-pele bundled MCP App server (zero runtime deps)", () => {
       arguments: { id: "d_does_not_exist" },
     });
     assert.equal(missing.isError, true);
+  });
+
+  it("renders valid SVG style attributes across all theme presets without inner double quotes", () => {
+    const sample = 'flowchart TB\n  A["Line 1<br/>Line 2"] --> B["Target"]';
+    for (const theme of ["paper", "obsidian", "dark"]) {
+      const rendered = renderMermaidSvg(sample, { theme, padding: 16, withBackground: true });
+      assert.equal(rendered.ok, true, `expected ${theme} render to succeed`);
+      const openTagMatch = rendered.svg.match(/<svg\b([^>]*)>/i);
+      assert.ok(openTagMatch, `expected <svg> tag for ${theme}`);
+      assert.ok(!openTagMatch[0].includes('"Segoe UI"'), `unescaped "Segoe UI" in ${theme} <svg> tag`);
+      assert.ok(!openTagMatch[0].includes('"SFMono-Regular"'), `unescaped "SFMono-Regular" in ${theme} <svg> tag`);
+
+      const attrs = new Map();
+      const remainder = openTagMatch[1].replace(/([a-zA-Z_:][\w:.-]*)\s*=\s*"([^"]*)"/g, (_, k, v) => {
+        attrs.set(k, v);
+        return "";
+      });
+      assert.equal(remainder.trim(), "", `unbalanced attribute tokens in ${theme} <svg>: ${remainder}`);
+      const styleVal = attrs.get("style") || "";
+      for (const token of ["--_bg:", "--_fg:", "--_m:", "--_l:", "--_s:", "--_a:", "--_b:", "--_c:", "--_r:"]) {
+        assert.ok(styleVal.includes(token), `expected ${token} in ${theme} style attribute`);
+      }
+    }
+
+    const sanitized = applySvgTheme('<svg style="color:var(--_fg)"></svg>', "paper", { withBackground: true });
+    assert.match(sanitized, /style="[^"]*--pele-font:[^"]*'Segoe UI'[^"]*;color:var\(--_fg\);background:#ffffff"/);
   });
 });

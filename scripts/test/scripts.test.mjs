@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const cliPath = path.resolve(__dirname, '..', 'agy-moyu.mjs');
@@ -436,6 +437,184 @@ describe('moyu pele headless CLI (render, edit, get, list)', () => {
       assert.equal(listJson.totalCount, 1);
       assert.equal(listJson.diagrams[0].id, seededId);
       assert.equal(listJson.diagrams[0].pivot, 'Q2');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('escapes SVG style quotes and renders pixel-verified non-black Retina PNGs for multi-line subgraphs and tall diagrams', () => {
+    function decodePngStats(buf) {
+      const magic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      assert.equal(buf.subarray(0, 8).equals(magic), true, 'output must start with PNG magic bytes');
+      let offset = 8;
+      let width = 0;
+      let height = 0;
+      let bitDepth = 0;
+      let colorType = 0;
+      const idats = [];
+      while (offset < buf.length) {
+        const len = buf.readUInt32BE(offset);
+        const type = buf.toString('ascii', offset + 4, offset + 8);
+        const data = buf.subarray(offset + 8, offset + 8 + len);
+        if (type === 'IHDR') {
+          width = data.readUInt32BE(0);
+          height = data.readUInt32BE(4);
+          bitDepth = data[8];
+          colorType = data[9];
+        } else if (type === 'IDAT') {
+          idats.push(data);
+        }
+        offset += 12 + len;
+      }
+      assert.ok(width > 0 && height > 0, `expected non-zero PNG dimensions, got ${width}x${height}`);
+      assert.equal(bitDepth, 8, `expected 8-bit PNG, got ${bitDepth}`);
+      const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1;
+      const raw = inflateSync(Buffer.concat(idats));
+      const stride = width * bpp;
+      const recon = Buffer.alloc(height * stride);
+      for (let y = 0; y < height; y += 1) {
+        const filter = raw[y * (stride + 1)];
+        const rowOff = y * (stride + 1) + 1;
+        const outOff = y * stride;
+        for (let x = 0; x < stride; x += 1) {
+          const val = raw[rowOff + x];
+          const a = x >= bpp ? recon[outOff + x - bpp] : 0;
+          const b = y > 0 ? recon[outOff - stride + x] : 0;
+          const c = x >= bpp && y > 0 ? recon[outOff - stride + x - bpp] : 0;
+          let px = val;
+          if (filter === 1) px = (val + a) & 0xff;
+          else if (filter === 2) px = (val + b) & 0xff;
+          else if (filter === 3) px = (val + ((a + b) >> 1)) & 0xff;
+          else if (filter === 4) {
+            const p = a + b - c;
+            const pa = Math.abs(p - a);
+            const pb = Math.abs(p - b);
+            const pc = Math.abs(p - c);
+            px = (val + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 0xff;
+          }
+          recon[outOff + x] = px;
+        }
+      }
+      let pureBlack = 0;
+      let paperWhite = 0;
+      let paperSurface = 0;
+      let darkInk = 0;
+      const total = width * height;
+      for (let i = 0; i < recon.length; i += bpp) {
+        const r = recon[i];
+        const g = bpp >= 3 ? recon[i + 1] : r;
+        const b = bpp >= 3 ? recon[i + 2] : r;
+        if (r < 10 && g < 10 && b < 10) pureBlack += 1;
+        else if (r > 250 && g > 250 && b > 250) paperWhite += 1;
+        else if (r >= 235 && g >= 240 && b >= 245) paperSurface += 1;
+        else if (r < 100 && g < 110 && b < 120) darkInk += 1;
+      }
+      return {
+        width,
+        height,
+        total,
+        pureBlack,
+        paperWhite,
+        paperSurface,
+        darkInk,
+        blackPct: (pureBlack * 100) / total,
+        surfacePct: (paperSurface * 100) / total,
+      };
+    }
+
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-pele-png-regression-'));
+    try {
+      const mmdFile = path.join(tmp, 'subgraph.mmd');
+      const svgOut = path.join(tmp, 'subgraph.svg');
+      const pngOut = path.join(tmp, 'subgraph.png');
+      const mmd = [
+        'flowchart TB',
+        '  subgraph G1["Layer 1 控制面"]',
+        '    A["第一行标题<br/>第二行说明"] -->|"调度"| B["执行节点 B"]',
+        '  end',
+        '  subgraph G2["Layer 2 观测面"]',
+        '    B -.->|"反馈"| C["指标聚合<br/>延迟分布"]',
+        '  end',
+      ].join('\n');
+      writeFileSync(mmdFile, mmd, 'utf8');
+
+      // 1. Verify SVG opening tag has intact style="..." with zero inner double quotes
+      const svgRes = spawnSync(
+        process.execPath,
+        [cliPath, 'pele', 'render', '--file', mmdFile, '--format', 'svg', '--theme', 'paper', '--out', svgOut],
+        { encoding: 'utf8' }
+      );
+      assert.equal(svgRes.status, 0, svgRes.stderr || svgRes.stdout);
+      const svgText = readFileSync(svgOut, 'utf8');
+      const openTagMatch = svgText.match(/<svg\b([^>]*)>/i);
+      assert.ok(openTagMatch, 'expected <svg> opening tag');
+      assert.ok(!openTagMatch[0].includes('"Segoe UI"'), 'must not contain unescaped "Segoe UI" inside <svg> tag');
+      assert.ok(!openTagMatch[0].includes('"PingFang SC"'), 'must not contain unescaped "PingFang SC" inside <svg> tag');
+
+      const attrs = new Map();
+      const remainder = openTagMatch[1].replace(/([a-zA-Z_:][\w:.-]*)\s*=\s*"([^"]*)"/g, (_, k, v) => {
+        attrs.set(k, v);
+        return '';
+      });
+      assert.equal(remainder.trim(), '', `unexpected stray/unbalanced attribute tokens in <svg>: ${remainder}`);
+      const styleVal = attrs.get('style') || '';
+      for (const token of [
+        '--pele-bg:#ffffff',
+        '--pele-surface:#f8fafc',
+        '--_bg:',
+        '--_fg:',
+        '--_m:',
+        '--_l:',
+        '--_s:',
+        '--_a:',
+        '--_b:',
+        '--_c:',
+        '--_r:',
+        'background:#ffffff',
+      ]) {
+        assert.ok(styleVal.includes(token), `expected ${token} inside intact style="..." attribute`);
+      }
+      assert.match(svgText, /<tspan\b/, 'expected <tspan> elements for multi-line <br/> labels');
+
+      // 2. Verify PNG export pixels are light paper theme (not #000000 black boxes)
+      const pngRes = spawnSync(
+        process.execPath,
+        [cliPath, 'pele', 'render', '--file', mmdFile, '--format', 'png', '--theme', 'paper', '--out', pngOut],
+        { encoding: 'utf8' }
+      );
+      assert.equal(pngRes.status, 0, pngRes.stderr || pngRes.stdout);
+      const pngReceipt = JSON.parse(pngRes.stdout);
+      assert.equal(pngReceipt.ok, true);
+      const decoded = decodePngStats(readFileSync(pngOut));
+      assert.equal(decoded.width, Math.max(240, Math.ceil(pngReceipt.width + 48)) * 2);
+      assert.equal(decoded.height, Math.max(180, Math.ceil(pngReceipt.height + 48)) * 2);
+      assert.ok(decoded.surfacePct > 10, `expected >10% light paper surface pixels, got ${decoded.surfacePct.toFixed(2)}%`);
+      assert.ok(decoded.blackPct < 1, `expected <1% pure black pixels (no black boxes), got ${decoded.blackPct.toFixed(2)}%`);
+      assert.ok(decoded.darkInk > 100, `expected >100 dark ink text/edge pixels, got ${decoded.darkInk}`);
+
+      // 3. Verify tall diagram (>4000px) renders full-height at 2x Retina without square or 4000px cropping
+      const tallFile = path.join(tmp, 'tall.mmd');
+      const tallOut = path.join(tmp, 'tall.png');
+      const tallLines = ['flowchart TB'];
+      for (let i = 1; i <= 38; i += 1) {
+        tallLines.push(`  N${i}["Step ${i}<br/>Detail ${i}"]`);
+        if (i > 1) tallLines.push(`  N${i - 1} --> N${i}`);
+      }
+      writeFileSync(tallFile, tallLines.join('\n'), 'utf8');
+      const tallRes = spawnSync(
+        process.execPath,
+        [cliPath, 'pele', 'render', '--file', tallFile, '--format', 'png', '--theme', 'paper', '--out', tallOut],
+        { encoding: 'utf8' }
+      );
+      assert.equal(tallRes.status, 0, tallRes.stderr || tallRes.stdout);
+      const tallReceipt = JSON.parse(tallRes.stdout);
+      assert.ok(tallReceipt.height > 4000, `expected tall diagram > 4000 logical px, got ${tallReceipt.height}`);
+      const tallDecoded = decodePngStats(readFileSync(tallOut));
+      assert.equal(tallDecoded.width, Math.max(240, Math.ceil(tallReceipt.width + 48)) * 2);
+      assert.equal(tallDecoded.height, Math.max(180, Math.ceil(tallReceipt.height + 48)) * 2);
+      assert.ok(tallDecoded.height > tallDecoded.width * 3, `expected tall aspect ratio, got ${tallDecoded.width}x${tallDecoded.height}`);
+      assert.ok(tallDecoded.surfacePct > 10, `expected light paper surfaces in tall PNG, got ${tallDecoded.surfacePct.toFixed(2)}%`);
+      assert.ok(tallDecoded.blackPct < 1, `expected no black boxes in tall PNG, got ${tallDecoded.blackPct.toFixed(2)}%`);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

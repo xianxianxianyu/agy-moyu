@@ -18,8 +18,8 @@ export const THEME_PRESETS = {
     "--pele-accent": "#2563eb",
     "--pele-radius": "10px",
     "--pele-font":
-      '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Noto Sans CJK SC", sans-serif',
-    "--pele-font-mono": 'ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace',
+      "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'PingFang SC', 'Noto Sans CJK SC', sans-serif",
+    "--pele-font-mono": "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace",
   },
   dark: {
     "--pele-bg": "#0f1117",
@@ -32,8 +32,8 @@ export const THEME_PRESETS = {
     "--pele-accent": "#60a5fa",
     "--pele-radius": "10px",
     "--pele-font":
-      '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Noto Sans CJK SC", sans-serif',
-    "--pele-font-mono": 'ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace',
+      "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'PingFang SC', 'Noto Sans CJK SC', sans-serif",
+    "--pele-font-mono": "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace",
   },
   obsidian: {
     "--pele-bg": "#15151a",
@@ -46,8 +46,8 @@ export const THEME_PRESETS = {
     "--pele-accent": "#8b5cf6",
     "--pele-radius": "10px",
     "--pele-font":
-      '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Noto Sans CJK SC", sans-serif',
-    "--pele-font-mono": 'ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace',
+      "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'PingFang SC', 'Noto Sans CJK SC', sans-serif",
+    "--pele-font-mono": "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace",
   },
 };
 
@@ -76,11 +76,19 @@ function normalizeTheme(theme) {
   return THEME_PRESETS[key] ? key : "paper";
 }
 
+function formatCssAttrValue(value) {
+  return String(value ?? "")
+    .replace(/"/g, "'")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
 function injectThemeStyle(svg, themeKey) {
   const vars = THEME_PRESETS[themeKey] || THEME_PRESETS.paper;
   // Convert double quotes to single quotes so style="..." attribute is never prematurely terminated
   const cssPairs = Object.entries(vars)
-    .map(([k, v]) => `${k}:${String(v).replace(/"/g, "'")}`)
+    .map(([k, v]) => `${k}:${formatCssAttrValue(v)}`)
     .join(";");
 
   return svg.replace(/<svg\b([^>]*)>/i, (full, attrs) => {

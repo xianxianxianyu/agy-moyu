@@ -14,8 +14,8 @@ export const PELE_THEME_PRESETS = {
     "--pele-border": "#cbd5e1",
     "--pele-accent": "#3b5bdb",
     "--pele-radius": "8px",
-    "--pele-font": '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif',
-    "--pele-font-mono": 'ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace',
+    "--pele-font": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif",
+    "--pele-font-mono": "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace",
   },
   obsidian: {
     "--pele-bg": "#1e1e1e",
@@ -27,8 +27,8 @@ export const PELE_THEME_PRESETS = {
     "--pele-border": "#484857",
     "--pele-accent": "#8b5cf6",
     "--pele-radius": "7px",
-    "--pele-font": '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif',
-    "--pele-font-mono": 'ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace',
+    "--pele-font": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif",
+    "--pele-font-mono": "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace",
   },
   dark: {
     "--pele-bg": "#0f1117",
@@ -40,18 +40,26 @@ export const PELE_THEME_PRESETS = {
     "--pele-border": "#364154",
     "--pele-accent": "#60a5fa",
     "--pele-radius": "8px",
-    "--pele-font": '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif',
-    "--pele-font-mono": 'ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace',
+    "--pele-font": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif",
+    "--pele-font-mono": "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace",
   },
 };
+
+function formatStyleAttrValue(value) {
+  return String(value ?? "")
+    .replace(/"/g, "'")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
 
 export function applySvgTheme(svg, theme = "auto", { withBackground = false } = {}) {
   const preset = PELE_THEME_PRESETS[theme];
   if (!preset) return svg;
   const vars = Object.entries(preset)
-    .map(([k, v]) => `${k}:${v}`)
+    .map(([k, v]) => `${k}:${formatStyleAttrValue(v)}`)
     .join(";");
-  const bgStyle = withBackground ? `;background:${preset["--pele-bg"]}` : "";
+  const bgStyle = withBackground ? `;background:${formatStyleAttrValue(preset["--pele-bg"])}` : "";
   if (/<svg\b[^>]*\bstyle="([^"]*)"/i.test(svg)) {
     return svg.replace(
       /(<svg\b[^>]*\bstyle=")([^"]*)"/i,

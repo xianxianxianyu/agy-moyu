@@ -424,8 +424,13 @@ function renderPngWithChrome({ svg, width, height, theme, outPath }) {
   const preset = PELE_THEME_PRESETS[theme] || PELE_THEME_PRESETS.paper;
   const bg = preset['--pele-bg'] || '#ffffff';
   const pad = 24;
-  const winW = Math.max(240, Math.min(4000, Math.ceil((width || 640) + pad * 2)));
-  const winH = Math.max(180, Math.min(4000, Math.ceil((height || 400) + pad * 2)));
+  const rawW = Math.max(240, Math.ceil((width || 640) + pad * 2));
+  const rawH = Math.max(180, Math.ceil((height || 400) + pad * 2));
+  const maxRetinaLogical = 8192;
+  const scaleFactor = rawW > maxRetinaLogical || rawH > maxRetinaLogical ? 1 : 2;
+  const maxDim = scaleFactor === 2 ? maxRetinaLogical : 16384;
+  const winW = Math.min(maxDim, rawW);
+  const winH = Math.min(maxDim, rawH);
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'moyu-pele-png-'));
   const htmlFile = path.join(tmpDir, 'render.html');
   const absOut = path.resolve(expandHome(outPath));
@@ -433,7 +438,7 @@ function renderPngWithChrome({ svg, width, height, theme, outPath }) {
 
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>
 html,body{margin:0;padding:0;background:${bg};display:flex;align-items:center;justify-content:center;width:${winW}px;height:${winH}px;overflow:hidden}
-svg{display:block;max-width:none;height:auto}
+svg{display:block;max-width:none !important;height:auto !important}
 </style></head><body>${svg}</body></html>`;
 
   try {
@@ -443,7 +448,7 @@ svg{display:block;max-width:none;height:auto}
       '--disable-gpu',
       '--no-sandbox',
       '--hide-scrollbars',
-      '--force-device-scale-factor=2',
+      `--force-device-scale-factor=${scaleFactor}`,
       `--window-size=${winW},${winH}`,
       `--screenshot=${absOut}`,
       `file://${htmlFile}`,

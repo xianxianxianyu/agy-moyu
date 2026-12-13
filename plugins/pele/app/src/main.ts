@@ -439,7 +439,7 @@ function buildStandaloneSvg(): { svgText: string; width: number; height: number 
   // Bake all resolved --pele-* variables onto the root SVG so standalone exports match the active theme
   const bakedVars: string[] = [];
   for (const name of PELE_VARS) {
-    const val = cs.getPropertyValue(name).trim();
+    const val = cs.getPropertyValue(name).trim().replace(/"/g, "'");
     if (val) bakedVars.push(`${name}:${val}`);
   }
   const existingStyle = clone.getAttribute("style") || "";
