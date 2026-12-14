@@ -20,6 +20,7 @@ import {
   parseLaunchctlPid,
   parseSystemctlShow,
   resolveRuntimeStaging,
+  RUNTIME_META_FILE,
   stageRuntimeCopy,
   waitForHubHealth,
 } from '../lib/service-cli.mjs';
@@ -34,7 +35,9 @@ import {
   buildUpdaterLaunchAgentPlist,
   buildUpdaterSystemdService,
   buildUpdaterSystemdTimer,
+  getUpdaterStatus,
   parseIntervalSeconds,
+  readRuntimeMeta,
   runSafeUpdate,
   shouldTriggerBackgroundUpdate,
   UPDATER_LAUNCHD_LABEL,
@@ -1681,6 +1684,13 @@ describe('moyu service 7x24 OS daemon manager, Tailscale detection & npm packagi
 
       // Stale files purged; required runtime assets present
       assert.equal(existsSync(path.join(runtimeDir, 'STALE_OLD_FILE.txt')), false);
+      assert.equal(existsSync(path.join(runtimeDir, RUNTIME_META_FILE)), true);
+      const runtimeMeta = JSON.parse(readFileSync(path.join(runtimeDir, RUNTIME_META_FILE), 'utf8'));
+      assert.equal(runtimeMeta.stagedFrom, repoRoot);
+      assert.match(runtimeMeta.currentSha, /^[0-9a-f]{7}$/i);
+      assert.ok(runtimeMeta.branch && runtimeMeta.branch.length > 0);
+      assert.ok(!Number.isNaN(Date.parse(runtimeMeta.stagedAt)));
+      assert.equal(staged.meta?.currentSha, runtimeMeta.currentSha);
       assert.equal(existsSync(path.join(runtimeDir, 'package.json')), true);
       assert.equal(existsSync(path.join(runtimeDir, 'registry.json')), true);
       assert.equal(existsSync(path.join(runtimeDir, 'scripts', 'agy-moyu.mjs')), true);
@@ -2500,6 +2510,171 @@ describe('moyu safe auto-update kernel, OS daemon & CLI background hook', () => 
       });
       assert.equal(helpRes.status, 0, helpRes.stderr);
       assert.match(helpRes.stdout, /moyu update auto/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('reads .moyu-runtime-meta.json for staged runtime copies without .git and supports checkOnly against GitHub with graceful offline fallback', async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-staged-updater-'));
+    const runtimeDir = path.join(tmp, 'runtime');
+    const homeDir = path.join(tmp, 'home');
+    const moyuHome = path.join(tmp, 'moyu-home');
+    const svcDir = path.join(tmp, 'LaunchAgents');
+
+    try {
+      mkdirSync(homeDir, { recursive: true });
+      mkdirSync(moyuHome, { recursive: true });
+
+      const staged = stageRuntimeCopy({ repoRoot, runtimeDir, homeDir });
+      assert.equal(existsSync(path.join(runtimeDir, '.git')), false);
+      const meta = readRuntimeMeta(runtimeDir);
+      assert.ok(meta);
+      assert.equal(meta.stagedFrom, repoRoot);
+      assert.equal(meta.currentSha, staged.meta.currentSha);
+      assert.ok(meta.currentSha.length >= 7);
+
+      const env = { ...process.env, HOME: homeDir, MOYU_HOME: moyuHome, MOYU_AUTO_UPDATE: '0' };
+      delete env.MOYU_CONFIG_FILE;
+
+      // Seed an older stale state with skipped-not-git (prior to staging) to prove staged metadata overrides it
+      const staleTs = new Date(Date.parse(meta.stagedAt) - 60_000).toISOString();
+      writeFileSync(
+        path.join(moyuHome, 'update-state.json'),
+        JSON.stringify({
+          lastCheckAt: staleTs,
+          lastUpdatedAt: null,
+          currentSha: '',
+          remoteSha: '',
+          branch: '',
+          lastStatus: 'skipped-not-git',
+          lastError: 'Not a git checkout',
+          serviceRestarted: false,
+        }),
+        'utf8'
+      );
+
+      const st0 = getUpdaterStatus({ repoRoot: runtimeDir, env, homeDir, serviceDir: svcDir });
+      assert.equal(st0.stagedRuntime, true);
+      assert.equal(st0.stagedFrom, repoRoot);
+      assert.equal(st0.currentSha, meta.currentSha);
+      assert.equal(st0.branch, meta.branch);
+      assert.equal(st0.lastStatus, 'ready');
+      assert.equal(st0.lastError, null);
+
+      // 1. GitHub head matches staged SHA -> up-to-date
+      const fetchUpToDate = async (url) => {
+        if (url.includes('/commits/')) {
+          return new Response(JSON.stringify({ sha: `${meta.currentSha}000000000000000000000000000000000` }), { status: 200 });
+        }
+        return new Response('{}', { status: 404 });
+      };
+      const chkUp = await runSafeUpdate({
+        repoRoot: runtimeDir,
+        checkOnly: true,
+        force: true,
+        env,
+        homeDir,
+        serviceDir: svcDir,
+        fetchImpl: fetchUpToDate,
+      });
+      assert.equal(chkUp.ok, true);
+      assert.equal(chkUp.stagedRuntime, true);
+      assert.equal(chkUp.status, 'up-to-date');
+      assert.equal(chkUp.currentSha, meta.currentSha);
+
+      const stAfterUp = getUpdaterStatus({ repoRoot: runtimeDir, env, homeDir, serviceDir: svcDir });
+      assert.equal(stAfterUp.lastStatus, 'up-to-date');
+      assert.equal(stAfterUp.currentSha, meta.currentSha);
+
+      // 2. GitHub head is newer -> compare returns ahead -> behind
+      const remoteFullSha = 'abcdef1234567890abcdef1234567890abcdef12';
+      const fetchBehind = async (url) => {
+        if (url.includes('/commits/')) {
+          return new Response(JSON.stringify({ sha: remoteFullSha }), { status: 200 });
+        }
+        if (url.includes('/compare/')) {
+          return new Response(
+            JSON.stringify({
+              status: 'ahead',
+              ahead_by: 2,
+              behind_by: 0,
+              commits: [{ sha: remoteFullSha, commit: { message: 'feat: newer release' } }],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response('{}', { status: 404 });
+      };
+      const chkBehind = await runSafeUpdate({
+        repoRoot: runtimeDir,
+        checkOnly: true,
+        force: true,
+        env,
+        homeDir,
+        serviceDir: svcDir,
+        fetchImpl: fetchBehind,
+      });
+      assert.equal(chkBehind.ok, true);
+      assert.equal(chkBehind.status, 'behind');
+      assert.equal(chkBehind.remoteSha, 'abcdef1');
+      assert.equal(chkBehind.behind, 2);
+      assert.equal(chkBehind.commits.length, 1);
+
+      const stAfterBehind = getUpdaterStatus({ repoRoot: runtimeDir, env, homeDir, serviceDir: svcDir });
+      assert.equal(stAfterBehind.lastStatus, 'behind');
+      assert.equal(stAfterBehind.remoteSha, 'abcdef1');
+
+      // 3. GitHub compare returns 404 -> local unpushed staged SHA -> skipped-local-ahead
+      const fetchAhead = async (url) => {
+        if (url.includes('/commits/')) {
+          return new Response(JSON.stringify({ sha: remoteFullSha }), { status: 200 });
+        }
+        return new Response('Not Found', { status: 404 });
+      };
+      const chkAhead = await runSafeUpdate({
+        repoRoot: runtimeDir,
+        checkOnly: true,
+        force: true,
+        env,
+        homeDir,
+        serviceDir: svcDir,
+        fetchImpl: fetchAhead,
+      });
+      assert.equal(chkAhead.ok, true);
+      assert.equal(chkAhead.status, 'skipped-local-ahead');
+
+      // 4. Offline / network error falls back gracefully while preserving currentSha & status
+      const fetchOffline = async () => {
+        throw new Error('network unreachable');
+      };
+      const chkOffline = await runSafeUpdate({
+        repoRoot: runtimeDir,
+        checkOnly: true,
+        force: true,
+        env,
+        homeDir,
+        serviceDir: svcDir,
+        fetchImpl: fetchOffline,
+      });
+      assert.equal(chkOffline.ok, true);
+      assert.equal(chkOffline.stagedRuntime, true);
+      assert.equal(chkOffline.currentSha, meta.currentSha);
+      assert.equal(chkOffline.status, 'skipped-local-ahead');
+      assert.match(chkOffline.warning, /network unreachable/);
+
+      // 5. Non-checkOnly update on staged runtime returns skipped-staged-runtime cleanly
+      const applyStaged = await runSafeUpdate({
+        repoRoot: runtimeDir,
+        force: true,
+        env,
+        homeDir,
+        serviceDir: svcDir,
+      });
+      assert.equal(applyStaged.ok, true);
+      assert.equal(applyStaged.status, 'skipped-staged-runtime');
+      assert.equal(applyStaged.stagedRuntime, true);
+      assert.equal(applyStaged.currentSha, meta.currentSha);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

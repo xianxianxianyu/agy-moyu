@@ -42,6 +42,7 @@ import {
   parseSystemctlShow,
   resolveStableNodePath,
   restartServiceDaemon,
+  RUNTIME_META_FILE,
 } from './service-cli.mjs';
 
 export const UPDATER_LAUNCHD_LABEL = 'com.moyu.updater';
@@ -351,6 +352,144 @@ function buildFixNotGitHint() {
   return 'npm i -g github:xianxianxianyu/agy-moyu';
 }
 
+export function readRuntimeMeta(repoRoot = DEFAULT_REPO_ROOT) {
+  const metaPath = path.join(path.resolve(repoRoot || DEFAULT_REPO_ROOT), RUNTIME_META_FILE);
+  const parsed = readJsonObjectSafe(metaPath);
+  if (!parsed) return null;
+  return {
+    stagedFrom: typeof parsed.stagedFrom === 'string' ? parsed.stagedFrom.trim() : '',
+    currentSha: typeof parsed.currentSha === 'string' ? parsed.currentSha.trim() : '',
+    branch: typeof parsed.branch === 'string' && parsed.branch.trim() ? parsed.branch.trim() : 'main',
+    stagedAt: typeof parsed.stagedAt === 'string' ? parsed.stagedAt.trim() : '',
+  };
+}
+
+function resolveGithubRepoSlug(repoRoot = DEFAULT_REPO_ROOT) {
+  const reg = readJsonObjectSafe(path.join(path.resolve(repoRoot || DEFAULT_REPO_ROOT), 'registry.json'));
+  const rawUrl = String(reg?.repository || '').trim();
+  const match = rawUrl.match(/github\.com[:/]([^/\s]+)\/([^/\s#?]+?)(?:\.git)?\/?$/i);
+  if (match) {
+    return { owner: match[1], repo: match[2] };
+  }
+  return { owner: 'xianxianxianyu', repo: 'agy-moyu' };
+}
+
+async function fetchJsonSafe(url, { fetchImpl = globalThis.fetch, timeoutMs = 6000 } = {}) {
+  if (typeof fetchImpl !== 'function') {
+    return { ok: false, status: 0, error: 'fetch is not available' };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'agy-moyu-updater',
+      },
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = null;
+    }
+    return { ok: res.ok, status: res.status, data };
+  } catch (err) {
+    return { ok: false, status: 0, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function checkGithubCommitStatus({
+  owner,
+  repo,
+  branch = 'main',
+  currentSha = '',
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 6000,
+} = {}) {
+  const apiBase = String(env?.MOYU_GITHUB_API_BASE || 'https://api.github.com').replace(/\/+$/, '');
+  const headUrl = `${apiBase}/repos/${owner}/${repo}/commits/${encodeURIComponent(branch || 'main')}`;
+  const headRes = await fetchJsonSafe(headUrl, { fetchImpl, timeoutMs });
+  if (!headRes.ok || !headRes.data?.sha) {
+    return {
+      ok: false,
+      error: headRes.error || `GitHub commits API returned HTTP ${headRes.status || 0}`,
+    };
+  }
+
+  const remoteFullSha = String(headRes.data.sha).trim();
+  const remoteSha = remoteFullSha.slice(0, 7);
+  if (!currentSha) {
+    return { ok: true, status: 'behind', remoteSha, behind: 1, ahead: 0, commits: [] };
+  }
+
+  const curLower = currentSha.toLowerCase();
+  const remLower = remoteFullSha.toLowerCase();
+  if (remLower.startsWith(curLower) || curLower.startsWith(remoteSha.toLowerCase())) {
+    return { ok: true, status: 'up-to-date', remoteSha, behind: 0, ahead: 0, commits: [] };
+  }
+
+  const cmpUrl = `${apiBase}/repos/${owner}/${repo}/compare/${encodeURIComponent(currentSha)}...${encodeURIComponent(remoteSha)}`;
+  const cmpRes = await fetchJsonSafe(cmpUrl, { fetchImpl, timeoutMs });
+  if (cmpRes.status === 404) {
+    return { ok: true, status: 'skipped-local-ahead', remoteSha, behind: 0, ahead: 1, commits: [] };
+  }
+  if (cmpRes.ok && cmpRes.data && typeof cmpRes.data.status === 'string') {
+    const cmp = cmpRes.data;
+    const commits = Array.isArray(cmp.commits)
+      ? cmp.commits
+          .slice(-10)
+          .reverse()
+          .map((c) => ({
+            shortSha: String(c.sha || '').slice(0, 7),
+            message: String(c.commit?.message || '').split('\n')[0].trim(),
+          }))
+          .filter((c) => c.shortSha && c.message)
+      : [];
+    if (cmp.status === 'identical') {
+      return { ok: true, status: 'up-to-date', remoteSha, behind: 0, ahead: 0, commits: [] };
+    }
+    if (cmp.status === 'behind' || cmp.status === 'diverged') {
+      return {
+        ok: true,
+        status: 'skipped-local-ahead',
+        remoteSha,
+        behind: Number(cmp.ahead_by) || 0,
+        ahead: Number(cmp.behind_by) || 1,
+        commits: [],
+      };
+    }
+    return {
+      ok: true,
+      status: 'behind',
+      remoteSha,
+      behind: Number(cmp.ahead_by) || 1,
+      ahead: 0,
+      commits,
+    };
+  }
+
+  return { ok: true, status: 'behind', remoteSha, behind: 1, ahead: 0, commits: [] };
+}
+
+function isSavedStateNewerThanRuntime(savedState, runtimeMeta) {
+  if (!savedState || !runtimeMeta) return false;
+  const stagedMs = Date.parse(runtimeMeta.stagedAt || '');
+  if (!Number.isFinite(stagedMs)) return false;
+  const checkMs = Date.parse(savedState.lastCheckAt || '');
+  const updatedMs = Date.parse(savedState.lastUpdatedAt || '');
+  return (
+    (Number.isFinite(checkMs) && checkMs >= stagedMs) ||
+    (Number.isFinite(updatedMs) && updatedMs >= stagedMs)
+  );
+}
+
 function buildStateRecord(prevState, fields) {
   return {
     lastCheckAt: fields.lastCheckAt || new Date().toISOString(),
@@ -441,6 +580,7 @@ export async function runSafeUpdate({
   serviceDir = '',
   targetBranch = '',
   serviceOps = null,
+  fetchImpl = globalThis.fetch,
 } = {}) {
   const paths = resolveUpdaterPaths(env, homeDir);
   const resolvedRepoRoot = path.resolve(repoRoot || DEFAULT_REPO_ROOT);
@@ -499,6 +639,108 @@ export async function runSafeUpdate({
       : { ok: false, stdout: '' };
 
     if (!hasGitMarker || !insideWorkTree.ok || insideWorkTree.stdout !== 'true') {
+      const runtimeMeta = readRuntimeMeta(resolvedRepoRoot);
+      if (runtimeMeta) {
+        const stateIsNewer = isSavedStateNewerThanRuntime(prevState, runtimeMeta);
+        const effectiveSha =
+          stateIsNewer && prevState?.currentSha ? prevState.currentSha : runtimeMeta.currentSha;
+        const effectiveBranch =
+          stateIsNewer && prevState?.branch ? prevState.branch : runtimeMeta.branch || 'main';
+
+        if (checkOnly) {
+          const { owner, repo } = resolveGithubRepoSlug(resolvedRepoRoot);
+          const gh = await checkGithubCommitStatus({
+            owner,
+            repo,
+            branch: effectiveBranch,
+            currentSha: effectiveSha,
+            env,
+            fetchImpl,
+          });
+          if (gh.ok) {
+            const state = persist({
+              lastCheckAt: nowIso,
+              currentSha: effectiveSha,
+              remoteSha: gh.remoteSha || effectiveSha,
+              branch: effectiveBranch,
+              lastStatus: gh.status,
+              lastError: null,
+              serviceRestarted: false,
+            });
+            appendUpdaterLog(
+              paths.logPath,
+              'INFO',
+              `staged-runtime check (${effectiveBranch}@${effectiveSha}): ${gh.status} (remote=${gh.remoteSha})`
+            );
+            return {
+              ok: true,
+              status: gh.status,
+              stagedRuntime: true,
+              stagedFrom: runtimeMeta.stagedFrom || null,
+              branch: effectiveBranch,
+              currentSha: effectiveSha,
+              remoteSha: gh.remoteSha,
+              behind: gh.behind,
+              ahead: gh.ahead,
+              commits: gh.commits,
+              state,
+            };
+          }
+
+          const fallbackStatus =
+            stateIsNewer &&
+            prevState?.lastStatus &&
+            prevState.lastStatus !== 'skipped-not-git' &&
+            prevState.lastStatus !== 'error'
+              ? prevState.lastStatus
+              : 'ready';
+          const fallbackRemote =
+            stateIsNewer && prevState?.remoteSha ? prevState.remoteSha : effectiveSha;
+          const state = persist({
+            lastCheckAt: nowIso,
+            currentSha: effectiveSha,
+            remoteSha: fallbackRemote,
+            branch: effectiveBranch,
+            lastStatus: fallbackStatus,
+            lastError: null,
+            serviceRestarted: false,
+          });
+          appendUpdaterLog(
+            paths.logPath,
+            'WARN',
+            `staged-runtime GitHub check unavailable (${gh.error}); keeping ${effectiveBranch}@${effectiveSha} (${fallbackStatus})`
+          );
+          return {
+            ok: true,
+            status: fallbackStatus,
+            stagedRuntime: true,
+            stagedFrom: runtimeMeta.stagedFrom || null,
+            branch: effectiveBranch,
+            currentSha: effectiveSha,
+            remoteSha: fallbackRemote,
+            warning: gh.error,
+            state,
+          };
+        }
+
+        const fix = 'Run `moyu update` in your terminal to pull & re-stage the Hub service.';
+        appendUpdaterLog(
+          paths.logPath,
+          'INFO',
+          `skipped-staged-runtime: ${effectiveBranch}@${effectiveSha} (staged from ${runtimeMeta.stagedFrom || 'repo'})`
+        );
+        return {
+          ok: true,
+          status: 'skipped-staged-runtime',
+          stagedRuntime: true,
+          stagedFrom: runtimeMeta.stagedFrom || null,
+          branch: effectiveBranch,
+          currentSha: effectiveSha,
+          fix,
+          state: prevState,
+        };
+      }
+
       const fix = buildFixNotGitHint();
       const msg = `Not a git checkout (${resolvedRepoRoot}). Reinstall via: ${fix}`;
       const state = persist({
@@ -1127,6 +1369,66 @@ export function getUpdaterStatus({
   }
 
   const tccWarning = buildTccWarning(platform, repoRoot);
+  const runtimeMeta = !repo.isGitRepo ? readRuntimeMeta(repoRoot) : null;
+
+  if (runtimeMeta) {
+    const stateIsNewer = isSavedStateNewerThanRuntime(savedState, runtimeMeta);
+    const effectiveSha =
+      stateIsNewer && savedState?.currentSha ? savedState.currentSha : runtimeMeta.currentSha;
+    const effectiveBranch =
+      stateIsNewer && savedState?.branch ? savedState.branch : runtimeMeta.branch || 'main';
+    const effectiveRemoteSha =
+      stateIsNewer && savedState?.remoteSha ? savedState.remoteSha : effectiveSha;
+    const effectiveStatus =
+      stateIsNewer && savedState?.lastStatus && savedState.lastStatus !== 'skipped-not-git'
+        ? savedState.lastStatus
+        : 'ready';
+    const effectiveError =
+      effectiveStatus === 'ready' && savedState?.lastStatus === 'skipped-not-git'
+        ? null
+        : savedState?.lastError ?? null;
+
+    return {
+      ok: true,
+      enabled: config.enabled,
+      autoEnabled: config.enabled,
+      intervalSec: config.intervalSec,
+      platform,
+      daemonInstalled,
+      daemonRunning,
+      servicePath: svcPaths.servicePath,
+      ...(svcPaths.timerPath ? { timerPath: svcPaths.timerPath } : {}),
+      logFile: paths.logPath,
+      configPath: paths.configPath,
+      statePath: paths.statePath,
+      stagedRuntime: true,
+      stagedFrom: runtimeMeta.stagedFrom || null,
+      stagedAt: runtimeMeta.stagedAt || null,
+      currentSha: effectiveSha,
+      remoteSha: effectiveRemoteSha,
+      branch: effectiveBranch,
+      isGitRepo: false,
+      isDirty: false,
+      dirtyCount: 0,
+      ahead: 0,
+      behind: effectiveStatus === 'behind' ? 1 : 0,
+      lastCheckAt: savedState?.lastCheckAt || null,
+      lastUpdatedAt: savedState?.lastUpdatedAt || null,
+      lastStatus: effectiveStatus,
+      lastError: effectiveError,
+      serviceRestarted: Boolean(savedState?.serviceRestarted),
+      ...(tccWarning ? { tccWarning } : {}),
+      state: savedState,
+      repo: {
+        ...repo,
+        stagedRuntime: true,
+        stagedFrom: runtimeMeta.stagedFrom || null,
+        stagedAt: runtimeMeta.stagedAt || null,
+        currentSha: effectiveSha,
+        branch: effectiveBranch,
+      },
+    };
+  }
 
   // Derive live status cleanly if repo state contradicts stale state file
   let lastStatus = savedState?.lastStatus || (repo.isGitRepo ? 'ready' : 'skipped-not-git');
@@ -1157,6 +1459,7 @@ export function getUpdaterStatus({
     logFile: paths.logPath,
     configPath: paths.configPath,
     statePath: paths.statePath,
+    stagedRuntime: false,
     currentSha: repo.currentSha || savedState?.currentSha || '',
     remoteSha: savedState?.remoteSha || repo.currentSha || '',
     branch: repo.branch || savedState?.branch || 'main',

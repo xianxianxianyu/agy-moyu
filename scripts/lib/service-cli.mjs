@@ -34,6 +34,7 @@ export const DEFAULT_SERVICE_LABEL = 'com.moyu.hub';
 export const DEFAULT_SYSTEMD_UNIT = 'moyu-hub.service';
 export const DEFAULT_PORT = 3847;
 export const DEFAULT_HOST = '127.0.0.1';
+export const RUNTIME_META_FILE = '.moyu-runtime-meta.json';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -430,6 +431,48 @@ export function resolveRuntimeStaging({
   };
 }
 
+function readRepoGitMeta(sourceRoot) {
+  let currentSha = '';
+  let branch = 'main';
+  if (existsSync(path.join(sourceRoot, '.git'))) {
+    const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+    const shaRes = spawnSync('git', ['rev-parse', '--short=7', 'HEAD'], {
+      cwd: sourceRoot,
+      encoding: 'utf8',
+      timeout: 3000,
+      env: gitEnv,
+    });
+    if (shaRes.status === 0 && shaRes.stdout) {
+      currentSha = String(shaRes.stdout).trim();
+    }
+    const brRes = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+      cwd: sourceRoot,
+      encoding: 'utf8',
+      timeout: 3000,
+      env: gitEnv,
+    });
+    if (brRes.status === 0 && brRes.stdout) {
+      const b = String(brRes.stdout).trim();
+      if (b) branch = b;
+    }
+  }
+  if (!currentSha) {
+    const metaPath = path.join(sourceRoot, RUNTIME_META_FILE);
+    try {
+      if (existsSync(metaPath)) {
+        const parsed = JSON.parse(readFileSync(metaPath, 'utf8'));
+        if (parsed && typeof parsed === 'object') {
+          if (typeof parsed.currentSha === 'string') currentSha = parsed.currentSha.trim();
+          if (typeof parsed.branch === 'string' && parsed.branch.trim()) branch = parsed.branch.trim();
+        }
+      }
+    } catch {
+      // ignore malformed fallback metadata
+    }
+  }
+  return { currentSha, branch };
+}
+
 /**
  * Stage a clean, self-contained runtime copy of agy-moyu into `runtimeDir` (default ~/.moyu/runtime).
  */
@@ -450,6 +493,13 @@ export function stageRuntimeCopy({
   const parentDir = path.dirname(destDir);
   mkdirSync(parentDir, { recursive: true });
   const stagingTmp = path.join(parentDir, `.${path.basename(destDir)}.staging-${process.pid}-${Date.now()}`);
+  const gitMeta = readRepoGitMeta(sourceRoot);
+  const meta = {
+    stagedFrom: sourceRoot,
+    currentSha: gitMeta.currentSha,
+    branch: gitMeta.branch,
+    stagedAt: new Date().toISOString(),
+  };
 
   try {
     mkdirSync(stagingTmp, { recursive: true });
@@ -464,6 +514,7 @@ export function stageRuntimeCopy({
         filter: (candidate) => shouldIncludeInRuntimeStage(candidate, sourceRoot),
       });
     }
+    writeFileSync(path.join(stagingTmp, RUNTIME_META_FILE), `${JSON.stringify(meta, null, 2)}\n`, 'utf8');
     rmSync(destDir, { recursive: true, force: true });
     renameSync(stagingTmp, destDir);
   } catch (err) {
@@ -474,6 +525,7 @@ export function stageRuntimeCopy({
   return {
     runtimeDir: destDir,
     cliPath: path.join(destDir, 'scripts', 'agy-moyu.mjs'),
+    meta,
   };
 }
 

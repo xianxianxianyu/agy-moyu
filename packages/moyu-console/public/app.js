@@ -498,6 +498,7 @@ const UPDATER_STATUS_META = {
   "skipped-local-ahead": { label: "本地领先 · 已保护", tone: "protected" },
   "skipped-dirty": { label: "工作区有改动 · 已跳过", tone: "warn" },
   "skipped-non-main": { label: "非 main 分支 · 已保护", tone: "protected" },
+  "skipped-staged-runtime": { label: "请在终端运行 moyu update", tone: "protected" },
   "skipped-not-git": { label: "非 Git 安装", tone: "neutral" },
   "rolled-back": { label: "已自动回滚", tone: "danger" },
   locked: { label: "更新进行中", tone: "neutral" },
@@ -585,6 +586,8 @@ async function handleUpdaterApply() {
     state.updaterStatus = res;
     if (res.ok && res.lastStatus === "updated") {
       showToast(`已更新至 ${res.currentSha || "最新版本"}`);
+    } else if (res.applyResult?.status === "skipped-staged-runtime" || res.lastStatus === "skipped-staged-runtime") {
+      showToast("当前运行于托管副本，请在终端运行 moyu update 更新并重启服务");
     } else if (res.lastStatus === "rolled-back") {
       showToast(`更新未通过自检，已自动回滚：${res.error || res.lastError || ""}`);
     } else if (res.ok === false) {
@@ -615,7 +618,8 @@ function renderSettingsUpdaterCard() {
   const enabled = u.autoEnabled !== undefined ? Boolean(u.autoEnabled) : Boolean(u.enabled);
   const intervalSec = Number(u.intervalSec) || 3600;
   const busy = Boolean(state.updaterBusy);
-  const showApply = u.lastStatus === "behind";
+  const showApply = u.lastStatus === "behind" && !u.stagedRuntime;
+  const showStagedBehindHint = u.lastStatus === "behind" && Boolean(u.stagedRuntime);
 
   const presetIntervals = [
     { sec: 3600, label: "1 小时" },
@@ -645,6 +649,7 @@ function renderSettingsUpdaterCard() {
     </div>
 
     ${u.lastError ? `<div class="updater-error-note mono">${escapeHtml(u.lastError)}</div>` : ""}
+    ${showStagedBehindHint ? `<p class="agent-rule-note">发现新版本 <code>${escapeHtml(u.remoteSha || "new")}</code>，请在终端运行 <code>moyu update</code> 拉取并重启服务。</p>` : ""}
 
     <div class="updater-controls-row">
       <label class="updater-toggle-label">

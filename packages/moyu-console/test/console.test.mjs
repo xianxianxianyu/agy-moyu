@@ -20,6 +20,7 @@ function runAsync(bin, args, opts = {}) {
 }
 
 import { createConsoleServer } from "../server.mjs";
+import { stageRuntimeCopy } from "../../../scripts/lib/service-cli.mjs";
 import { renderEvidenceMarkdown, renderInlineMarkdown } from "../public/markdown.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2051,6 +2052,73 @@ describe("public/markdown.js renderEvidenceMarkdown & XSS safety", () => {
     } finally {
       await updServer.close();
       await rm(updTmp, { recursive: true, force: true });
+    }
+  });
+
+  it("exposes staged runtime SHA/branch on GET /api/updater/status and checks GitHub via POST /api/updater/check", async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "moyu-console-staged-upd-"));
+    const homeDir = path.join(tmp, "home");
+    const moyuHome = path.join(tmp, "moyu-home");
+    const runtimeDir = path.join(tmp, "runtime");
+    const svcDir = path.join(tmp, "LaunchAgents");
+    const stagedVaultRoot = path.join(tmp, "vault");
+
+    await mkdir(homeDir, { recursive: true });
+    await mkdir(moyuHome, { recursive: true });
+    await mkdir(stagedVaultRoot, { recursive: true });
+
+    const staged = stageRuntimeCopy({ repoRoot: REPO_ROOT, runtimeDir, homeDir });
+    const updaterEnv = {
+      ...process.env,
+      HOME: homeDir,
+      MOYU_HOME: moyuHome,
+      MOYU_AUTO_UPDATE: "0",
+    };
+    delete updaterEnv.MOYU_CONFIG_FILE;
+
+    const srv = await createConsoleServer({
+      vaultRoot: stagedVaultRoot,
+      repoRoot: runtimeDir,
+      updaterRepoRoot: runtimeDir,
+      updaterEnv,
+      updaterServiceDir: svcDir,
+      updaterFetchImpl: async (url) => {
+        if (url.includes("/commits/")) {
+          return new Response(JSON.stringify({ sha: `${staged.meta.currentSha}999999999999999999999999999999999` }), {
+            status: 200,
+          });
+        }
+        return new Response("{}", { status: 404 });
+      },
+      port: 0,
+      host: "127.0.0.1",
+      watch: false,
+    });
+
+    try {
+      const stRes = await fetch(`${srv.url}/api/updater/status`);
+      assert.equal(stRes.status, 200);
+      const stJson = await stRes.json();
+      assert.equal(stJson.ok, true);
+      assert.equal(stJson.stagedRuntime, true);
+      assert.equal(stJson.currentSha, staged.meta.currentSha);
+      assert.equal(stJson.branch, staged.meta.branch);
+      assert.equal(stJson.lastStatus, "ready");
+
+      const chkRes = await fetch(`${srv.url}/api/updater/check`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(chkRes.status, 200);
+      const chkJson = await chkRes.json();
+      assert.equal(chkJson.ok, true);
+      assert.equal(chkJson.stagedRuntime, true);
+      assert.equal(chkJson.currentSha, staged.meta.currentSha);
+      assert.equal(chkJson.lastStatus, "up-to-date");
+    } finally {
+      await srv.close();
+      await rm(tmp, { recursive: true, force: true });
     }
   });
 });

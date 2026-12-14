@@ -197,6 +197,7 @@ export async function createConsoleServer(options = {}) {
   const updaterEnv = options.updaterEnv || process.env;
   const updaterServiceDir = String(options.updaterServiceDir || "");
   const updaterRepoRoot = options.updaterRepoRoot ? path.resolve(options.updaterRepoRoot) : repoRoot;
+  const updaterFetchImpl = options.updaterFetchImpl || globalThis.fetch;
   const host = options.host || "127.0.0.1";
   const requestedPort = options.port !== undefined ? Number(options.port) : 3847;
   const watchEnabled = options.watch !== false;
@@ -643,6 +644,7 @@ export async function createConsoleServer(options = {}) {
         noRestart: true,
         env: updaterEnv,
         serviceDir: updaterServiceDir,
+        fetchImpl: updaterFetchImpl,
       });
       const status = getUpdaterStatus({
         repoRoot: updaterRepoRoot,
