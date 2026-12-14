@@ -398,7 +398,7 @@ export async function runRemoteCommand(cmd, args, { remote, token }) {
       console.log('Usage: moyu pele <render|edit|get|list> [options]');
       return 0;
     }
-    const { flags } = parseFlags(args.slice(1), new Set(['dashed', 'clear', 'json', 'help']));
+    const { flags } = parseFlags(args.slice(1), new Set(['dashed', 'clear', 'json', 'help', 'save', 'no-save']));
     const payload = { subcommand: sub };
 
     if (sub === 'render') {
@@ -425,6 +425,11 @@ export async function runRemoteCommand(cmd, args, { remote, token }) {
       if (flags.format) payload.format = String(flags.format);
       if (flags.theme) payload.theme = String(flags.theme);
       if (flags.title) payload.title = String(flags.title);
+      if (flags['no-save'] || flags.save === 'false' || flags.save === '0') {
+        payload.save = false;
+      } else if (flags.save) {
+        payload.save = true;
+      }
 
       const { status, data } = await hubRequest(remote, 'POST', '/api/rpc/pele', payload, token);
       if (status < 200 || status >= 300 || data.ok === false) {

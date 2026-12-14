@@ -546,7 +546,7 @@ def cmd_pele(remote: str, token: str, args: list[str]) -> int:
         print("Usage: moyu pele <render|edit|get|list> [options]")
         return 0
 
-    flags, _ = parse_cli_flags(args[1:], bool_flags={"dashed", "clear", "json", "help"})
+    flags, _ = parse_cli_flags(args[1:], bool_flags={"dashed", "clear", "json", "help", "save", "no-save"})
     if flags.get("help"):
         print(f"Usage: moyu pele {sub} [options]")
         return 0
@@ -578,6 +578,10 @@ def cmd_pele(remote: str, token: str, args: list[str]) -> int:
             payload["theme"] = str(flags["theme"])
         if flags.get("title"):
             payload["title"] = str(flags["title"])
+        if flags.get("no-save") or str(flags.get("save", "")).lower() in ("false", "0"):
+            payload["save"] = False
+        elif flags.get("save"):
+            payload["save"] = True
 
         status, data = hub_request(remote, "POST", "/api/rpc/pele", payload=payload, token=token)
         if status < 200 or status >= 300 or data.get("ok") is False:

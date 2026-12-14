@@ -259,7 +259,7 @@ describe('moyu pele headless CLI (render, edit, get, list)', () => {
       // 1. Render SVG directly via obsidianmd/pele (zero browser)
       const svgRes = spawnSync(
         process.execPath,
-        [cliPath, 'pele', 'render', '--file', mmdFile, '--format', 'svg', '--theme', 'paper', '--out', svgOut],
+        [cliPath, 'pele', 'render', '--data-dir', dataDir, '--file', mmdFile, '--format', 'svg', '--theme', 'paper', '--out', svgOut],
         { encoding: 'utf8' }
       );
       assert.equal(svgRes.status, 0, svgRes.stderr || svgRes.stdout);
@@ -268,6 +268,8 @@ describe('moyu pele headless CLI (render, edit, get, list)', () => {
       assert.equal(svgReceipt.format, 'svg');
       assert.equal(svgReceipt.nodeCount, 3);
       assert.equal(svgReceipt.pivotNode, 'Q2');
+      assert.equal(svgReceipt.saved, true);
+      assert.ok(svgReceipt.id);
       assert.ok(svgReceipt.bytes > 200);
       const svgText = readFileSync(svgOut, 'utf8');
       assert.match(svgText, /<svg\b[^>]*class="pele pele-flowchart"/);
@@ -279,6 +281,8 @@ describe('moyu pele headless CLI (render, edit, get, list)', () => {
           cliPath,
           'pele',
           'render',
+          '--data-dir',
+          dataDir,
           '--file',
           mmdFile,
           '--format',
@@ -541,7 +545,7 @@ describe('moyu pele headless CLI (render, edit, get, list)', () => {
       // 1. Verify SVG opening tag has intact style="..." with zero inner double quotes
       const svgRes = spawnSync(
         process.execPath,
-        [cliPath, 'pele', 'render', '--file', mmdFile, '--format', 'svg', '--theme', 'paper', '--out', svgOut],
+        [cliPath, 'pele', 'render', '--no-save', '--file', mmdFile, '--format', 'svg', '--theme', 'paper', '--out', svgOut],
         { encoding: 'utf8' }
       );
       assert.equal(svgRes.status, 0, svgRes.stderr || svgRes.stdout);
@@ -579,7 +583,7 @@ describe('moyu pele headless CLI (render, edit, get, list)', () => {
       // 2. Verify PNG export pixels are light paper theme (not #000000 black boxes)
       const pngRes = spawnSync(
         process.execPath,
-        [cliPath, 'pele', 'render', '--file', mmdFile, '--format', 'png', '--theme', 'paper', '--out', pngOut],
+        [cliPath, 'pele', 'render', '--no-save', '--file', mmdFile, '--format', 'png', '--theme', 'paper', '--out', pngOut],
         { encoding: 'utf8' }
       );
       assert.equal(pngRes.status, 0, pngRes.stderr || pngRes.stdout);
@@ -603,7 +607,7 @@ describe('moyu pele headless CLI (render, edit, get, list)', () => {
       writeFileSync(tallFile, tallLines.join('\n'), 'utf8');
       const tallRes = spawnSync(
         process.execPath,
-        [cliPath, 'pele', 'render', '--file', tallFile, '--format', 'png', '--theme', 'paper', '--out', tallOut],
+        [cliPath, 'pele', 'render', '--no-save', '--file', tallFile, '--format', 'png', '--theme', 'paper', '--out', tallOut],
         { encoding: 'utf8' }
       );
       assert.equal(tallRes.status, 0, tallRes.stderr || tallRes.stdout);
@@ -615,6 +619,259 @@ describe('moyu pele headless CLI (render, edit, get, list)', () => {
       assert.ok(tallDecoded.height > tallDecoded.width * 3, `expected tall aspect ratio, got ${tallDecoded.width}x${tallDecoded.height}`);
       assert.ok(tallDecoded.surfacePct > 10, `expected light paper surfaces in tall PNG, got ${tallDecoded.surfacePct.toFixed(2)}%`);
       assert.ok(tallDecoded.blackPct < 1, `expected no black boxes in tall PNG, got ${tallDecoded.blackPct.toFixed(2)}%`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+  it('discovers and merges multi-store diagrams with newest-first dedup, cross-store edit/render, and render auto-save', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-pele-multistore-'));
+    try {
+      const fakeHome = path.join(tmp, 'home');
+      const cacheDir = path.join(fakeHome, '.cache', 'agy-pele');
+      const cliStoreDir = path.join(fakeHome, '.gemini', 'antigravity-cli', 'plugin_data', 'agy-pele');
+      const ideStoreDir = path.join(fakeHome, '.gemini', 'antigravity', 'plugin_data', 'agy-pele');
+      mkdirSync(cacheDir, { recursive: true });
+      mkdirSync(cliStoreDir, { recursive: true });
+      mkdirSync(ideStoreDir, { recursive: true });
+
+      const baseEnv = { ...process.env, HOME: fakeHome, PELE_DATA_DIR: '' };
+
+      // 1. Seed different JSON formats across all 3 standard stores (object, array, id-map)
+      writeFileSync(
+        path.join(cacheDir, 'diagrams.json'),
+        JSON.stringify({
+          version: 1,
+          diagrams: [
+            {
+              id: 'd_shared',
+              title: 'Shared Stale Copy',
+              mermaid: 'flowchart TD\n  A["Old"] --> B["End"]\n',
+              theme: 'paper',
+              diagramType: 'flowchart',
+              createdAt: '2026-12-09T08:00:00.000Z',
+              updatedAt: '2026-12-09T08:00:00.000Z',
+            },
+            {
+              id: 'd_cache_only',
+              title: 'Cache Diagram',
+              mermaid: 'flowchart TD\n  C1["Cache"] --> C2["Done"]\n',
+              diagramType: 'flowchart',
+              createdAt: '2026-12-10T10:00:00.000Z',
+              updatedAt: '2026-12-10T10:00:00.000Z',
+            },
+          ],
+        }),
+        'utf8'
+      );
+
+      // Antigravity CLI store in top-level array format with newer d_shared + d_cli_only
+      writeFileSync(
+        path.join(cliStoreDir, 'diagrams.json'),
+        JSON.stringify([
+          {
+            id: 'd_shared',
+            title: 'Shared Fresh Copy',
+            mermaid: 'flowchart TD\n  A["Fresh"] --> B["End"]\n',
+            preset: 'dark',
+            diagramType: 'flowchart',
+            createdAt: '2026-12-09T08:00:00.000Z',
+            updatedAt: '2026-12-12T08:00:00.000Z',
+          },
+          {
+            id: 'd_cli_only',
+            title: 'CLI Historical Diagram',
+            mermaid: 'flowchart TD\n  Q1["Origin"] --> Q0(("Target"))\n',
+            preset: 'auto',
+            diagramType: 'flowchart',
+            createdAt: '2026-12-11T12:00:00.000Z',
+            updatedAt: '2026-12-11T12:00:00.000Z',
+          },
+        ]),
+        'utf8'
+      );
+
+      // Antigravity Desktop IDE store in map format
+      writeFileSync(
+        path.join(ideStoreDir, 'diagrams.json'),
+        JSON.stringify({
+          d_ide_map: {
+            title: 'IDE Map Diagram',
+            mermaid: 'flowchart TD\n  I1["IDE"] --> I2["View"]\n',
+            diagramType: 'flowchart',
+            createdAt: '2026-12-10T20:00:00.000Z',
+            updatedAt: '2026-12-10T20:00:00.000Z',
+          },
+        }),
+        'utf8'
+      );
+
+      // 2. Merged list deduplicates by id (keeping newest) and sorts newest-first
+      const listRes = spawnSync(process.execPath, [cliPath, 'pele', 'list', '--json'], {
+        encoding: 'utf8',
+        env: baseEnv,
+      });
+      assert.equal(listRes.status, 0, listRes.stderr || listRes.stdout);
+      const listJson = JSON.parse(listRes.stdout);
+      assert.equal(listJson.ok, true);
+      assert.equal(listJson.dataDir, cacheDir);
+      assert.deepEqual(listJson.dataDirs, [cacheDir, cliStoreDir, ideStoreDir]);
+      assert.deepEqual(listJson.activeDataDirs, [cacheDir, cliStoreDir, ideStoreDir]);
+      assert.equal(listJson.totalCount, 4);
+      assert.deepEqual(
+        listJson.diagrams.map((d) => d.id),
+        ['d_shared', 'd_cli_only', 'd_ide_map', 'd_cache_only']
+      );
+      assert.equal(listJson.diagrams[0].title, 'Shared Fresh Copy');
+
+      // 3. Explicit PELE_DATA_DIR strictly isolates to that single directory
+      const isolatedRes = spawnSync(process.execPath, [cliPath, 'pele', 'list', '--json'], {
+        encoding: 'utf8',
+        env: { ...baseEnv, PELE_DATA_DIR: cacheDir },
+      });
+      assert.equal(isolatedRes.status, 0, isolatedRes.stderr || isolatedRes.stdout);
+      const isolatedJson = JSON.parse(isolatedRes.stdout);
+      assert.deepEqual(isolatedJson.dataDirs, [cacheDir]);
+      assert.equal(isolatedJson.totalCount, 2);
+
+      // 4. Cross-store get, render --id, and edit --id (edits write back to source directory)
+      const getIdeRes = spawnSync(process.execPath, [cliPath, 'pele', 'get', '--id', 'd_ide_map', '--json'], {
+        encoding: 'utf8',
+        env: baseEnv,
+      });
+      assert.equal(getIdeRes.status, 0, getIdeRes.stderr || getIdeRes.stdout);
+      const getIdeJson = JSON.parse(getIdeRes.stdout);
+      assert.equal(getIdeJson.dataDir, ideStoreDir);
+      assert.equal(getIdeJson.diagram.title, 'IDE Map Diagram');
+
+      const renderByIdOut = path.join(tmp, 'from-cli-id.svg');
+      const renderByIdRes = spawnSync(
+        process.execPath,
+        [cliPath, 'pele', 'render', '--id', 'd_cli_only', '--format', 'svg', '--out', renderByIdOut],
+        { encoding: 'utf8', env: baseEnv }
+      );
+      assert.equal(renderByIdRes.status, 0, renderByIdRes.stderr || renderByIdRes.stdout);
+      const renderByIdJson = JSON.parse(renderByIdRes.stdout);
+      assert.equal(renderByIdJson.saved, false);
+      assert.equal(renderByIdJson.id, 'd_cli_only');
+      assert.match(readFileSync(renderByIdOut, 'utf8'), /Origin/);
+
+      const editCliRes = spawnSync(
+        process.execPath,
+        [cliPath, 'pele', 'edit', '--id', 'd_cli_only', '--op', 'update', '--node', 'Q1', '--label', 'Updated Origin', '--json'],
+        { encoding: 'utf8', env: baseEnv }
+      );
+      assert.equal(editCliRes.status, 0, editCliRes.stderr || editCliRes.stdout);
+      const editCliJson = JSON.parse(editCliRes.stdout);
+      assert.equal(editCliJson.dataDir, cliStoreDir);
+      assert.match(editCliJson.mermaid, /Updated Origin/);
+      const updatedCliStore = JSON.parse(readFileSync(path.join(cliStoreDir, 'diagrams.json'), 'utf8'));
+      assert.match(updatedCliStore.diagrams.find((d) => d.id === 'd_cli_only').mermaid, /Updated Origin/);
+
+      // 5. Render auto-save (default), --no-save, --save alias, and duplicate avoidance
+      const freshDataDir = path.join(tmp, 'autosave-store');
+      const autoOut1 = path.join(tmp, 'auto1.svg');
+      const autoMmd = 'flowchart TD\n  S1["Start"] --> S2["Finish"]\n';
+      const auto1 = JSON.parse(
+        spawnSync(
+          process.execPath,
+          [
+            cliPath,
+            'pele',
+            'render',
+            '--data-dir',
+            freshDataDir,
+            '--mermaid',
+            autoMmd,
+            '--title',
+            'Auto Saved Graph',
+            '--format',
+            'svg',
+            '--out',
+            autoOut1,
+          ],
+          { encoding: 'utf8' }
+        ).stdout
+      );
+      assert.equal(auto1.ok, true);
+      assert.equal(auto1.saved, true);
+      assert.ok(auto1.id);
+
+      // Re-rendering identical title + mermaid deduplicates instead of creating spam
+      const auto2 = JSON.parse(
+        spawnSync(
+          process.execPath,
+          [
+            cliPath,
+            'pele',
+            'render',
+            '--data-dir',
+            freshDataDir,
+            '--mermaid',
+            autoMmd,
+            '--title',
+            'Auto Saved Graph',
+            '--format',
+            'svg',
+            '--save',
+            '--out',
+            path.join(tmp, 'auto2.svg'),
+          ],
+          { encoding: 'utf8' }
+        ).stdout
+      );
+      assert.equal(auto2.ok, true);
+      assert.equal(auto2.saved, true);
+      assert.equal(auto2.id, auto1.id);
+
+      // --no-save opts out cleanly
+      const noSave = JSON.parse(
+        spawnSync(
+          process.execPath,
+          [
+            cliPath,
+            'pele',
+            'render',
+            '--data-dir',
+            freshDataDir,
+            '--mermaid',
+            'flowchart TD\n  X["Transient"] --> Y["Only"]\n',
+            '--title',
+            'Transient Graph',
+            '--no-save',
+            '--format',
+            'svg',
+            '--out',
+            path.join(tmp, 'nosave.svg'),
+          ],
+          { encoding: 'utf8' }
+        ).stdout
+      );
+      assert.equal(noSave.ok, true);
+      assert.equal(noSave.saved, false);
+
+      // Invalid syntax fails and does not save
+      const badRender = spawnSync(
+        process.execPath,
+        [
+          cliPath,
+          'pele',
+          'render',
+          '--data-dir',
+          freshDataDir,
+          '--mermaid',
+          '   ',
+          '--format',
+          'svg',
+          '--out',
+          path.join(tmp, 'bad.svg'),
+        ],
+        { encoding: 'utf8' }
+      );
+      assert.notEqual(badRender.status, 0);
+
+      const finalStore = JSON.parse(readFileSync(path.join(freshDataDir, 'diagrams.json'), 'utf8'));
+      assert.equal(finalStore.diagrams.length, 1);
+      assert.equal(finalStore.diagrams[0].id, auto1.id);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -1072,6 +1329,7 @@ describe('moyu MOYU_REMOTE transparent Hub forwarding', () => {
 
     const hub = await createConsoleServer({
       vaultRoot,
+      peleDataDir: path.join(tmp, 'pele-data'),
       repoRoot,
       port: 0,
       host: '127.0.0.1',
@@ -1644,6 +1902,7 @@ describe('moyu self-serving playbook CLI, recall next guidance, connect/disconne
       // 4. Live verification probe against an ephemeral local Hub succeeds with healthy: true
       hub = await createConsoleServer({
         vaultRoot: path.join(tmp, 'hub-vault'),
+        peleDataDir: path.join(tmp, 'pele-data'),
         repoRoot,
         port: 0,
         host: '127.0.0.1',

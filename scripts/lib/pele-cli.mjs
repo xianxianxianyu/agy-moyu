@@ -49,19 +49,40 @@ const VALID_FORMATS = ['svg', 'png', 'orca-html'];
 const VALID_EDIT_OPS = ['update', 'add-up', 'add-down', 'delete', 'pivot'];
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-export function resolvePeleDataDir(explicitDir, env = process.env) {
-  const raw = (explicitDir || env.PELE_DATA_DIR || '').trim();
-  if (raw && !raw.includes('${PLUGIN_DATA}')) {
-    return path.resolve(expandHome(raw));
-  }
-  return path.join(os.homedir(), '.cache', 'agy-pele');
+function getHomeDir(env = process.env) {
+  const envHome = env && typeof env.HOME === 'string' ? env.HOME.trim() : '';
+  return envHome ? path.resolve(envHome) : os.homedir();
 }
 
-function expandHome(p) {
+export function getDefaultPeleDataDirs(homeDir = os.homedir()) {
+  const home = homeDir ? path.resolve(homeDir) : os.homedir();
+  return [
+    path.join(home, '.cache', 'agy-pele'),
+    path.join(home, '.gemini', 'antigravity-cli', 'plugin_data', 'agy-pele'),
+    path.join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-pele'),
+  ];
+}
+
+export function resolvePeleDataDirs(explicitDir, env = process.env) {
+  const raw = String(explicitDir || env?.PELE_DATA_DIR || '').trim();
+  if (raw && !raw.includes('${PLUGIN_DATA}')) {
+    const resolved = path.resolve(expandHome(raw, env));
+    return { primaryDir: resolved, dirs: [resolved], explicit: true };
+  }
+  const defaults = Array.from(new Set(getDefaultPeleDataDirs(getHomeDir(env)).map((d) => path.resolve(d))));
+  return { primaryDir: defaults[0], dirs: defaults, explicit: false };
+}
+
+export function resolvePeleDataDir(explicitDir, env = process.env) {
+  return resolvePeleDataDirs(explicitDir, env).primaryDir;
+}
+
+function expandHome(p, env = process.env) {
   if (!p) return '';
-  if (p === '~') return os.homedir();
+  const home = getHomeDir(env);
+  if (p === '~') return home;
   if (p.startsWith('~/') || p.startsWith(`~${path.sep}`)) {
-    return path.join(os.homedir(), p.slice(2));
+    return path.join(home, p.slice(2));
   }
   return p;
 }
@@ -83,13 +104,35 @@ function inferTitle(mermaid, diagramType) {
   return `Untitled ${pretty}`;
 }
 
+function normalizeDiagramEntries(rawEntries) {
+  return rawEntries
+    .filter((item) => item && typeof item === 'object' && !Array.isArray(item) && typeof item.mermaid === 'string')
+    .map((item) => {
+      const id = String(item.id || '').trim();
+      return id ? { ...item, id } : null;
+    })
+    .filter(Boolean);
+}
+
 export function readDiagramStore(dataDir) {
   const filePath = path.join(dataDir, 'diagrams.json');
   try {
     const raw = readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed?.diagrams)) return parsed.diagrams;
-    if (Array.isArray(parsed)) return parsed;
+    if (Array.isArray(parsed?.diagrams)) return normalizeDiagramEntries(parsed.diagrams);
+    if (Array.isArray(parsed)) return normalizeDiagramEntries(parsed);
+    if (parsed?.diagrams && typeof parsed.diagrams === 'object') {
+      const entries = Object.entries(parsed.diagrams).map(([key, val]) =>
+        val && typeof val === 'object' && !Array.isArray(val) ? { ...val, id: val.id || key } : null
+      );
+      return normalizeDiagramEntries(entries);
+    }
+    if (parsed && typeof parsed === 'object') {
+      const entries = Object.entries(parsed).map(([key, val]) =>
+        val && typeof val === 'object' && !Array.isArray(val) ? { ...val, id: val.id || key } : null
+      );
+      return normalizeDiagramEntries(entries);
+    }
     return [];
   } catch (err) {
     if (err && (err.code === 'ENOENT' || err.name === 'SyntaxError')) return [];
@@ -116,21 +159,97 @@ export function getStoreRevision(dataDir) {
   }
 }
 
-export function upsertDiagramInStore(dataDir, { id, title, mermaid, preset, diagramType, width, height }) {
+export function getMultiStoreRevision(dirs) {
+  return (dirs || []).map((d) => `${d}:${getStoreRevision(d)}`).join('|');
+}
+
+function getDiagramTimestampMs(entry) {
+  const raw = entry?.updatedAt ?? entry?.createdAt ?? '';
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  const text = String(raw || '').trim();
+  if (!text) return 0;
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function isNewerDiagramEntry(candidate, existing) {
+  const candMs = getDiagramTimestampMs(candidate);
+  const prevMs = getDiagramTimestampMs(existing);
+  if (candMs !== prevMs) return candMs > prevMs;
+  const candStr = String(candidate?.updatedAt || candidate?.createdAt || '');
+  const prevStr = String(existing?.updatedAt || existing?.createdAt || '');
+  return candStr.localeCompare(prevStr) > 0;
+}
+
+export function readMergedDiagramStores(explicitDir, env = process.env) {
+  const { primaryDir, dirs, explicit } = resolvePeleDataDirs(explicitDir, env);
+  const byId = new Map();
+  const sourceById = new Map();
+  const activeDataDirs = [];
+
+  for (const dir of dirs) {
+    const entries = readDiagramStore(dir);
+    if (entries.length > 0) {
+      activeDataDirs.push(dir);
+    }
+    for (const entry of entries) {
+      const existing = byId.get(entry.id);
+      if (!existing || isNewerDiagramEntry(entry, existing)) {
+        byId.set(entry.id, entry);
+        sourceById.set(entry.id, dir);
+      }
+    }
+  }
+
+  const diagrams = Array.from(byId.values()).sort((a, b) => {
+    const ta = getDiagramTimestampMs(a);
+    const tb = getDiagramTimestampMs(b);
+    if (tb !== ta) return tb - ta;
+    const sa = String(a?.updatedAt || a?.createdAt || '');
+    const sb = String(b?.updatedAt || b?.createdAt || '');
+    if (sb !== sa) return sb.localeCompare(sa);
+    return String(a.id).localeCompare(String(b.id));
+  });
+
+  return {
+    primaryDir,
+    dirs,
+    activeDataDirs,
+    explicit,
+    diagrams,
+    sourceById,
+  };
+}
+
+export function upsertDiagramInStore(
+  dataDir,
+  { id, title, mermaid, preset, diagramType, width, height, deduplicateByContent = false, createdAt }
+) {
   const diagrams = readDiagramStore(dataDir);
   const now = new Date().toISOString();
-  const existingIdx = id && id !== 'welcome' ? diagrams.findIndex((d) => d.id === id) : -1;
-  const existing = existingIdx >= 0 ? diagrams[existingIdx] : null;
+  const trimmedMermaid = String(mermaid || '').trim();
+  const existingById = id && id !== 'welcome' ? diagrams.find((d) => d.id === id) || null : null;
+  const resolvedTitle =
+    (title && title.trim()) || existingById?.title || inferTitle(trimmedMermaid, diagramType);
+  const existingByContent =
+    !existingById && deduplicateByContent
+      ? diagrams.find(
+          (d) =>
+            String(d.title || '').trim() === resolvedTitle &&
+            String(d.mermaid || '').trim() === trimmedMermaid
+        ) || null
+      : null;
+  const existing = existingById || existingByContent || null;
 
   const entry = {
-    id: existing ? existing.id : makeId(),
-    title: (title && title.trim()) || existing?.title || inferTitle(mermaid, diagramType),
-    mermaid: mermaid.trim(),
+    id: existing ? existing.id : id && id !== 'welcome' ? id : makeId(),
+    title: resolvedTitle,
+    mermaid: trimmedMermaid,
     preset: PRESETS.includes(preset) ? preset : existing?.preset || 'auto',
     diagramType,
     width,
     height,
-    createdAt: existing?.createdAt || now,
+    createdAt: existing?.createdAt || createdAt || now,
     updatedAt: now,
   };
 
@@ -493,7 +612,7 @@ export function renderDiagram(opts) {
     return { ok: false, error: '--out <path> is required for `moyu pele render`.' };
   }
 
-  const dataDir = resolvePeleDataDir(opts.dataDir);
+  const store = readMergedDiagramStores(opts.dataDir, opts.env);
   let mermaid = '';
   let resolvedTitle = opts.title || '';
   let diagramId = null;
@@ -510,7 +629,7 @@ export function renderDiagram(opts) {
     if (opts.file === '-') {
       mermaid = readFileSync(0, 'utf8');
     } else {
-      const absFile = path.resolve(expandHome(opts.file));
+      const absFile = path.resolve(expandHome(opts.file, opts.env));
       if (!existsSync(absFile)) {
         return { ok: false, error: `Mermaid file not found: ${absFile}` };
       }
@@ -518,10 +637,10 @@ export function renderDiagram(opts) {
       if (!resolvedTitle) resolvedTitle = path.basename(absFile, path.extname(absFile));
     }
   } else if (opts.id) {
-    const diagrams = readDiagramStore(dataDir);
-    const found = diagrams.find((d) => d.id === opts.id);
+    const found = store.diagrams.find((d) => d.id === opts.id);
     if (!found) {
-      return { ok: false, error: `Diagram "${opts.id}" not found in ${path.join(dataDir, 'diagrams.json')}.` };
+      const searched = store.dirs.map((d) => path.join(d, 'diagrams.json')).join(', ');
+      return { ok: false, error: `Diagram "${opts.id}" not found in: ${searched}.` };
     }
     mermaid = found.mermaid;
     diagramId = found.id;
@@ -540,30 +659,21 @@ export function renderDiagram(opts) {
     return { ok: false, error: rendered.error };
   }
 
-  const absOut = path.resolve(expandHome(opts.out));
-  mkdirSync(path.dirname(absOut), { recursive: true });
+  const absOut = path.resolve(expandHome(opts.out, opts.env));
+  const trimmedMermaid = mermaid.trim();
+  const finalTitle = (resolvedTitle && resolvedTitle.trim()) || inferTitle(trimmedMermaid, rendered.diagramType);
+  let outBytes = 0;
 
   if (format === 'svg') {
+    mkdirSync(path.dirname(absOut), { recursive: true });
     const payload = `<?xml version="1.0" encoding="UTF-8"?>\n${rendered.svg}\n`;
     writeFileSync(absOut, payload, 'utf8');
-    return {
-      ok: true,
-      format: 'svg',
-      out: absOut,
-      bytes: Buffer.byteLength(payload, 'utf8'),
-      nodeCount: rendered.nodeCount,
-      pivotNode: rendered.pivotNode,
-      diagramType: rendered.diagramType,
-      width: rendered.width,
-      height: rendered.height,
-    };
-  }
-
-  if (format === 'orca-html') {
+    outBytes = Buffer.byteLength(payload, 'utf8');
+  } else if (format === 'orca-html') {
     const html = buildOrcaHtml({
       svg: rendered.svg,
-      mermaid: mermaid.trim(),
-      title: resolvedTitle || inferTitle(mermaid, rendered.diagramType),
+      mermaid: trimmedMermaid,
+      title: finalTitle,
       theme,
       pivotNode: rendered.pivotNode,
       nodes: rendered.nodes,
@@ -577,39 +687,59 @@ export function renderDiagram(opts) {
         hint: 'Use `moyu qgraph focus --depth 1` to narrow large graphs before rendering.',
       };
     }
+    mkdirSync(path.dirname(absOut), { recursive: true });
     writeFileSync(absOut, html, 'utf8');
-    return {
-      ok: true,
-      format: 'orca-html',
-      out: absOut,
-      bytes,
-      nodeCount: rendered.nodeCount,
-      pivotNode: rendered.pivotNode,
+    outBytes = bytes;
+  } else {
+    // png
+    const pngRes = renderPngWithChrome({
+      svg: rendered.svg,
+      width: rendered.width,
+      height: rendered.height,
+      theme: renderTheme,
+      outPath: absOut,
+    });
+    if (!pngRes.ok) return pngRes;
+    outBytes = pngRes.bytes;
+  }
+
+  const shouldSave = !opts.id && opts.save !== false && !opts.noSave;
+  let savedEntry = null;
+  if (shouldSave) {
+    const crossMatch = !store.explicit
+      ? store.diagrams.find(
+          (d) =>
+            String(d.title || '').trim() === finalTitle &&
+            String(d.mermaid || '').trim() === trimmedMermaid
+        ) || null
+      : null;
+    const { entry } = upsertDiagramInStore(store.primaryDir, {
+      id: crossMatch?.id,
+      createdAt: crossMatch?.createdAt,
+      title: finalTitle,
+      mermaid: trimmedMermaid,
+      preset: theme,
       diagramType: rendered.diagramType,
       width: rendered.width,
       height: rendered.height,
-    };
+      deduplicateByContent: true,
+    });
+    savedEntry = entry;
   }
 
-  // png
-  const pngRes = renderPngWithChrome({
-    svg: rendered.svg,
-    width: rendered.width,
-    height: rendered.height,
-    theme: renderTheme,
-    outPath: absOut,
-  });
-  if (!pngRes.ok) return pngRes;
   return {
     ok: true,
-    format: 'png',
-    out: pngRes.out,
-    bytes: pngRes.bytes,
+    format,
+    out: absOut,
+    bytes: outBytes,
     nodeCount: rendered.nodeCount,
     pivotNode: rendered.pivotNode,
     diagramType: rendered.diagramType,
     width: rendered.width,
     height: rendered.height,
+    ...(savedEntry
+      ? { saved: true, id: savedEntry.id, dataDir: store.primaryDir }
+      : { ...(diagramId ? { id: diagramId } : {}), saved: false }),
   };
 }
 
@@ -627,20 +757,20 @@ export function editDiagram(opts) {
     return { ok: false, error: 'Provide exactly one of --id <diagram-id> or --file <graph.mmd>.' };
   }
 
-  const dataDir = resolvePeleDataDir(opts.dataDir);
+  const store = readMergedDiagramStores(opts.dataDir, opts.env);
   let source = '';
   let existingEntry = null;
   let absFile = null;
 
   if (hasId) {
-    const diagrams = readDiagramStore(dataDir);
-    existingEntry = diagrams.find((d) => d.id === opts.id);
+    existingEntry = store.diagrams.find((d) => d.id === opts.id);
     if (!existingEntry) {
-      return { ok: false, error: `Diagram "${opts.id}" not found in ${path.join(dataDir, 'diagrams.json')}.` };
+      const searched = store.dirs.map((d) => path.join(d, 'diagrams.json')).join(', ');
+      return { ok: false, error: `Diagram "${opts.id}" not found in: ${searched}.` };
     }
     source = existingEntry.mermaid;
   } else {
-    absFile = path.resolve(expandHome(opts.file));
+    absFile = path.resolve(expandHome(opts.file, opts.env));
     if (!existsSync(absFile)) {
       return { ok: false, error: `Mermaid file not found: ${absFile}` };
     }
@@ -695,8 +825,10 @@ export function editDiagram(opts) {
   }
 
   let savedId = null;
+  let savedDataDir = null;
   if (hasId) {
-    const { entry } = upsertDiagramInStore(dataDir, {
+    const targetDir = store.sourceById.get(existingEntry.id) || store.primaryDir;
+    const { entry } = upsertDiagramInStore(targetDir, {
       id: existingEntry.id,
       title: existingEntry.title,
       mermaid: updated,
@@ -704,8 +836,10 @@ export function editDiagram(opts) {
       diagramType: check.diagramType,
       width: check.width,
       height: check.height,
+      createdAt: existingEntry.createdAt,
     });
     savedId = entry.id;
+    savedDataDir = targetDir;
   } else {
     const tmp = `${absFile}.${process.pid}.tmp`;
     writeFileSync(tmp, updated.endsWith('\n') ? updated : `${updated}\n`, 'utf8');
@@ -715,6 +849,7 @@ export function editDiagram(opts) {
   const receipt = {
     ok: true,
     id: savedId,
+    ...(savedDataDir ? { dataDir: savedDataDir } : {}),
     ...(absFile ? { file: absFile } : {}),
     op,
     mermaid: updated.trim(),
@@ -726,36 +861,40 @@ export function editDiagram(opts) {
 }
 
 export function getDiagram(opts = {}) {
-  const dataDir = resolvePeleDataDir(opts.dataDir);
-  const diagrams = readDiagramStore(dataDir);
+  const store = readMergedDiagramStores(opts.dataDir, opts.env);
   const id = opts.id ? String(opts.id).trim() : '';
-  const found = id ? diagrams.find((d) => d.id === id) : diagrams[0];
+  const found = id ? store.diagrams.find((d) => d.id === id) : store.diagrams[0];
   if (!found) {
     return {
       ok: false,
       error: id ? `Diagram "${id}" not found.` : 'No saved diagrams yet.',
-      dataDir,
+      dataDir: store.primaryDir,
+      dataDirs: store.dirs,
     };
   }
+  const foundDir = store.sourceById.get(found.id) || store.primaryDir;
   const pivot = getPivotNode(found.mermaid);
   return {
     ok: true,
-    dataDir,
-    revision: getStoreRevision(dataDir),
+    dataDir: foundDir,
+    dataDirs: store.dirs,
+    activeDataDirs: store.activeDataDirs,
+    revision: getStoreRevision(foundDir),
     pivot,
     diagram: {
       ...found,
+      sourceDir: foundDir,
       pivot,
     },
   };
 }
 
 export function listDiagrams(opts = {}) {
-  const dataDir = resolvePeleDataDir(opts.dataDir);
+  const store = readMergedDiagramStores(opts.dataDir, opts.env);
+  const maxAllowed = Math.max(MAX_HISTORY, store.diagrams.length);
   const rawLimit = Number.parseInt(String(opts.limit ?? 20), 10);
-  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, MAX_HISTORY) : 20;
-  const diagrams = readDiagramStore(dataDir);
-  const items = diagrams.slice(0, limit).map((d) => ({
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, maxAllowed) : 20;
+  const items = store.diagrams.slice(0, limit).map((d) => ({
     id: d.id,
     title: d.title,
     diagramType: d.diagramType,
@@ -763,12 +902,16 @@ export function listDiagrams(opts = {}) {
     width: d.width,
     height: d.height,
     pivot: getPivotNode(d.mermaid),
+    createdAt: d.createdAt,
     updatedAt: d.updatedAt,
+    sourceDir: store.sourceById.get(d.id) || store.primaryDir,
   }));
   return {
     ok: true,
-    dataDir,
-    totalCount: diagrams.length,
+    dataDir: store.primaryDir,
+    dataDirs: store.dirs,
+    activeDataDirs: store.activeDataDirs,
+    totalCount: store.diagrams.length,
     count: items.length,
     diagrams: items,
   };
@@ -794,7 +937,7 @@ function parseFlags(argv) {
       continue;
     }
     const k = tok.slice(2);
-    if (['json', 'dashed', 'clear', 'help'].includes(k)) {
+    if (['json', 'dashed', 'clear', 'help', 'save', 'no-save'].includes(k)) {
       flags[k] = true;
       continue;
     }
@@ -813,13 +956,14 @@ function printHelp() {
   console.log(`moyu pele — Headless obsidianmd/pele Mermaid renderer & flowchart editor
 
 Usage:
-  moyu pele render (--file <graph.mmd> | --id <id> | --mermaid "<str>") --format svg|png|orca-html [--theme auto|paper|obsidian|dark] [--title "..."] --out <path>
+  moyu pele render (--file <graph.mmd> | --id <id> | --mermaid "<str>") --format svg|png|orca-html [--theme auto|paper|obsidian|dark] [--title "..."] [--no-save] --out <path>
   moyu pele edit   (--id <id> | --file <graph.mmd>) --op update|add-up|add-down|delete|pivot [--node Q1] [--label "..."] [--edge-label "..."] [--dashed] [--json]
   moyu pele get    [--id <id>] [--json]
   moyu pele list   [--limit 20] [--json]
 
 Options:
-  --data-dir <dir>   Override Pele diagram store directory (default: PELE_DATA_DIR or ~/.cache/agy-pele)`);
+  --no-save          Do not auto-save rendered --file/--mermaid diagrams into the gallery store
+  --data-dir <dir>   Override Pele diagram store directory (default merges ~/.cache/agy-pele + Antigravity plugin_data/agy-pele)`);
 }
 
 const PELE_RENDER_FIX = 'moyu pele render --file <graph.mmd> --format orca-html --out <out.html>';
@@ -854,6 +998,7 @@ export function runPeleCli(argv) {
 
   let res;
   if (sub === 'render') {
+    const noSave = Boolean(flags['no-save']) || flags.save === 'false' || flags.save === '0';
     res = renderDiagram({
       file: flags.file,
       id: flags.id,
@@ -862,6 +1007,7 @@ export function runPeleCli(argv) {
       theme: flags.theme,
       title: flags.title,
       out: flags.out,
+      save: !noSave,
       dataDir: flags['data-dir'],
     });
     if (!res.ok && !res.fix) res.fix = PELE_RENDER_FIX;

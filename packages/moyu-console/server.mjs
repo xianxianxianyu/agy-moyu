@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import { createStudioRequestHandler } from "../../plugins/pstack/sidecars/studio/standalone.mjs";
 import { setupOrcaBot } from "../../scripts/lib/orca-cli.mjs";
+import { getMultiStoreRevision, resolvePeleDataDirs } from "../../scripts/lib/pele-cli.mjs";
 import {
   findTailscaleBinary,
   getTailscaleServeStatus,
@@ -182,6 +183,7 @@ export async function createConsoleServer(options = {}) {
   const vaultRoot = expandHome(options.vaultRoot || path.join(os.homedir(), ".moyu", "vault"));
   const extraRoots = (options.extraRoots || []).filter(Boolean).map((r) => expandHome(r));
   const peleDataDir = options.peleDataDir ? expandHome(options.peleDataDir) : undefined;
+  const peleEnv = options.peleEnv || process.env;
   const secretsFile = options.secretsFile ? expandHome(options.secretsFile) : undefined;
   const botsRoot = options.botsRoot ? expandHome(options.botsRoot) : undefined;
   const host = options.host || "127.0.0.1";
@@ -209,6 +211,7 @@ export async function createConsoleServer(options = {}) {
     repoRoot,
     vaultRoot,
     peleDataDir,
+    peleEnv,
     token,
     broadcast,
   });
@@ -225,9 +228,25 @@ export async function createConsoleServer(options = {}) {
   // Debounced live file watcher + lightweight fallback polling
   const watchers = [];
   const pendingSlugs = new Map();
+  let pendingPeleTimer = null;
   let pollTimer = null;
   let lastSnapshot = "";
+  const { dirs: peleDirs } = resolvePeleDataDirs(peleDataDir, peleEnv);
+  let lastPeleRevision = getMultiStoreRevision(peleDirs);
   let heartbeatTimer = null;
+
+  function schedulePeleBroadcast() {
+    if (pendingPeleTimer) clearTimeout(pendingPeleTimer);
+    pendingPeleTimer = setTimeout(() => {
+      pendingPeleTimer = null;
+      lastPeleRevision = getMultiStoreRevision(peleDirs);
+      broadcast({
+        type: "pele-changed",
+        timestamp: new Date().toISOString(),
+      });
+    }, 180);
+    pendingPeleTimer.unref?.();
+  }
 
   function scheduleVaultBroadcast(slug) {
     const key = slug || "*";
@@ -272,6 +291,23 @@ export async function createConsoleServer(options = {}) {
       }
     }
 
+    for (const peleDir of peleDirs) {
+      if (!existsSync(peleDir)) continue;
+      try {
+        const watcher = fsWatch(peleDir, (_eventType, filename) => {
+          if (!filename || String(filename).includes("diagrams.json")) {
+            schedulePeleBroadcast();
+          }
+        });
+        watcher.on("error", () => {
+          // polling fallback covers watcher errors cleanly
+        });
+        watchers.push(watcher);
+      } catch {
+        // polling fallback handles watcher errors
+      }
+    }
+
     // Light polling fallback (also catches roots created after server startup)
     pollTimer = setInterval(async () => {
       if (sseClients.size === 0) return;
@@ -286,6 +322,15 @@ export async function createConsoleServer(options = {}) {
           });
         }
         lastSnapshot = snap;
+
+        const peleRev = getMultiStoreRevision(peleDirs);
+        if (lastPeleRevision && peleRev !== lastPeleRevision) {
+          lastPeleRevision = peleRev;
+          broadcast({
+            type: "pele-changed",
+            timestamp: new Date().toISOString(),
+          });
+        }
       } catch {
         // ignore transient fs errors
       }
@@ -501,7 +546,7 @@ export async function createConsoleServer(options = {}) {
     const pluginMatch = pathname.match(/^\/api\/plugins\/([^/]+)$/);
     if (method === "GET" && pluginMatch) {
       const pluginId = decodeURIComponent(pluginMatch[1]);
-      const detail = await getPluginDetail(pluginId, { repoRoot, peleDataDir });
+      const detail = await getPluginDetail(pluginId, { repoRoot, peleDataDir, env: peleEnv });
       sendJson(res, 200, detail);
       return;
     }
@@ -511,7 +556,7 @@ export async function createConsoleServer(options = {}) {
     if (method === "GET" && peleDiagramMatch) {
       const diagramId = decodeURIComponent(peleDiagramMatch[1]);
       const theme = parsedUrl.searchParams.get("theme") || "paper";
-      const diagram = await getPeleDiagramDetail(diagramId, { peleDataDir, theme });
+      const diagram = await getPeleDiagramDetail(diagramId, { peleDataDir, env: peleEnv, theme });
       sendJson(res, 200, diagram);
       return;
     }
@@ -691,6 +736,10 @@ export async function createConsoleServer(options = {}) {
   async function close() {
     if (pollTimer) clearInterval(pollTimer);
     if (heartbeatTimer) clearInterval(heartbeatTimer);
+    if (pendingPeleTimer) {
+      clearTimeout(pendingPeleTimer);
+      pendingPeleTimer = null;
+    }
     for (const timer of pendingSlugs.values()) clearTimeout(timer);
     pendingSlugs.clear();
     for (const w of watchers) {

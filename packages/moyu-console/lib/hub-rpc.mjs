@@ -13,9 +13,9 @@ import {
   editDiagram,
   getDiagram,
   listDiagrams,
-  readDiagramStore,
+  readMergedDiagramStores,
   renderDiagram,
-  resolvePeleDataDir,
+  upsertDiagramInStore,
 } from "../../../scripts/lib/pele-cli.mjs";
 import {
   DEFAULT_MAX_CHARS,
@@ -172,7 +172,7 @@ function inferMermaidTitle(mermaid, diagramType) {
   return `Untitled ${pretty}`;
 }
 
-export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, token, broadcast }) {
+export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, peleEnv, token, broadcast }) {
   const quickScript = path.join(
     repoRoot,
     "plugins",
@@ -196,7 +196,7 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, token, broadcas
 
   function buildHubEnv() {
     return {
-      ...process.env,
+      ...(peleEnv || process.env),
       MOYU_VAULT_ROOT: vaultRoot,
       ...(peleDataDir ? { PELE_DATA_DIR: peleDataDir } : {}),
     };
@@ -462,16 +462,16 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, token, broadcas
   }
 
   async function handlePele(body = {}) {
-    const sub = String(body.subcommand || "").trim().toLowerCase();
-    const resolvedDataDir = resolvePeleDataDir(peleDataDir, buildHubEnv());
+    const sub = String(body.subcommand ?? body.action ?? "").trim().toLowerCase();
+    const hubEnv = buildHubEnv();
 
     if (sub === "list") {
-      const res = listDiagrams({ limit: body.limit, dataDir: resolvedDataDir });
+      const res = listDiagrams({ limit: body.limit, dataDir: peleDataDir, env: hubEnv });
       return { statusCode: res.ok ? 200 : 400, body: res };
     }
 
     if (sub === "get") {
-      const res = getDiagram({ id: body.id, dataDir: resolvedDataDir });
+      const res = getDiagram({ id: body.id, dataDir: peleDataDir, env: hubEnv });
       return { statusCode: res.ok ? 200 : 400, body: res };
     }
 
@@ -504,8 +504,8 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, token, broadcas
       let diagramId = null;
 
       if (hasId) {
-        const diagrams = readDiagramStore(resolvedDataDir);
-        const found = diagrams.find((d) => d.id === body.id.trim());
+        const store = readMergedDiagramStores(peleDataDir, hubEnv);
+        const found = store.diagrams.find((d) => d.id === body.id.trim());
         if (!found) {
           throw rpcError(404, `Diagram "${body.id}" not found.`, "moyu pele list --json");
         }
@@ -533,8 +533,39 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, token, broadcas
         };
       }
 
+      const trimmedMermaid = mermaid.trim();
+      const finalTitle = resolvedTitle || inferMermaidTitle(trimmedMermaid, rendered.diagramType);
+      const shouldSave = !hasId && body.save !== false && !body.noSave;
+      const maybeAutoSave = (meta) => {
+        if (!shouldSave) {
+          return { ...(diagramId ? { id: diagramId } : {}), saved: false };
+        }
+        const store = readMergedDiagramStores(peleDataDir, hubEnv);
+        const crossMatch = !store.explicit
+          ? store.diagrams.find(
+              (d) =>
+                String(d.title || "").trim() === finalTitle &&
+                String(d.mermaid || "").trim() === trimmedMermaid,
+            ) || null
+          : null;
+        const { entry } = upsertDiagramInStore(store.primaryDir, {
+          id: crossMatch?.id,
+          createdAt: crossMatch?.createdAt,
+          title: finalTitle,
+          mermaid: trimmedMermaid,
+          preset: theme,
+          diagramType: meta.diagramType,
+          width: meta.width,
+          height: meta.height,
+          deduplicateByContent: true,
+        });
+        broadcast?.({ type: "pele-changed", id: entry.id, timestamp: new Date().toISOString() });
+        return { saved: true, id: entry.id, dataDir: store.primaryDir };
+      };
+
       if (format === "svg") {
         const content = `<?xml version="1.0" encoding="UTF-8"?>\n${rendered.svg}\n`;
+        const saveMeta = maybeAutoSave(rendered);
         return {
           statusCode: 200,
           body: {
@@ -548,6 +579,7 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, token, broadcas
             diagramType: rendered.diagramType,
             width: rendered.width,
             height: rendered.height,
+            ...saveMeta,
           },
         };
       }
@@ -555,8 +587,8 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, token, broadcas
       if (format === "orca-html") {
         const content = buildOrcaHtml({
           svg: rendered.svg,
-          mermaid: mermaid.trim(),
-          title: resolvedTitle || inferMermaidTitle(mermaid, rendered.diagramType),
+          mermaid: trimmedMermaid,
+          title: finalTitle,
           theme,
           pivotNode: rendered.pivotNode,
           nodes: rendered.nodes,
@@ -573,6 +605,7 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, token, broadcas
             },
           };
         }
+        const saveMeta = maybeAutoSave(rendered);
         return {
           statusCode: 200,
           body: {
@@ -586,6 +619,7 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, token, broadcas
             diagramType: rendered.diagramType,
             width: rendered.width,
             height: rendered.height,
+            ...saveMeta,
           },
         };
       }
@@ -598,14 +632,17 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, token, broadcas
           mermaid,
           format: "png",
           theme: renderTheme,
-          title: resolvedTitle,
+          title: finalTitle,
           out: outPng,
-          dataDir: resolvedDataDir,
+          save: false,
+          dataDir: peleDataDir,
+          env: hubEnv,
         });
         if (!res.ok) {
           return { statusCode: 400, body: res };
         }
         const buf = await readFile(outPng);
+        const saveMeta = maybeAutoSave(res);
         return {
           statusCode: 200,
           body: {
@@ -619,6 +656,7 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, token, broadcas
             diagramType: res.diagramType,
             width: res.width,
             height: res.height,
+            ...saveMeta,
           },
         };
       } finally {
@@ -646,8 +684,12 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, token, broadcas
           edgeLabel: body.edgeLabel,
           dashed: Boolean(body.dashed),
           clear: Boolean(body.clear),
-          dataDir: resolvedDataDir,
+          dataDir: peleDataDir,
+          env: hubEnv,
         });
+        if (res.ok) {
+          broadcast?.({ type: "pele-changed", id: res.id, timestamp: new Date().toISOString() });
+        }
         return { statusCode: res.ok ? 200 : 400, body: res };
       }
 
@@ -663,7 +705,8 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, token, broadcas
           edgeLabel: body.edgeLabel,
           dashed: Boolean(body.dashed),
           clear: Boolean(body.clear),
-          dataDir: resolvedDataDir,
+          dataDir: peleDataDir,
+          env: hubEnv,
         });
         if (!res.ok) {
           return { statusCode: 400, body: res };

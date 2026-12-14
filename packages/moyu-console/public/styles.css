@@ -2958,7 +2958,7 @@ a.evidence-title:hover .evidence-ext-icon {
 .workflow-svg-viewport {
   padding: 16px 20px;
   overflow: auto;
-  max-height: 490px;
+  max-height: min(680px, calc(100vh - 230px));
   display: flex;
   justify-content: center;
   align-items: flex-start;
@@ -2977,9 +2977,13 @@ a.evidence-title:hover .evidence-ext-icon {
 .workflow-svg-inner svg {
   display: block;
   max-width: 100%;
-  max-height: 452px;
+  max-height: min(640px, calc(100vh - 270px));
   width: auto;
   height: auto;
+}
+
+#pele-store-hint {
+  white-space: nowrap;
 }
 
 .workflow-svg-inner.zoomed svg {

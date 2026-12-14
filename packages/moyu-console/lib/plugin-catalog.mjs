@@ -3,7 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { readDiagramStore, resolvePeleDataDir } from "../../../scripts/lib/pele-cli.mjs";
+import { readMergedDiagramStores } from "../../../scripts/lib/pele-cli.mjs";
 import { renderMermaidSvg } from "./pele-renderer.mjs";
 
 const SAFE_DIAGRAM_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
@@ -177,7 +177,7 @@ export async function getPstackPlaybookSummaries(repoRoot) {
   return items;
 }
 
-export async function getPluginDetail(pluginId, { repoRoot, peleDataDir } = {}) {
+export async function getPluginDetail(pluginId, { repoRoot, peleDataDir, env } = {}) {
   const id = String(pluginId || "").trim().toLowerCase();
   if (!["pstack", "pele", "focus"].includes(id)) {
     throw makeHttpError(404, `Unknown plugin: "${pluginId}". Expected pstack, pele, or focus.`);
@@ -248,20 +248,20 @@ export async function getPluginDetail(pluginId, { repoRoot, peleDataDir } = {}) 
   }
 
   if (id === "pele") {
-    const dataDir = resolvePeleDataDir(peleDataDir);
-    const rawDiagrams = readDiagramStore(dataDir);
-    const diagrams = rawDiagrams
-      .map((d) => ({
-        id: d.id,
-        title: d.title || d.id,
-        diagramType: d.diagramType || "flowchart",
-        preset: d.preset || "auto",
-        width: d.width || 0,
-        height: d.height || 0,
-        updatedAt: d.updatedAt || d.createdAt || null,
-        mermaidPreview: String(d.mermaid || "").split(/\r?\n/).slice(0, 3).join("\n"),
-      }))
-      .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    const store = readMergedDiagramStores(peleDataDir, env);
+    const diagrams = store.diagrams.map((d) => ({
+      id: d.id,
+      title: d.title || d.id,
+      diagramType: d.diagramType || "flowchart",
+      preset: d.preset || "auto",
+      ...(d.theme ? { theme: d.theme } : {}),
+      width: d.width || 0,
+      height: d.height || 0,
+      createdAt: d.createdAt || null,
+      updatedAt: d.updatedAt || d.createdAt || null,
+      sourceDir: store.sourceById.get(d.id) || store.primaryDir,
+      mermaidPreview: String(d.mermaid || "").split(/\r?\n/).slice(0, 3).join("\n"),
+    }));
 
     const skillRaw = await readTextSafe(path.join(pluginDir, "skills", "pele-diagram", "SKILL.md"));
     const readmeRaw = await readTextSafe(path.join(pluginDir, "README.md"));
@@ -272,7 +272,9 @@ export async function getPluginDetail(pluginId, { repoRoot, peleDataDir } = {}) 
       name: "agy-pele",
       version: manifest?.version || "0.1.0",
       description: manifest?.description || "高速 obsidianmd/pele Mermaid 渲染引擎与本地流程图画廊。",
-      dataDir,
+      dataDir: store.primaryDir,
+      dataDirs: store.dirs,
+      activeDataDirs: store.activeDataDirs,
       diagramsCount: diagrams.length,
       diagrams,
       skillMarkdown: skillBody.trim(),
@@ -303,14 +305,13 @@ export async function getPluginDetail(pluginId, { repoRoot, peleDataDir } = {}) 
   };
 }
 
-export async function getPeleDiagramDetail(diagramId, { peleDataDir, theme = "paper" } = {}) {
+export async function getPeleDiagramDetail(diagramId, { peleDataDir, env, theme = "paper" } = {}) {
   const cleanId = String(diagramId || "").trim();
   if (!cleanId || !SAFE_DIAGRAM_ID_RE.test(cleanId) || cleanId.includes("..")) {
     throw makeHttpError(400, `Invalid Pele diagram id "${diagramId}".`);
   }
-  const dataDir = resolvePeleDataDir(peleDataDir);
-  const diagrams = readDiagramStore(dataDir);
-  const found = diagrams.find((d) => d.id === cleanId);
+  const store = readMergedDiagramStores(peleDataDir, env);
+  const found = store.diagrams.find((d) => d.id === cleanId);
   if (!found) {
     throw makeHttpError(404, `Pele diagram "${cleanId}" not found.`);
   }
@@ -328,6 +329,8 @@ export async function getPeleDiagramDetail(diagramId, { peleDataDir, theme = "pa
     svgHeight: rendered.height,
     diagramType: rendered.diagramType || found.diagramType || "flowchart",
     pivotNode: pivotMatch ? pivotMatch[1] : null,
+    createdAt: found.createdAt || null,
     updatedAt: found.updatedAt || found.createdAt || null,
+    sourceDir: store.sourceById.get(found.id) || store.primaryDir,
   };
 }

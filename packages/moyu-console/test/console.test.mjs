@@ -652,7 +652,11 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(appJs, /renderSettingsProviders/);
     assert.match(appJs, /openProviderModal/);
     assert.match(appJs, /ensurePeleCatalog/);
+    assert.match(appJs, /formatPeleStoreHint/);
+    assert.match(appJs, /renderPeleEmptyView/);
+    assert.match(appJs, /pele-changed/);
     assert.match(appJs, /matchPeleDiagrams/);
+    assert.doesNotMatch(appJs, /renderPeleDocsView|pele-diagram 技能文档/);
     assert.match(appJs, /isFocusItem/);
     assert.doesNotMatch(appJs, /renderHomeRecentVaults|renderHomePlugins|renderHomePlaybookStrip|renderFocusPluginView/);
     assert.match(appJs, /# Moyu CLI Self-Serving Routing/);
@@ -781,11 +785,13 @@ describe("packages/moyu-console local server & API", () => {
     const badPeleDiag = await fetch(`${instance.url}/api/plugins/pele/diagrams/${encodeURIComponent("../secret")}`);
     assert.equal(badPeleDiag.status, 400, "must reject Pele diagram id traversal");
 
-    // 5. pele plugin + live saved diagram preview
+    // 5. pele plugin + live saved diagram preview (strictly isolated to explicit peleDataDir)
     const peleRes = await fetch(`${instance.url}/api/plugins/pele`);
     assert.equal(peleRes.status, 200);
     const pele = await peleRes.json();
     assert.equal(pele.id, "pele");
+    assert.equal(pele.dataDir, peleDataDir);
+    assert.deepEqual(pele.dataDirs, [peleDataDir]);
     assert.equal(pele.diagrams.length, 1);
     assert.equal(pele.diagrams[0].id, "d_demo_flow");
 
@@ -1657,5 +1663,244 @@ describe("public/markdown.js renderEvidenceMarkdown & XSS safety", () => {
     assert.doesNotMatch(inlineHtml, /href="javascript:/i);
     assert.match(inlineHtml, /<code>KV<\/code>/);
     assert.match(inlineHtml, /<strong>bold<\/strong>/);
+  });
+
+  it("aggregates multi-store Pele diagrams across Antigravity dirs, deduplicates newest-first, renders SVG, and emits pele-changed SSE", async () => {
+    const multiTmp = await mkdtemp(path.join(os.tmpdir(), "moyu-pele-multi-console-"));
+    const fakeHome = path.join(multiTmp, "home");
+    const multiVaultRoot = path.join(multiTmp, "vault");
+    const cacheDir = path.join(fakeHome, ".cache", "agy-pele");
+    const cliDir = path.join(fakeHome, ".gemini", "antigravity-cli", "plugin_data", "agy-pele");
+    const ideDir = path.join(fakeHome, ".gemini", "antigravity", "plugin_data", "agy-pele");
+
+    await mkdir(multiVaultRoot, { recursive: true });
+    await mkdir(cacheDir, { recursive: true });
+    await mkdir(cliDir, { recursive: true });
+    await mkdir(ideDir, { recursive: true });
+
+    await writeFile(
+      path.join(cacheDir, "diagrams.json"),
+      JSON.stringify({
+        version: 1,
+        diagrams: [
+          {
+            id: "d_dup",
+            title: "Stale Cache Copy",
+            mermaid: 'flowchart TD\n  A["Stale"] --> B["End"]\n',
+            diagramType: "flowchart",
+            createdAt: "2026-12-09T01:00:00.000Z",
+            updatedAt: "2026-12-09T01:00:00.000Z",
+          },
+          {
+            id: "d_cache",
+            title: "Local Cache Flow",
+            mermaid: 'flowchart TD\n  C1["Cache"] --> C2["Out"]\n',
+            diagramType: "flowchart",
+            createdAt: "2026-12-10T10:00:00.000Z",
+            updatedAt: "2026-12-10T10:00:00.000Z",
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    await writeFile(
+      path.join(cliDir, "diagrams.json"),
+      JSON.stringify({
+        version: 1,
+        diagrams: [
+          {
+            id: "d_dup",
+            title: "Fresh Antigravity CLI Copy",
+            mermaid: 'flowchart TD\n  A["Fresh"] --> B["End"]\n',
+            diagramType: "flowchart",
+            createdAt: "2026-12-09T01:00:00.000Z",
+            updatedAt: "2026-12-12T12:00:00.000Z",
+          },
+          {
+            id: "d_cli",
+            title: "Antigravity CLI Architecture",
+            mermaid: 'flowchart TD\n  %% PIVOT: Core\n  In["Input"] --> Core["CLI Pipeline"]\n',
+            diagramType: "flowchart",
+            createdAt: "2026-12-11T15:00:00.000Z",
+            updatedAt: "2026-12-11T15:00:00.000Z",
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    await writeFile(
+      path.join(ideDir, "diagrams.json"),
+      JSON.stringify({
+        version: 1,
+        diagrams: [
+          {
+            id: "d_ide",
+            title: "Desktop IDE Architecture",
+            mermaid: 'flowchart TD\n  D1["IDE"] --> D2["Pane"]\n',
+            diagramType: "flowchart",
+            createdAt: "2026-12-10T20:00:00.000Z",
+            updatedAt: "2026-12-10T20:00:00.000Z",
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const multiServer = await createConsoleServer({
+      vaultRoot: multiVaultRoot,
+      peleEnv: { ...process.env, HOME: fakeHome, PELE_DATA_DIR: "" },
+      repoRoot: REPO_ROOT,
+      port: 0,
+      host: "127.0.0.1",
+      watch: true,
+    });
+
+    const sseAbort = new AbortController();
+    try {
+      const peleRes = await fetch(`${multiServer.url}/api/plugins/pele`);
+      assert.equal(peleRes.status, 200);
+      const pele = await peleRes.json();
+      assert.equal(pele.dataDir, cacheDir);
+      assert.deepEqual(pele.dataDirs, [cacheDir, cliDir, ideDir]);
+      assert.deepEqual(pele.activeDataDirs, [cacheDir, cliDir, ideDir]);
+      assert.equal(pele.diagramsCount, 4);
+      assert.deepEqual(
+        pele.diagrams.map((d) => d.id),
+        ["d_dup", "d_cli", "d_ide", "d_cache"],
+      );
+      assert.equal(pele.diagrams[0].title, "Fresh Antigravity CLI Copy");
+
+      const cliDiagRes = await fetch(`${multiServer.url}/api/plugins/pele/diagrams/d_cli?theme=paper`);
+      assert.equal(cliDiagRes.status, 200);
+      const cliDiag = await cliDiagRes.json();
+      assert.equal(cliDiag.pivotNode, "Core");
+      assert.equal(cliDiag.sourceDir, cliDir);
+      assert.match(cliDiag.svg, /<svg\b[^>]*data-pele-theme="paper"/);
+
+      const ideDiagRes = await fetch(`${multiServer.url}/api/plugins/pele/diagrams/d_ide?theme=dark`);
+      assert.equal(ideDiagRes.status, 200);
+      const ideDiag = await ideDiagRes.json();
+      assert.equal(ideDiag.sourceDir, ideDir);
+      assert.match(ideDiag.svg, /<svg\b[^>]*data-pele-theme="dark"/);
+
+      // Verify remote Hub POST /api/rpc/pele render auto-backups into cacheDir, deduplicates, and honors save:false
+      const rpcMmd = 'flowchart TD\n  R1["Agent"] --> R2["Gallery"]\n';
+      const rpcPngRes = await fetch(`${multiServer.url}/api/rpc/pele`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subcommand: "render",
+          format: "png",
+          title: "Remote RPC PNG Backup",
+          mermaid: rpcMmd,
+        }),
+      });
+      assert.equal(rpcPngRes.status, 200);
+      const rpcPng = await rpcPngRes.json();
+      assert.equal(rpcPng.ok, true);
+      assert.equal(rpcPng.format, "png");
+      assert.equal(rpcPng.encoding, "base64");
+      assert.equal(rpcPng.saved, true);
+      assert.ok(rpcPng.id);
+      assert.equal(rpcPng.dataDir, cacheDir);
+      assert.equal(
+        Buffer.from(rpcPng.content, "base64").subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+        true,
+      );
+
+      const afterRpcPele = await (await fetch(`${multiServer.url}/api/plugins/pele`)).json();
+      assert.equal(afterRpcPele.diagramsCount, 5);
+      assert.equal(afterRpcPele.diagrams[0].id, rpcPng.id);
+      assert.equal(afterRpcPele.diagrams[0].title, "Remote RPC PNG Backup");
+
+      // Re-rendering identical (title, mermaid) via action:"render" deduplicates cleanly
+      const rpcDedupRes = await fetch(`${multiServer.url}/api/rpc/pele`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "render",
+          format: "svg",
+          title: "Remote RPC PNG Backup",
+          mermaid: rpcMmd,
+        }),
+      });
+      assert.equal(rpcDedupRes.status, 200);
+      const rpcDedup = await rpcDedupRes.json();
+      assert.equal(rpcDedup.saved, true);
+      assert.equal(rpcDedup.id, rpcPng.id);
+      const afterDedupPele = await (await fetch(`${multiServer.url}/api/plugins/pele`)).json();
+      assert.equal(afterDedupPele.diagramsCount, 5);
+
+      // Opt-out via save:false skips backup
+      const rpcNoSaveRes = await fetch(`${multiServer.url}/api/rpc/pele`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subcommand: "render",
+          format: "svg",
+          title: "No Save RPC",
+          save: false,
+          mermaid: 'flowchart TD\n  N1["Skip"] --> N2["Store"]\n',
+        }),
+      });
+      assert.equal(rpcNoSaveRes.status, 200);
+      const rpcNoSave = await rpcNoSaveRes.json();
+      assert.equal(rpcNoSave.saved, false);
+      const afterNoSavePele = await (await fetch(`${multiServer.url}/api/plugins/pele`)).json();
+      assert.equal(afterNoSavePele.diagramsCount, 5);
+
+      // Verify SSE emits pele-changed when Antigravity CLI store is updated
+      const sseRes = await fetch(`${multiServer.url}/api/events`, { signal: sseAbort.signal });
+      assert.equal(sseRes.status, 200);
+      const reader = sseRes.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuffer = "";
+      let sawPeleChanged = false;
+
+      const waitForEvent = async (needle, timeoutMs = 4000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          if (sseBuffer.includes(needle)) return true;
+          const remaining = Math.max(50, deadline - Date.now());
+          const chunk = await Promise.race([
+            reader.read(),
+            new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), remaining)),
+          ]);
+          if (chunk.timeout || chunk.done) break;
+          sseBuffer += decoder.decode(chunk.value, { stream: true });
+          if (sseBuffer.includes(needle)) return true;
+        }
+        return false;
+      };
+
+      assert.equal(await waitForEvent('"type":"connected"', 2500), true, "expected initial SSE connected event");
+
+      await writeFile(
+        path.join(cliDir, "diagrams.json"),
+        JSON.stringify({
+          version: 1,
+          diagrams: [
+            {
+              id: "d_cli_live",
+              title: "Live Added Diagram",
+              mermaid: 'flowchart TD\n  N1["Live"] --> N2["UI"]\n',
+              diagramType: "flowchart",
+              createdAt: "2026-12-13T00:00:00.000Z",
+              updatedAt: "2026-12-13T00:00:00.000Z",
+            },
+          ],
+        }),
+        "utf8",
+      );
+
+      sawPeleChanged = await waitForEvent('"type":"pele-changed"', 4500);
+      assert.equal(sawPeleChanged, true, "expected pele-changed SSE event when Antigravity store changed");
+    } finally {
+      sseAbort.abort();
+      await multiServer.close();
+      await rm(multiTmp, { recursive: true, force: true });
+    }
   });
 });

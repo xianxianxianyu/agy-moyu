@@ -444,7 +444,7 @@ function applyTheme(theme, reloadSvg = false) {
 
   if (state.route.view === "vaults" && state.activeSlug) {
     void loadVault(state.activeSlug, { preserveSelection: true, preserveTransform: true });
-  } else if (state.route.view === "pele" && state.peleActiveDiagramId && state.peleActiveDiagramId !== "__docs__") {
+  } else if (state.route.view === "pele" && state.peleActiveDiagramId) {
     void loadPeleDiagram(state.peleActiveDiagramId);
   }
 }
@@ -841,35 +841,68 @@ function openPstackStudio(route = {}) {
   }
 }
 
-async function enterPeleView(route = {}) {
+function shortenHomePath(rawPath) {
+  return String(rawPath || "").replace(/^\/(?:Users|home)\/[^/]+/, "~");
+}
+
+function formatPeleStoreHint(catalog) {
+  const active = Array.isArray(catalog?.activeDataDirs) ? catalog.activeDataDirs.filter(Boolean) : [];
+  const scanned = Array.isArray(catalog?.dataDirs) ? catalog.dataDirs.filter(Boolean) : [];
+  const primary = catalog?.dataDir || "~/.cache/agy-pele";
+  const dirs = active.length > 0 ? active : [primary];
+  const shortPrimary = shortenHomePath(dirs[0]);
+  const label = dirs.length > 1 ? `${shortPrimary} +${dirs.length - 1} 目录` : shortPrimary;
+  const tooltipLines = [];
+  if (active.length > 0) {
+    tooltipLines.push(`已发现 ${active.length} 个图表目录：`, ...active.map(shortenHomePath));
+  } else {
+    tooltipLines.push(`默认存储目录：${shortenHomePath(primary)}`);
+  }
+  if (scanned.length > dirs.length) {
+    tooltipLines.push("", "已扫描路径：", ...scanned.map(shortenHomePath));
+  }
+  return { label, title: tooltipLines.join("\n") };
+}
+
+async function enterPeleView(route = {}, { forceReloadDiagram = false } = {}) {
   try {
     const catalog = await ensurePeleCatalog(true);
-    el.peleStoreHint.textContent = catalog.dataDir || "~/.cache/agy-pele";
+    const hint = formatPeleStoreHint(catalog);
+    el.peleStoreHint.textContent = hint.label;
+    el.peleStoreHint.title = hint.title;
+
     const diagrams = catalog.diagrams || [];
     const requestedId = route.diagramId;
-    const resolvedId =
-      requestedId === "__docs__"
-        ? "__docs__"
-        : requestedId && diagrams.some((d) => d.id === requestedId)
-          ? requestedId
-          : state.peleActiveDiagramId === "__docs__" ||
-              (state.peleActiveDiagramId && diagrams.some((d) => d.id === state.peleActiveDiagramId))
-            ? state.peleActiveDiagramId
-            : diagrams[0]?.id || "__docs__";
+    let resolvedId = null;
+    if (diagrams.length > 0) {
+      if (requestedId && diagrams.some((d) => d.id === requestedId)) {
+        resolvedId = requestedId;
+      } else if (state.peleActiveDiagramId && diagrams.some((d) => d.id === state.peleActiveDiagramId)) {
+        resolvedId = state.peleActiveDiagramId;
+      } else {
+        resolvedId = diagrams[0].id;
+      }
+    }
 
+    const activeSummary = resolvedId ? diagrams.find((d) => d.id === resolvedId) || null : null;
     const alreadyRendered =
+      !forceReloadDiagram &&
       state.peleActiveDiagramId === resolvedId &&
-      (resolvedId === "__docs__"
-        ? el.peleDetailStage.querySelector("#pele-copy-skill-cmd") !== null
+      (!resolvedId
+        ? el.peleDetailStage.querySelector("#pele-empty-state") !== null
         : state.peleActiveDiagramTheme === state.theme &&
+          state.peleActiveDiagram?.updatedAt === activeSummary?.updatedAt &&
           el.peleDetailStage.querySelector("#pele-svg-inner") !== null);
 
     state.peleActiveDiagramId = resolvedId;
+    if (!resolvedId) {
+      state.peleActiveDiagram = null;
+    }
     renderPeleList();
     if (alreadyRendered) return;
 
-    if (resolvedId === "__docs__") {
-      renderPeleDocsView();
+    if (!resolvedId) {
+      renderPeleEmptyView();
     } else {
       await loadPeleDiagram(resolvedId);
     }
@@ -880,7 +913,13 @@ async function enterPeleView(route = {}) {
 
 function renderPeleList() {
   const diagrams = state.peleCatalog?.diagrams || [];
-  const itemsHtml = diagrams
+  if (diagrams.length === 0) {
+    el.peleDiagramList.innerHTML =
+      '<div class="muted-text" style="padding:12px 10px;font-size:12px;">暂无已备份流程图</div>';
+    return;
+  }
+
+  el.peleDiagramList.innerHTML = diagrams
     .map((d) => {
       const active = d.id === state.peleActiveDiagramId ? " active" : "";
       return `
@@ -893,28 +932,10 @@ function renderPeleList() {
     })
     .join("");
 
-  const docsActive = state.peleActiveDiagramId === "__docs__" ? " active" : "";
-  el.peleDiagramList.innerHTML = `
-    ${itemsHtml}
-    <button class="plugin-list-item${docsActive}" type="button" data-pele-id="__docs__">
-      <div class="plugin-list-item-top">
-        <span class="plugin-list-title">pele-diagram 技能文档</span>
-      </div>
-      <span class="plugin-list-summary">渲染规范、Pivot 焦点与 CLI 用法</span>
-    </button>
-  `;
-
   el.peleDiagramList.querySelectorAll("[data-pele-id]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const id = btn.dataset.peleId;
-      if (!id) return;
-      if (id === "__docs__") {
-        state.peleActiveDiagramId = "__docs__";
-        renderPeleList();
-        renderPeleDocsView();
-      } else {
-        navigate(`#/pele/${encodeURIComponent(id)}`);
-      }
+      if (id) navigate(`#/pele/${encodeURIComponent(id)}`);
     });
   });
 }
@@ -989,40 +1010,18 @@ async function loadPeleDiagram(diagramId) {
   }
 }
 
-function renderPeleDocsView() {
+function renderPeleEmptyView() {
   const pele = state.peleCatalog || {};
-  const emptyNote =
-    (pele.diagrams || []).length === 0
-      ? `<div class="md-empty" style="text-align:left;padding:16px 18px;">
-          当前 <code>${escapeHtml(pele.dataDir || "~/.cache/agy-pele")}</code> 中尚无已保存流程图。运行 <code>moyu pele render --file graph.mmd --save</code> 或在对话中调用 <code>render_mermaid</code> 后，历史图表将自动出现在左侧画廊。
-        </div>`
-      : "";
-
+  const displayDir = shortenHomePath(pele.dataDir || "~/.cache/agy-pele");
   el.peleDetailStage.innerHTML = `
     <div class="plugin-detail-inner">
-      <header class="plugin-detail-header">
-        <div class="plugin-detail-meta">
-          <span class="badge-chip cobalt">agy-pele</span>
-          <span class="muted-text mono">v${escapeHtml(pele.version || "0.1.0")}</span>
+      <div id="pele-empty-state" class="md-empty" style="text-align:left;padding:20px 22px;">
+        <div style="font-weight:600;color:var(--fg);margin-bottom:6px;">尚无已备份的 Mermaid 流程图</div>
+        <div>
+          通过 <code>moyu pele render</code> 渲染图表或调用 <code>render_mermaid</code> 时，Mermaid 源码会自动备份至 <code>${escapeHtml(displayDir)}</code>，并实时显示在左侧画廊。
         </div>
-        <div class="plugin-detail-title-row">
-          <h1 class="plugin-detail-title">agy-pele · Mermaid 渲染与历史画廊</h1>
-          <button class="command-pill" type="button" id="pele-copy-skill-cmd">
-            <span>/pele-diagram</span>
-            <span class="command-pill-copy">复制</span>
-          </button>
-        </div>
-        <p class="plugin-detail-summary">${escapeHtml(pele.description || "")}</p>
-      </header>
-      ${emptyNote}
-      <section class="plugin-doc-card">
-        <article class="editorial-md">${renderMarkdown(pele.skillMarkdown || pele.readmeMarkdown || "")}</article>
-      </section>
+      </div>
     </div>`;
-
-  el.peleDetailStage.querySelector("#pele-copy-skill-cmd")?.addEventListener("click", () => {
-    void copyText("/pele-diagram", "已复制 /pele-diagram");
-  });
 }
 
 /* ==========================================================================
@@ -2105,6 +2104,7 @@ async function jumpToSearchResult(item) {
 
 let sseSource = null;
 let sseRefreshTimer = null;
+let ssePeleRefreshTimer = null;
 
 function connectSSE() {
   if (sseSource) sseSource.close();
@@ -2125,6 +2125,14 @@ function connectSSE() {
           await loadVaultList();
           if (state.route.view === "vaults" && state.activeSlug && (!msg.slug || msg.slug === state.activeSlug)) {
             await loadVault(state.activeSlug, { preserveSelection: true, preserveTransform: true });
+          }
+        }, 160);
+      } else if (msg.type === "pele-changed") {
+        state.peleCatalog = null;
+        if (ssePeleRefreshTimer) clearTimeout(ssePeleRefreshTimer);
+        ssePeleRefreshTimer = setTimeout(async () => {
+          if (state.route.view === "pele") {
+            await enterPeleView(state.route, { forceReloadDiagram: true });
           }
         }, 160);
       }
@@ -2257,11 +2265,7 @@ function setupEvents() {
   });
   el.navTabPstack.addEventListener("click", () => navigate("#/pstack"));
   el.navTabPele.addEventListener("click", () => {
-    navigate(
-      state.peleActiveDiagramId && state.peleActiveDiagramId !== "__docs__"
-        ? `#/pele/${encodeURIComponent(state.peleActiveDiagramId)}`
-        : "#/pele",
-    );
+    navigate(state.peleActiveDiagramId ? `#/pele/${encodeURIComponent(state.peleActiveDiagramId)}` : "#/pele");
   });
   el.btnOpenSettings.addEventListener("click", () => navigate("#/settings"));
 
