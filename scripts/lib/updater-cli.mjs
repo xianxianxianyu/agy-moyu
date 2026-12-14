@@ -6,6 +6,7 @@
  *   moyu update [--check] [--force] [--background] [--no-restart] [--json]
  *   moyu update auto enable [--interval 1h|6h|24h|<seconds>] [--service-dir <dir>] [--dry-run] [--json]
  *   moyu update auto disable [--service-dir <dir>] [--dry-run] [--json]
+ *   moyu update auto config [--enabled true|false] [--interval 1h|6h|24h|<seconds>] [--json]
  *   moyu update auto status [--service-dir <dir>] [--json]
  *   moyu update auto logs [--lines 50]
  */
@@ -213,6 +214,61 @@ export function parseIntervalSeconds(raw) {
     };
   }
   return { ok: true, intervalSec };
+}
+
+function parseBooleanFlag(raw) {
+  const str = String(raw ?? '').trim().toLowerCase();
+  if (str === 'true' || str === '1' || str === 'yes' || str === 'on') {
+    return { ok: true, value: true };
+  }
+  if (str === 'false' || str === '0' || str === 'no' || str === 'off') {
+    return { ok: true, value: false };
+  }
+  return {
+    ok: false,
+    error: `Invalid boolean "${raw}" for --enabled. Expected true or false.`,
+    fix: 'moyu update auto config --enabled true --interval 1h',
+  };
+}
+
+export function setAutoUpdateConfig({ enabled, interval, intervalSec } = {}, { env = process.env } = {}) {
+  const patch = {};
+  if (enabled !== undefined) {
+    if (typeof enabled === 'boolean') {
+      patch.enabled = enabled;
+    } else {
+      const parsedBool = parseBooleanFlag(enabled);
+      if (!parsedBool.ok) return parsedBool;
+      patch.enabled = parsedBool.value;
+    }
+  }
+
+  if (interval !== undefined) {
+    const parsedInt = parseIntervalSeconds(interval);
+    if (!parsedInt.ok) return parsedInt;
+    patch.intervalSec = parsedInt.intervalSec;
+  } else if (intervalSec !== undefined) {
+    const num = Number(intervalSec);
+    if (!Number.isInteger(num) || num < MIN_INTERVAL_SEC || num > MAX_INTERVAL_SEC) {
+      return {
+        ok: false,
+        error: `Interval ${intervalSec}s is out of range. Allowed range: ${MIN_INTERVAL_SEC}s (5m) to ${MAX_INTERVAL_SEC}s (7d).`,
+        fix: 'moyu update auto config --enabled true --interval 1h',
+      };
+    }
+    patch.intervalSec = num;
+  }
+
+  const { configPath } = resolveUpdaterPaths(env);
+  const result =
+    Object.keys(patch).length > 0 ? updateAutoUpdateConfig(patch, { env }) : readAutoUpdateConfig(env);
+
+  return {
+    ok: true,
+    enabled: result.enabled,
+    intervalSec: result.intervalSec,
+    configPath,
+  };
 }
 
 export function readUpdateState(statePath) {
@@ -1582,7 +1638,10 @@ function parseUpdaterFlags(argv) {
     dryRun: false,
     json: false,
     help: false,
+    enabled: '',
+    hasEnabled: false,
     interval: '',
+    hasInterval: false,
     serviceDir: '',
     lines: 50,
   };
@@ -1604,9 +1663,21 @@ function parseUpdaterFlags(argv) {
       opts.dryRun = true;
     } else if (arg === '--json') {
       opts.json = true;
-    } else if (arg === '--interval' && argv[i + 1]) {
-      opts.interval = argv[++i];
+    } else if (arg === '--enabled') {
+      opts.hasEnabled = true;
+      if (argv[i + 1] !== undefined && !argv[i + 1].startsWith('-')) {
+        opts.enabled = argv[++i];
+      }
+    } else if (arg.startsWith('--enabled=')) {
+      opts.hasEnabled = true;
+      opts.enabled = arg.slice('--enabled='.length);
+    } else if (arg === '--interval') {
+      opts.hasInterval = true;
+      if (argv[i + 1] !== undefined && !argv[i + 1].startsWith('-')) {
+        opts.interval = argv[++i];
+      }
     } else if (arg.startsWith('--interval=')) {
+      opts.hasInterval = true;
       opts.interval = arg.slice('--interval='.length);
     } else if (arg === '--service-dir' && argv[i + 1]) {
       opts.serviceDir = argv[++i];
@@ -1630,15 +1701,17 @@ Usage:
   moyu update [--check] [--force] [--no-restart] [--json]
   moyu update auto enable [--interval 1h|6h|24h|<seconds>] [--service-dir <dir>] [--dry-run] [--json]
   moyu update auto disable [--service-dir <dir>] [--dry-run] [--json]
+  moyu update auto config [--enabled true|false] [--interval 1h|6h|24h|<seconds>] [--json]
   moyu update auto status [--service-dir <dir>] [--json]
   moyu update auto logs [--lines 50]`);
 }
 
 function cmdAutoEnable(opts, { repoRoot, env, platform, homeDir }) {
   const paths = resolveUpdaterPaths(env, homeDir);
-  const currentConfig = readAutoUpdateConfig(env);
+  const effectiveEnv = homeDir && !env?.HOME ? { ...env, HOME: paths.homeDir } : env;
+  const currentConfig = readAutoUpdateConfig(effectiveEnv);
   let intervalSec = currentConfig.intervalSec;
-  if (opts.interval) {
+  if (opts.hasInterval || opts.interval) {
     const parsed = parseIntervalSeconds(opts.interval);
     if (!parsed.ok) {
       emitErrorHint(parsed.error, parsed.fix);
@@ -1650,7 +1723,7 @@ function cmdAutoEnable(opts, { repoRoot, env, platform, homeDir }) {
   const svcPaths = getUpdaterServicePaths({
     platform,
     homeDir: paths.homeDir,
-    serviceDir: opts.serviceDir,
+    serviceDir: opts.serviceDir || env?.MOYU_UPDATER_SERVICE_DIR || '',
     moyuHome: paths.moyuHome,
   });
   const nodePath = resolveStableNodePath(process.execPath);
@@ -1702,7 +1775,7 @@ function cmdAutoEnable(opts, { repoRoot, env, platform, homeDir }) {
     return 0;
   }
 
-  updateAutoUpdateConfig({ enabled: true, intervalSec }, { env });
+  updateAutoUpdateConfig({ enabled: true, intervalSec }, { env: effectiveEnv });
   mkdirSync(svcPaths.serviceDir, { recursive: true });
   mkdirSync(path.dirname(svcPaths.logFile), { recursive: true });
   writeFileSync(svcPaths.servicePath, content, 'utf8');
@@ -1731,7 +1804,13 @@ function cmdAutoEnable(opts, { repoRoot, env, platform, homeDir }) {
       if (legacy.status === 0) {
         loaded = true;
       } else {
-        loadWarning = (boot.stderr || legacy.stderr || 'launchctl bootstrap/load failed').trim();
+        loadWarning = (
+          boot.stderr ||
+          legacy.stderr ||
+          boot.error?.message ||
+          legacy.error?.message ||
+          'launchctl bootstrap/load failed'
+        ).trim();
       }
     }
   } else {
@@ -1742,7 +1821,25 @@ function cmdAutoEnable(opts, { repoRoot, env, platform, homeDir }) {
     if (reload.status === 0 && enable.status === 0) {
       loaded = true;
     } else {
-      loadWarning = (enable.stderr || reload.stderr || 'systemctl enable failed').trim();
+      loadWarning = (
+        enable.stderr ||
+        reload.stderr ||
+        enable.error?.message ||
+        reload.error?.message ||
+        'systemctl enable failed'
+      ).trim();
+    }
+  }
+
+  const daemonInstalled = Boolean(loaded || osLoadSkipped);
+  if (!daemonInstalled) {
+    try {
+      rmSync(svcPaths.servicePath, { force: true });
+      if (svcPaths.timerPath) {
+        rmSync(svcPaths.timerPath, { force: true });
+      }
+    } catch {
+      // ignore cleanup errors
     }
   }
 
@@ -1752,6 +1849,7 @@ function cmdAutoEnable(opts, { repoRoot, env, platform, homeDir }) {
     enabled: true,
     intervalSec,
     platform,
+    daemonInstalled,
     loaded,
     osLoadSkipped,
     servicePath: svcPaths.servicePath,
@@ -1775,10 +1873,11 @@ function cmdAutoEnable(opts, { repoRoot, env, platform, homeDir }) {
 
 function cmdAutoDisable(opts, { env, platform, homeDir }) {
   const paths = resolveUpdaterPaths(env, homeDir);
+  const effectiveEnv = homeDir && !env?.HOME ? { ...env, HOME: paths.homeDir } : env;
   const svcPaths = getUpdaterServicePaths({
     platform,
     homeDir: paths.homeDir,
-    serviceDir: opts.serviceDir,
+    serviceDir: opts.serviceDir || env?.MOYU_UPDATER_SERVICE_DIR || '',
     moyuHome: paths.moyuHome,
   });
 
@@ -1827,7 +1926,7 @@ function cmdAutoDisable(opts, { env, platform, homeDir }) {
     removed = true;
   }
 
-  updateAutoUpdateConfig({ enabled: false }, { env });
+  updateAutoUpdateConfig({ enabled: false }, { env: effectiveEnv });
 
   const payload = {
     ok: true,
@@ -1846,6 +1945,37 @@ function cmdAutoDisable(opts, { env, platform, homeDir }) {
       removed
         ? `[moyu update auto] Disabled and removed ${svcPaths.servicePath}.`
         : `[moyu update auto] Disabled auto-update (service file already absent).`
+    );
+  }
+  return 0;
+}
+
+function cmdAutoConfig(opts, { env, homeDir }) {
+  const paths = resolveUpdaterPaths(env, homeDir);
+  const effectiveEnv = homeDir && !env?.HOME ? { ...env, HOME: paths.homeDir } : env;
+  const res = setAutoUpdateConfig(
+    {
+      enabled: opts.hasEnabled ? opts.enabled : undefined,
+      interval: opts.hasInterval ? opts.interval : undefined,
+    },
+    { env: effectiveEnv }
+  );
+  if (!res.ok) {
+    emitErrorHint(res.error, res.fix);
+    return 1;
+  }
+  const payload = {
+    ok: true,
+    action: 'config',
+    enabled: res.enabled,
+    intervalSec: res.intervalSec,
+    configPath: res.configPath,
+  };
+  if (opts.json) {
+    emitJson(payload);
+  } else {
+    console.log(
+      `[moyu update auto] Config saved: enabled=${res.enabled}, intervalSec=${res.intervalSec} (${res.configPath})`
     );
   }
   return 0;
@@ -1911,7 +2041,7 @@ export async function runUpdaterCli(
     if (!action || action === 'help') {
       if (!action) {
         emitErrorHint(
-          'Missing subcommand for `moyu update auto`. Expected: enable, disable, status, logs.',
+          'Missing subcommand for `moyu update auto`. Expected: enable, disable, config, status, logs.',
           'moyu update auto status --json'
         );
         return 1;
@@ -1921,11 +2051,12 @@ export async function runUpdaterCli(
     }
     if (action === 'enable') return cmdAutoEnable(opts, { repoRoot, env, platform, homeDir });
     if (action === 'disable') return cmdAutoDisable(opts, { env, platform, homeDir });
+    if (action === 'config') return cmdAutoConfig(opts, { env, homeDir });
     if (action === 'status') return cmdAutoStatus(opts, { repoRoot, env, platform, homeDir });
     if (action === 'logs') return cmdAutoLogs(opts, { env, homeDir });
 
     emitErrorHint(
-      `Unknown \`moyu update auto\` subcommand "${action}". Expected: enable, disable, status, logs.`,
+      `Unknown \`moyu update auto\` subcommand "${action}". Expected: enable, disable, config, status, logs.`,
       'moyu update auto status --json'
     );
     return 1;

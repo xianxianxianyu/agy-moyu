@@ -157,12 +157,13 @@ export function buildCapabilitiesManifest(env = process.env, { repoRoot = DEFAUL
       },
       update: {
         description: 'Safe ff-only updater with smoke-test rollback, CLI background check & OS periodic daemon',
-        subcommands: ['auto enable', 'auto disable', 'auto status', 'auto logs'],
+        subcommands: ['auto enable', 'auto disable', 'auto config', 'auto status', 'auto logs'],
         options: [
           '--check',
           '--force',
           '--background',
           '--no-restart',
+          '--enabled',
           '--interval',
           '--service-dir',
           '--dry-run',

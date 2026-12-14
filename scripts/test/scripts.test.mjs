@@ -39,6 +39,7 @@ import {
   parseIntervalSeconds,
   readRuntimeMeta,
   runSafeUpdate,
+  setAutoUpdateConfig,
   shouldTriggerBackgroundUpdate,
   UPDATER_LAUNCHD_LABEL,
   UPDATER_SYSTEMD_SERVICE,
@@ -1987,10 +1988,25 @@ describe('moyu self-serving playbook CLI, recall next guidance, connect/disconne
 
     const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-install-sh-test-'));
     try {
+      const homeDir = path.join(tmp, 'home');
       const binDir = path.join(tmp, 'bin');
+      const moyuHome = path.join(tmp, 'moyu-home');
+      const svcDir = path.join(tmp, 'services');
+      mkdirSync(homeDir, { recursive: true });
+      const env = {
+        ...process.env,
+        HOME: homeDir,
+        AGY_MOYU_BIN_DIR: binDir,
+        MOYU_HOME: moyuHome,
+        MOYU_UPDATER_SERVICE_DIR: svcDir,
+      };
+      delete env.MOYU_CONFIG_FILE;
+      delete env.MOYU_INSTALL_AUTO_UPDATE;
+      delete env.MOYU_UPDATE_INTERVAL;
+
       const run = spawnSync('sh', [installScript], {
         encoding: 'utf8',
-        env: { ...process.env, AGY_MOYU_BIN_DIR: binDir, MOYU_HOME: path.join(tmp, 'moyu-home') },
+        env,
       });
       assert.equal(run.status, 0, run.stderr || run.stdout);
       assert.equal(lstatSync(path.join(binDir, 'moyu')).isSymbolicLink(), true);
@@ -2365,6 +2381,7 @@ describe('moyu safe auto-update kernel, OS daemon & CLI background hook', () => 
       const enJson = JSON.parse(enRes.stdout);
       assert.equal(enJson.ok, true);
       assert.equal(enJson.enabled, true);
+      assert.equal(enJson.daemonInstalled, true);
       assert.equal(enJson.osLoadSkipped, true);
       assert.equal(existsSync(enJson.servicePath), true);
       if (process.platform === 'darwin') {
@@ -2675,6 +2692,203 @@ describe('moyu safe auto-update kernel, OS daemon & CLI background hook', () => 
       assert.equal(applyStaged.status, 'skipped-staged-runtime');
       assert.equal(applyStaged.stagedRuntime, true);
       assert.equal(applyStaged.currentSha, meta.currentSha);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('supports `moyu update auto config` helper and CLI without clobbering existing config keys', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-auto-config-'));
+    const homeDir = path.join(tmp, 'home');
+    const moyuHome = path.join(tmp, 'moyu-home');
+    try {
+      mkdirSync(homeDir, { recursive: true });
+      mkdirSync(moyuHome, { recursive: true });
+      const configPath = path.join(moyuHome, 'config.json');
+      writeFileSync(
+        configPath,
+        JSON.stringify({ remote: 'https://hub.example:3847', token: 'secret-tok', vaultRoot: '/vault' }, null, 2) + '\n',
+        'utf8'
+      );
+
+      const env = { ...process.env, HOME: homeDir, MOYU_HOME: moyuHome };
+      delete env.MOYU_CONFIG_FILE;
+
+      const directOk = setAutoUpdateConfig({ enabled: true, interval: '6h' }, { env });
+      assert.equal(directOk.ok, true);
+      assert.equal(directOk.enabled, true);
+      assert.equal(directOk.intervalSec, 21600);
+
+      const directBad = setAutoUpdateConfig({ enabled: 'maybe' }, { env });
+      assert.equal(directBad.ok, false);
+      assert.match(directBad.error, /--enabled/);
+
+      const cliRes = spawnSync(
+        process.execPath,
+        [cliPath, 'update', 'auto', 'config', '--enabled', 'false', '--interval', '2h', '--json'],
+        { encoding: 'utf8', env }
+      );
+      assert.equal(cliRes.status, 0, cliRes.stderr || cliRes.stdout);
+      const cliJson = JSON.parse(cliRes.stdout);
+      assert.equal(cliJson.ok, true);
+      assert.equal(cliJson.action, 'config');
+      assert.equal(cliJson.enabled, false);
+      assert.equal(cliJson.intervalSec, 7200);
+
+      const saved = JSON.parse(readFileSync(configPath, 'utf8'));
+      assert.equal(saved.remote, 'https://hub.example:3847');
+      assert.equal(saved.token, 'secret-tok');
+      assert.equal(saved.vaultRoot, '/vault');
+      assert.deepEqual(saved.autoUpdate, { enabled: false, intervalSec: 7200 });
+      assert.equal(statSync(configPath).mode & 0o777, 0o600);
+
+      const badIntervalRes = spawnSync(
+        process.execPath,
+        [cliPath, 'update', 'auto', 'config', '--interval', '10s', '--json'],
+        { encoding: 'utf8', env }
+      );
+      assert.equal(badIntervalRes.status, 1);
+      const badJson = JSON.parse(badIntervalRes.stdout);
+      assert.equal(badJson.ok, false);
+      assert.ok(badJson.fix);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('install.sh configures background auto-update modes (cli, off, daemon + graceful fallback) in isolated env without touching host LaunchAgents', () => {
+    const installScript = path.join(repoRoot, 'install.sh');
+    const syntax = spawnSync('sh', ['-n', installScript], { encoding: 'utf8' });
+    assert.equal(syntax.status, 0, syntax.stderr || syntax.stdout);
+
+    const helpRes = spawnSync('sh', [installScript, '--help'], { encoding: 'utf8' });
+    assert.equal(helpRes.status, 0, helpRes.stderr);
+    assert.match(helpRes.stdout, /--auto-update=daemon\|cli\|off/);
+    assert.match(helpRes.stdout, /--no-auto-update/);
+    assert.match(helpRes.stdout, /--update-interval/);
+    assert.match(helpRes.stdout, /MOYU_INSTALL_AUTO_UPDATE/);
+    assert.match(helpRes.stdout, /MOYU_UPDATE_INTERVAL/);
+    assert.match(helpRes.stdout, /MOYU_UPDATER_SERVICE_DIR/);
+
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-install-auto-'));
+    try {
+      const homeDir = path.join(tmp, 'home');
+      const binDir = path.join(tmp, 'bin');
+      const moyuHome = path.join(tmp, 'moyu-home');
+      const svcDir = path.join(tmp, 'services');
+      const blockedSvcFile = path.join(tmp, 'blocked-svc-file');
+      mkdirSync(homeDir, { recursive: true });
+      mkdirSync(moyuHome, { recursive: true });
+      writeFileSync(blockedSvcFile, 'not-a-directory\n', 'utf8');
+
+      const configPath = path.join(moyuHome, 'config.json');
+      writeFileSync(
+        configPath,
+        JSON.stringify({ remote: 'https://hub.example:3847', token: 'keep-me' }, null, 2) + '\n',
+        'utf8'
+      );
+
+      const baseEnv = {
+        ...process.env,
+        HOME: homeDir,
+        MOYU_HOME: moyuHome,
+        AGY_MOYU_BIN_DIR: binDir,
+        MOYU_UPDATER_SERVICE_DIR: svcDir,
+      };
+      delete baseEnv.MOYU_CONFIG_FILE;
+      delete baseEnv.MOYU_INSTALL_AUTO_UPDATE;
+      delete baseEnv.MOYU_UPDATE_INTERVAL;
+
+      // 1. --auto-update=cli --update-interval=6h
+      const cliRun = spawnSync('sh', [installScript, '--auto-update=cli', '--update-interval=6h'], {
+        encoding: 'utf8',
+        env: baseEnv,
+      });
+      assert.equal(cliRun.status, 0, cliRun.stderr || cliRun.stdout);
+      assert.match(cliRun.stdout, /Auto-update: CLI background mode \(every 6h\)/);
+      assert.match(cliRun.stdout, /moyu update auto status \| moyu update auto disable/);
+      assert.match(cliRun.stdout, /moyu connect https:\/\/<hub-host>:3847/);
+      assert.match(cliRun.stdout, /moyu service install --tailscale/);
+      assert.equal(existsSync(svcDir), false);
+      const cfgAfterCli = JSON.parse(readFileSync(configPath, 'utf8'));
+      assert.equal(cfgAfterCli.remote, 'https://hub.example:3847');
+      assert.equal(cfgAfterCli.token, 'keep-me');
+      assert.deepEqual(cfgAfterCli.autoUpdate, { enabled: true, intervalSec: 21600 });
+
+      // 2. --auto-update=off (and --no-auto-update) preserves intervalSec and sets enabled: false
+      const offRun = spawnSync('sh', [installScript, '--auto-update=off'], {
+        encoding: 'utf8',
+        env: baseEnv,
+      });
+      assert.equal(offRun.status, 0, offRun.stderr || offRun.stdout);
+      assert.match(offRun.stdout, /Auto-update: disabled \(run 'moyu update auto enable' anytime\)/);
+      assert.match(offRun.stdout, /moyu update auto status \| moyu update auto enable/);
+      assert.equal(existsSync(svcDir), false);
+      const cfgAfterOff = JSON.parse(readFileSync(configPath, 'utf8'));
+      assert.equal(cfgAfterOff.remote, 'https://hub.example:3847');
+      assert.deepEqual(cfgAfterOff.autoUpdate, { enabled: false, intervalSec: 21600 });
+
+      const noAutoRun = spawnSync('sh', [installScript, '--no-auto-update'], {
+        encoding: 'utf8',
+        env: baseEnv,
+      });
+      assert.equal(noAutoRun.status, 0, noAutoRun.stderr || noAutoRun.stdout);
+      assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).autoUpdate.enabled, false);
+
+      // 3. --auto-update=daemon with isolated MOYU_HOME + MOYU_UPDATER_SERVICE_DIR
+      const repoOnExtVol = process.platform === 'darwin' && isExternalVolumePath(repoRoot);
+      const daemonRun = spawnSync('sh', [installScript, '--auto-update=daemon', '--update-interval=2h'], {
+        encoding: 'utf8',
+        env: baseEnv,
+      });
+      assert.equal(daemonRun.status, 0, daemonRun.stderr || daemonRun.stdout);
+      const cfgAfterDaemon = JSON.parse(readFileSync(configPath, 'utf8'));
+      assert.deepEqual(cfgAfterDaemon.autoUpdate, { enabled: true, intervalSec: 7200 });
+
+      if (repoOnExtVol) {
+        assert.match(
+          daemonRun.stdout,
+          /Auto-update: CLI background mode \(macOS external volume detected; launchd skipped to avoid TCC\)/
+        );
+        assert.equal(existsSync(svcDir), false);
+      } else {
+        assert.match(daemonRun.stdout, /Auto-update: background OS daemon enabled \(every 2h\)/);
+        if (process.platform === 'darwin') {
+          assert.equal(existsSync(path.join(svcDir, `${UPDATER_LAUNCHD_LABEL}.plist`)), true);
+        } else {
+          assert.equal(existsSync(path.join(svcDir, UPDATER_SYSTEMD_SERVICE)), true);
+          assert.equal(existsSync(path.join(svcDir, UPDATER_SYSTEMD_TIMER)), true);
+        }
+
+        // 4. Graceful fallback when OS daemon installation fails (non-directory MOYU_UPDATER_SERVICE_DIR)
+        const fallbackRun = spawnSync('sh', [installScript, '--auto-update=daemon'], {
+          encoding: 'utf8',
+          env: {
+            ...baseEnv,
+            MOYU_UPDATER_SERVICE_DIR: blockedSvcFile,
+          },
+        });
+        assert.equal(fallbackRun.status, 0, fallbackRun.stderr || fallbackRun.stdout);
+        assert.match(
+          fallbackRun.stdout,
+          /Auto-update: CLI background mode \(OS timer unavailable; falls back to silent background check on CLI use\)/
+        );
+        const cfgAfterFallback = JSON.parse(readFileSync(configPath, 'utf8'));
+        assert.deepEqual(cfgAfterFallback.autoUpdate, { enabled: true, intervalSec: 3600 });
+      }
+
+      // 5. Invalid flags fail cleanly
+      const badMode = spawnSync('sh', [installScript, '--auto-update=bogus'], {
+        encoding: 'utf8',
+        env: baseEnv,
+      });
+      assert.notEqual(badMode.status, 0);
+
+      const badInterval = spawnSync('sh', [installScript, '--auto-update=cli', '--update-interval=10s'], {
+        encoding: 'utf8',
+        env: baseEnv,
+      });
+      assert.notEqual(badInterval.status, 0);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

@@ -1,35 +1,51 @@
 # agy-moyu
 
-Unified **Google Antigravity** plugin suite (`focus`, `pstack`, `pele`) — **one-line install, zero runtime `npm install` dependencies, shared 6-hour update checks, and safe fast-forward auto-updates**.
+Unified **Google Antigravity** plugin suite (`focus`, `pstack`, `pele`) — **one-line install, zero runtime `npm install` dependencies, default 1h background auto-updates with smoke-test rollback, and safe fast-forward updates**.
 
 ---
 
 ## One-Line Install (macOS / Linux)
 
-Requires `git` and `Node.js >= 20`. Running the same command again safely updates an existing install without touching your keys or plugin data.
+Requires `git` and `Node.js >= 20`. Running the same command again safely fast-forwards an existing clean install without touching your keys, vaults, or plugin data.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | sh
 ```
+
+By default, the installer enables **background long-term auto-update (`1h`)**: safe `git pull --ff-only`, clean-worktree and local-ahead protection, post-update smoke-check auto-rollback, and automatic fallback to silent CLI background checks inside containers or macOS `/Volumes/*`.
 
 Optional flags:
 
 ```bash
-# Install only selected plugins
-curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | bash -s -- --only=pstack,pele
+# Also link Antigravity plugins (or selected plugins) into ~/.gemini/config/plugins/
+curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | sh -s -- --plugins
+curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | sh -s -- --only=pstack,pele
 
-# Install and immediately launch the interactive API key wizard (for topic-research)
-curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | bash -s -- --keys
-
-# Clone to a custom directory (default: ~/.local/share/agy-moyu)
-AGY_MOYU_DIR=/data/Project/agy-moyu curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | bash
+# Customize auto-update mode / cadence, launch key wizard, or use a custom directory
+curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | sh -s -- --auto-update=cli --update-interval=6h
+curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | sh -s -- --no-auto-update
+curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | sh -s -- --keys
+AGY_MOYU_DIR=/data/Project/agy-moyu curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | sh
 ```
 
 `install.sh` automatically:
-1. Clones (or fast-forwards) `agy-moyu`;
-2. Links `plugins/*` into `~/.gemini/config/plugins/` (individually toggleable in Antigravity's Plugins Manager);
-3. Installs the lightweight `agy-moyu` CLI command at `~/.local/bin/agy-moyu`;
-4. Initializes `~/.config/secrets/keys.env` (`chmod 600`, never overwrites existing keys) and runs `doctor.mjs`.
+1. Clones (or fast-forwards) `agy-moyu` into `~/.moyu/repo` (override with `MOYU_HOME` or `AGY_MOYU_DIR`);
+2. Links `moyu` and `agy-moyu` into `~/.local/bin/`;
+3. Enables 1h background auto-update (`daemon` with graceful fallback to `cli`);
+4. Optionally links `plugins/*` into `~/.gemini/config/plugins/` (`--plugins` / `--only=...`) and launches `setup-keys.mjs` (`--keys`).
+
+### Auto-Update Modes & Services
+
+| Flag / Mode | Behavior |
+| :--- | :--- |
+| `--auto-update=daemon` *(default)* | OS timer (`LaunchAgent` on macOS, `systemd --user` on Linux); falls back to `cli` in containers or `/Volumes/*` |
+| `--auto-update=cli` | Short-lived silent background check triggered on CLI use (zero daemon) |
+| `--auto-update=off` / `--no-auto-update` | Manual `moyu update` only |
+
+Manage auto-updates anytime with: `moyu update auto status | enable | disable | logs` (plus `--update-interval=<1h|6h|24h|sec>` at install time).
+
+- **Auto-Update Daemon** *(default ON)*: keeps `moyu` current on every machine with **0 idle RAM** (wakes briefly each hour).
+- **Web / Tailnet Hub Service** *(optional, distinct)*: only for always-on host machines — run `moyu service install --tailscale` on the Hub host, and `moyu connect https://<hub-host>:3847` on client machines.
 
 ---
 
@@ -81,13 +97,14 @@ moyu keys [--status]                                        # Interactive key wi
 ## Unified Push & Update Workflow
 
 ### Pull Updates (Users / Other Machines)
-- **Automatic in UI**: **pstack Studio** checks `origin/main` every 6 hours via the shared `packages/agy-updater` engine (`~/.gemini/config/agy-moyu/update-cache.json`), lists which plugins changed, and offers a one-click safe `git pull --ff-only` button.
-- **CLI**:
+- **Background Auto-Update (Default)**: Installed machines check `origin/main` hourly via `moyu update auto` (safe `ff-only` + smoke-test rollback). Inspect or trigger manually anytime:
   ```bash
-  agy-moyu check    # Check remote commits & affected plugins
-  agy-moyu update   # Safe ff-only pull + auto-link any newly added plugins
+  moyu check                # Check remote commits & status
+  moyu update               # Safe ff-only pull + smoke check + Hub restart if running
+  moyu update auto status   # Inspect active daemon / CLI cadence & last update result
   ```
-- **Re-run `install.sh`**: Re-running the one-line `curl` installer also fast-forwards an existing clean clone without touching your `keys.env` or `plugin_data/`.
+- **In UI**: **pstack Studio** and **moyu-console** (`#/settings`) also surface update status and trigger one-click safe updates.
+- **Re-run `install.sh`**: Re-running the one-line `curl` installer also fast-forwards an existing clean clone without touching your `keys.env`, vaults, or `plugin_data/`.
 
 ### Publish a Release (Maintainer Push Gate)
 ```bash
