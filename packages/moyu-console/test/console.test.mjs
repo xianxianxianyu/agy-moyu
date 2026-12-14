@@ -568,7 +568,7 @@ describe("packages/moyu-console local server & API", () => {
     assert.equal(detail.evidence[0].reused_from, "kv-cache-serving");
   });
 
-  it("renders unified moyu Home page with 检索库 hero, real pstack Studio embed frame, provider modal, and GitHub + GEMINI.md setup cards", async () => {
+  it("keeps Home calm (vaults & plugins only) and renders Settings view (#/settings) with providers and unified GitHub + GEMINI.md setup card", async () => {
     const html = await (await fetch(`${instance.url}/`)).text();
     assert.match(html, /id="view-home" class="home-view active"/);
     assert.match(html, /id="btn-brand-home"/);
@@ -576,23 +576,50 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(html, /id="pstack-studio-frame"/);
     assert.doesNotMatch(html, /id="pstack-detail-stage"|id="pstack-filter"/);
     assert.match(html, /id="provider-modal"/);
-    assert.match(html, /Agent 接入与安装配置/);
-    assert.match(html, /id="agent-rule-card"/);
-    assert.match(html, /id="btn-copy-agent-rule"/);
-    assert.match(html, /Agent 通用接入（GEMINI\.md 规则 · 零 Skill 搬运）/);
-    assert.match(html, />复制规则</);
-    assert.match(html, /id="tailnet-hub-card"/);
-    assert.match(html, /GitHub 安装与 GEMINI\.md 配置/);
+
+    // Topbar has Settings button right before theme toggle
+    const settingsBtnPos = html.indexOf('id="btn-open-settings"');
+    const themeBtnPos = html.indexOf('id="btn-theme"');
+    assert.ok(settingsBtnPos > 0 && themeBtnPos > settingsBtnPos, "#btn-open-settings must appear before #btn-theme");
+
+    // #view-home retains only vaults + plugins/playbooks (no providers or Agent/GitHub setup)
+    const homePos = html.indexOf('id="view-home"');
+    const vaultsPos = html.indexOf('id="view-vaults"');
+    assert.ok(homePos > 0 && vaultsPos > homePos);
+    const homeSlice = html.slice(homePos, vaultsPos);
+    assert.match(homeSlice, /id="home-recent-vaults"/);
+    assert.match(homeSlice, /id="home-plugin-grid"/);
+    assert.match(homeSlice, /id="home-playbook-strip"/);
+    assert.doesNotMatch(homeSlice, /检索通道|provider-grid|settings-setup-card|agent-rule-card|tailnet-hub-card|home-dual-grid|GitHub 安装/);
+
+    // #view-settings contains providers + single unified GitHub + Agent setup card
+    const settingsPos = html.indexOf('id="view-settings"');
+    assert.ok(settingsPos > vaultsPos, "#view-settings must exist after #view-vaults");
+    const settingsSlice = html.slice(settingsPos);
+    assert.match(settingsSlice, /<h1 class="settings-page-title">设置<\/h1>/);
+    assert.match(settingsSlice, /检索通道密钥配置与跨机 Agent 接入引导/);
+    assert.match(settingsSlice, /检索通道/);
+    assert.match(settingsSlice, /id="settings-provider-grid"/);
+    assert.match(settingsSlice, /GitHub 安装与 Agent 接入/);
+    assert.match(settingsSlice, /id="tailnet-auth-hint"/);
+    assert.match(settingsSlice, /id="settings-setup-card"/);
+
+    assert.doesNotMatch(html, /home-dual-grid/);
+    assert.doesNotMatch(html, /id="agent-rule-card"/);
     assert.doesNotMatch(html, /GitHub 安装与 Tailnet 连接/);
     assert.doesNotMatch(html, /Orca Bots 技能桥接/);
     assert.doesNotMatch(html, /插件与治理/);
     assert.doesNotMatch(html, /class="nav-tab"/);
-    const homePos = html.indexOf('id="view-home"');
-    const vaultsPos = html.indexOf('id="view-vaults"');
-    const cardPos = html.indexOf('id="tailnet-hub-card"');
-    assert.ok(homePos > 0 && cardPos > homePos && cardPos < vaultsPos, "GitHub + GEMINI.md card must live inside #view-home");
 
     const appJs = await (await fetch(`${instance.url}/app.js`)).text();
+    assert.match(appJs, /segs\[0\] === "settings"/);
+    assert.match(appJs, /route\.view === "settings"/);
+    assert.match(appJs, /crumbLabel\.textContent = "设置"/);
+    assert.match(appJs, /btnOpenSettings/);
+    assert.match(appJs, /viewSettings/);
+    assert.match(appJs, /settingsProviderGrid/);
+    assert.match(appJs, /renderSettingsProviders/);
+    assert.match(appJs, /openProviderModal/);
     assert.match(appJs, /# Moyu CLI Self-Serving Routing/);
     assert.match(appJs, /moyu recall/);
     assert.match(appJs, /moyu search --objective/);
@@ -603,10 +630,15 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(appJs, /npm i -g github:xianxianxianyu\/agy-moyu/);
     assert.match(appJs, /buildGeminiSetupPrompt/);
     assert.match(appJs, /GEMINI\.md/);
+    assert.match(appJs, /CLAUDE\.md/);
+    assert.match(appJs, /Orca Bot SOUL\.md/);
     assert.match(appJs, /moyu status/);
     assert.match(appJs, /moyu help --agent/);
     assert.match(appJs, /本机使用无需远程连接/);
     assert.match(appJs, /moyu connect \$\{cleanOrigin\}/);
+    assert.match(appJs, />复制 Prompt</);
+    assert.match(appJs, />仅复制规则</);
+    assert.match(appJs, /Playbook 由 <code>moyu playbook get<\/code> 按需自服务/);
   });
 
   it("mounts the REAL interactive pstack Studio under /studio/pstack/ alongside pele and focus plugin APIs", async () => {

@@ -377,6 +377,12 @@ kbd {
   color: var(--fg);
 }
 
+.icon-btn.active {
+  background: var(--primary-soft);
+  border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+  color: var(--primary);
+}
+
 .icon-btn.sm {
   width: 24px;
   height: 24px;
@@ -2599,7 +2605,39 @@ a.evidence-title:hover .evidence-ext-icon {
   border-color: transparent;
 }
 
-/* Section 3: Clickable Search Providers */
+/* ==========================================================================
+   View 4: Settings Page (#/settings) — Search Providers & Agent/GitHub Setup
+   ========================================================================== */
+
+.settings-container {
+  padding-top: 18px;
+  padding-bottom: 24px;
+  gap: 16px;
+}
+
+.settings-page-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-page-title {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--fg);
+}
+
+.settings-page-sub {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--fg-muted);
+}
+
+/* Section 1: Clickable Search Providers */
 .home-provider-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -2695,58 +2733,15 @@ a.evidence-title:hover .evidence-ext-icon {
   color: var(--primary);
 }
 
-/* Section 4: Agent Integration & GitHub/GEMINI.md Setup Dual Column */
-.home-dual-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-}
-
+/* Section 2: Unified GitHub Install & Agent Setup Card */
 .home-card {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: 13px;
-  padding: 16px 18px;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-
-.home-card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.home-card-head > div {
-  min-width: 0;
-}
-
-.home-card-head .btn {
-  flex-shrink: 0;
-}
-
-.home-card-head h3 {
-  margin: 0 0 2px;
-  font-size: 14px;
-  font-weight: 650;
-  color: var(--fg);
-}
-
-.home-card-sub {
-  margin: 0;
-  font-size: 12px;
-  color: var(--fg-muted);
-}
-
-.agent-rule-card {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 10px;
-  flex: 1;
+  gap: 14px;
   min-width: 0;
 }
 
@@ -2780,7 +2775,8 @@ a.evidence-title:hover .evidence-ext-icon {
 }
 
 .agent-rule-note code,
-.gemini-prompt-title code {
+.gemini-prompt-title code,
+.gemini-prompt-sub code {
   font-size: 11px;
   padding: 1px 5px;
   border-radius: 5px;
@@ -2792,31 +2788,31 @@ a.evidence-title:hover .evidence-ext-icon {
 .hub-setup-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   flex: 1;
   min-width: 0;
 }
 
-.hub-install-box,
-.hub-connect-card {
+.hub-install-box {
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   border-radius: 10px;
   overflow: hidden;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 445px) minmax(0, 1fr);
 }
 
 .hub-connect-row {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--border);
+  gap: 5px;
+  padding: 11px 14px;
+  border-right: 1px solid var(--border);
+  min-width: 0;
 }
 
 .hub-connect-row:last-child {
-  border-bottom: none;
+  border-right: none;
 }
 
 .hub-connect-label {
@@ -2875,21 +2871,30 @@ a.evidence-title:hover .evidence-ext-icon {
 .gemini-prompt-block {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   flex: 1;
   min-width: 0;
 }
 
 .gemini-prompt-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.gemini-prompt-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
 }
 
 .gemini-prompt-title {
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 650;
   color: var(--fg);
   display: inline-flex;
   align-items: center;
@@ -2897,12 +2902,24 @@ a.evidence-title:hover .evidence-ext-icon {
   min-width: 0;
 }
 
+.gemini-prompt-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-muted);
+  line-height: 1.5;
+}
+
+.gemini-prompt-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .gemini-prompt-pre {
-  font-size: 11.5px;
-  line-height: 1.58;
-  max-height: 215px;
-  overflow-y: auto;
-  overflow-x: hidden;
+  font-size: 12px;
+  line-height: 1.65;
+  padding: 14px 16px;
 }
 
 /* ==========================================================================
@@ -3565,9 +3582,16 @@ a.evidence-title:hover .evidence-ext-icon {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .home-plugin-grid,
-  .home-dual-grid,
+  .hub-install-box,
   .focus-cap-grid {
     grid-template-columns: 1fr;
+  }
+  .hub-connect-row {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .hub-connect-row:last-child {
+    border-bottom: none;
   }
 }
 

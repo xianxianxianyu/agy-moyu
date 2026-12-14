@@ -66,6 +66,12 @@
           </svg>
           <span>新建</span>
         </button>
+        <button id="btn-open-settings" class="icon-btn" type="button" title="设置" aria-label="设置">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+        </button>
         <button id="btn-theme" class="icon-btn" type="button" title="切换明暗主题" aria-label="切换主题">
           <span id="theme-icon" class="theme-icon" aria-hidden="true"></span>
         </button>
@@ -104,45 +110,6 @@
           </div>
           <div id="home-plugin-grid" class="home-plugin-grid"></div>
           <div id="home-playbook-strip" class="home-playbook-strip"></div>
-        </section>
-
-        <!-- Section 3: 检索通道 -->
-        <section class="home-section" aria-label="检索通道配置">
-          <div class="home-section-head">
-            <h2>检索通道</h2>
-            <span class="muted-text">点击卡片配置 API Key 或测试连通性 · 密钥仅保存在本机 keys.env</span>
-          </div>
-          <div id="home-provider-grid" class="home-provider-grid"></div>
-        </section>
-
-        <!-- Section 4: Agent 接入 & GitHub 安装与 GEMINI.md 配置 双栏轻卡 -->
-        <section class="home-section" aria-label="Agent 接入与安装配置">
-          <div class="home-section-head">
-            <h2>Agent 接入与安装配置</h2>
-            <span id="tailnet-auth-hint" class="muted-text">API Keys 仅保留在本机 Hub</span>
-          </div>
-          <div class="home-dual-grid">
-            <div class="home-card">
-              <div class="home-card-head">
-                <div>
-                  <h3>Agent 通用接入（GEMINI.md 规则 · 零 Skill 搬运）</h3>
-                  <p class="home-card-sub">直接粘贴到 ~/.gemini/config/GEMINI.md、CLAUDE.md 或 Orca Bot SOUL.md</p>
-                </div>
-                <button id="btn-copy-agent-rule" class="btn btn-primary sm" type="button">复制规则</button>
-              </div>
-              <div id="agent-rule-card" class="agent-rule-card"></div>
-            </div>
-
-            <div class="home-card">
-              <div class="home-card-head">
-                <div>
-                  <h3>GitHub 安装与 GEMINI.md 配置</h3>
-                  <p class="home-card-sub">GitHub 仓库安装链接 + 发给 Agent 自动安装并写入 GEMINI.md 的 Prompt</p>
-                </div>
-              </div>
-              <div id="tailnet-hub-card" class="hub-setup-card"></div>
-            </div>
-          </div>
         </section>
       </div>
     </main>
@@ -326,6 +293,36 @@
       <!-- focus Plugin Page -->
       <div id="plugin-focus-pane" class="plugin-single hidden">
         <div id="focus-detail-stage" class="plugin-single-inner"></div>
+      </div>
+    </main>
+
+    <!-- View 4: Settings Page (#/settings) -->
+    <main id="view-settings" class="home-view" aria-label="设置">
+      <div class="home-container settings-container">
+        <header class="settings-page-head">
+          <h1 class="settings-page-title">设置</h1>
+          <p class="settings-page-sub">检索通道密钥配置与跨机 Agent 接入引导</p>
+        </header>
+
+        <!-- Section 1: 检索通道 -->
+        <section class="home-section" aria-label="检索通道配置">
+          <div class="home-section-head">
+            <h2>检索通道</h2>
+            <span class="muted-text">点击卡片配置 API Key 或测试连通性 · 密钥仅保存在本机 keys.env</span>
+          </div>
+          <div id="settings-provider-grid" class="home-provider-grid"></div>
+        </section>
+
+        <!-- Section 2: GitHub 安装与 Agent 接入 -->
+        <section class="home-section" aria-label="GitHub 安装与 Agent 接入">
+          <div class="home-section-head">
+            <h2>GitHub 安装与 Agent 接入</h2>
+            <span id="tailnet-auth-hint" class="muted-text">API Keys 仅保留在本机 Hub · 支持本地或 Tailnet 接入</span>
+          </div>
+          <div class="home-card">
+            <div id="settings-setup-card" class="hub-setup-card"></div>
+          </div>
+        </section>
       </div>
     </main>
   </div>

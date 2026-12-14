@@ -114,6 +114,7 @@ const el = {
   btnEnterVaults: document.getElementById("btn-enter-vaults"),
   btnNewVault: document.getElementById("btn-new-vault"),
   btnEmptyNew: document.getElementById("btn-empty-new"),
+  btnOpenSettings: document.getElementById("btn-open-settings"),
   btnTheme: document.getElementById("btn-theme"),
   themeIcon: document.getElementById("theme-icon"),
   ssePill: document.getElementById("sse-pill"),
@@ -122,6 +123,7 @@ const el = {
   viewHome: document.getElementById("view-home"),
   viewVaults: document.getElementById("view-vaults"),
   viewPlugin: document.getElementById("view-plugin"),
+  viewSettings: document.getElementById("view-settings"),
 
   // Home elements
   btnHomeNewVault: document.getElementById("btn-home-new-vault"),
@@ -131,11 +133,11 @@ const el = {
   homeVaultsFooter: document.getElementById("home-vaults-footer"),
   homePluginGrid: document.getElementById("home-plugin-grid"),
   homePlaybookStrip: document.getElementById("home-playbook-strip"),
-  homeProviderGrid: document.getElementById("home-provider-grid"),
-  btnCopyAgentRule: document.getElementById("btn-copy-agent-rule"),
-  agentRuleCard: document.getElementById("agent-rule-card"),
+
+  // Settings elements
+  settingsProviderGrid: document.getElementById("settings-provider-grid"),
   tailnetAuthHint: document.getElementById("tailnet-auth-hint"),
-  tailnetHubCard: document.getElementById("tailnet-hub-card"),
+  settingsSetupCard: document.getElementById("settings-setup-card"),
 
   // Vault workbench elements
   leftRail: document.getElementById("left-rail"),
@@ -293,7 +295,7 @@ async function apiJson(url, options = {}) {
 }
 
 /* ==========================================================================
-   Hash Router (#/, #/vault[/<slug>], #/plugin/<id>[/...])
+   Hash Router (#/, #/vault[/<slug>], #/plugin/<id>[/...], #/settings)
    ========================================================================== */
 
 function parseRouteFromHash(rawHash = window.location.hash) {
@@ -310,6 +312,10 @@ function parseRouteFromHash(rawHash = window.location.hash) {
       return s;
     }
   });
+
+  if (segs[0] === "settings") {
+    return { view: "settings", slug: null, pluginId: null, kind: "playbook", itemName: null, diagramId: null };
+  }
 
   if (segs[0] === "vault" || segs[0] === "vaults") {
     return {
@@ -356,6 +362,7 @@ function syncTopbarForRoute(route) {
   const isHome = route.view === "home";
   const isVault = route.view === "vault";
   const isPlugin = route.view === "plugin";
+  const isSettings = route.view === "settings";
 
   el.btnBrandHome.classList.toggle("is-home", isHome);
   el.btnToggleRail.classList.toggle("hidden", !isVault);
@@ -366,14 +373,23 @@ function syncTopbarForRoute(route) {
   } else if (isPlugin) {
     const pluginTitles = { pstack: "pstack", pele: "agy-pele", focus: "focus" };
     el.crumbLabel.textContent = pluginTitles[route.pluginId] || route.pluginId;
+  } else if (isSettings) {
+    el.crumbLabel.textContent = "设置";
   }
 
   el.btnEnterVaults.classList.toggle("hidden", isVault);
   el.btnNewVault.classList.toggle("hidden", !isVault);
+  el.btnOpenSettings.classList.toggle("active", isSettings);
+  if (isSettings) {
+    el.btnOpenSettings.setAttribute("aria-current", "page");
+  } else {
+    el.btnOpenSettings.removeAttribute("aria-current");
+  }
 
   el.viewHome.classList.toggle("active", isHome);
   el.viewVaults.classList.toggle("active", isVault);
   el.viewPlugin.classList.toggle("active", isPlugin);
+  el.viewSettings.classList.toggle("active", isSettings);
 }
 
 async function applyRoute(route) {
@@ -386,6 +402,15 @@ async function applyRoute(route) {
       await loadSystemInfo();
     } else {
       renderHomeView();
+    }
+    return;
+  }
+
+  if (route.view === "settings") {
+    if (!state.systemInfo) {
+      await loadSystemInfo();
+    } else {
+      renderSettingsView();
     }
     return;
   }
@@ -467,17 +492,20 @@ async function loadSystemInfo() {
     state.systemInfo = info;
     state.providers = info.providers || [];
     renderHomeView();
+    renderSettingsView();
   } catch (err) {
-    showToast(`加载首页状态失败：${err.message}`);
+    showToast(`加载系统状态失败：${err.message}`);
   }
 }
 
 function renderHomeView() {
   renderHomeRecentVaults();
   renderHomePlugins();
-  renderHomeProviders();
-  renderAgentRuleCard();
-  renderGithubGeminiCard(state.systemInfo?.hub || {});
+}
+
+function renderSettingsView() {
+  renderSettingsProviders();
+  renderSettingsSetupCard(state.systemInfo?.hub || {});
 }
 
 function renderHomeRecentVaults() {
@@ -583,9 +611,10 @@ function renderHomePlugins() {
   });
 }
 
-function renderHomeProviders() {
+function renderSettingsProviders() {
+  if (!el.settingsProviderGrid) return;
   const providers = state.providers || state.systemInfo?.providers || [];
-  el.homeProviderGrid.innerHTML = providers
+  el.settingsProviderGrid.innerHTML = providers
     .map((p) => {
       const ready = Boolean(p.configured ?? p.ready);
       const statusLabel = ready ? "已就绪" : "未配置";
@@ -608,7 +637,7 @@ function renderHomeProviders() {
     })
     .join("");
 
-  el.homeProviderGrid.querySelectorAll("[data-provider-id]").forEach((btn) => {
+  el.settingsProviderGrid.querySelectorAll("[data-provider-id]").forEach((btn) => {
     btn.addEventListener("click", () => {
       openProviderModal(btn.dataset.providerId);
     });
@@ -632,24 +661,6 @@ const GITHUB_REPO_URL = "https://github.com/xianxianxianyu/agy-moyu";
 const GITHUB_INSTALL_CMD = "curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | sh";
 const NPM_INSTALL_CMD = "npm i -g github:xianxianxianyu/agy-moyu";
 
-let agentRuleCopyBound = false;
-
-function renderAgentRuleCard() {
-  if (!el.agentRuleCard) return;
-
-  el.agentRuleCard.innerHTML = `
-    <pre class="agent-rule-pre"><code class="mono">${escapeHtml(AGENT_ROUTING_RULE_SNIPPET)}</code></pre>
-    <p class="agent-rule-note">Playbook 由 <code>moyu playbook get</code> 按需自服务，无需拷贝 Skill 目录。</p>
-  `;
-
-  if (el.btnCopyAgentRule && !agentRuleCopyBound) {
-    agentRuleCopyBound = true;
-    el.btnCopyAgentRule.addEventListener("click", () => {
-      void copyText(AGENT_ROUTING_RULE_SNIPPET, "已复制 GEMINI.md 路由规则");
-    });
-  }
-}
-
 function isLocalOrigin(origin) {
   try {
     const { hostname } = new URL(origin);
@@ -671,7 +682,7 @@ function buildGeminiSetupPrompt(origin) {
     "",
     `1. 运行安装命令：\`${GITHUB_INSTALL_CMD}\`（仓库：${GITHUB_REPO_URL}）。`,
     connectLine,
-    "3. 在 `~/.gemini/config/GEMINI.md` 中新增或更新以下段落（保留文件里原有其他规则）：",
+    "3. 在 `~/.gemini/config/GEMINI.md`（同时兼容 `CLAUDE.md` / `Orca Bot SOUL.md`）中新增或更新以下段落（保留文件里原有其他规则）：",
     "",
     "# Moyu CLI Self-Serving Routing",
     ...MOYU_ROUTING_RULE_LINES,
@@ -680,8 +691,8 @@ function buildGeminiSetupPrompt(origin) {
   ].join("\n");
 }
 
-function renderGithubGeminiCard(hubInfo = {}) {
-  if (!el.tailnetHubCard) return;
+function renderSettingsSetupCard(hubInfo = {}) {
+  if (!el.settingsSetupCard) return;
   const origin = window.location.origin.replace(/\/+$/, "");
   const geminiPrompt = buildGeminiSetupPrompt(origin);
 
@@ -691,7 +702,7 @@ function renderGithubGeminiCard(hubInfo = {}) {
       : "API Keys 仅保留在本机 Hub · 支持本地或 Tailnet 接入";
   }
 
-  el.tailnetHubCard.innerHTML = `
+  el.settingsSetupCard.innerHTML = `
     <div class="hub-install-box">
       <div class="hub-connect-row">
         <span class="hub-connect-label">GitHub 仓库链接</span>
@@ -703,7 +714,7 @@ function renderGithubGeminiCard(hubInfo = {}) {
       <div class="hub-connect-row">
         <span class="hub-connect-label">一键安装命令</span>
         <div class="hub-connect-value-wrap">
-          <code class="mono hub-connect-code">${escapeHtml(GITHUB_INSTALL_CMD)}</code>
+          <code class="mono hub-connect-code" title="${escapeHtml(GITHUB_INSTALL_CMD)}">${escapeHtml(GITHUB_INSTALL_CMD)}</code>
           <button class="btn sm quiet" type="button" data-copy-kind="install-cmd">复制命令</button>
         </div>
         <span class="hub-connect-alt mono">或 ${escapeHtml(NPM_INSTALL_CMD)}</span>
@@ -712,20 +723,28 @@ function renderGithubGeminiCard(hubInfo = {}) {
 
     <div class="gemini-prompt-block">
       <div class="gemini-prompt-head">
-        <span class="gemini-prompt-title">配置进 <code>GEMINI.md</code> 的 Prompt</span>
-        <button id="btn-copy-gemini-prompt" class="btn btn-primary sm" type="button" data-copy-kind="gemini-prompt">复制 Prompt</button>
+        <div class="gemini-prompt-copy">
+          <span class="gemini-prompt-title">配置进 <code>GEMINI.md</code> 的 Prompt</span>
+          <p class="gemini-prompt-sub">发给任意 Agent 自动安装并写入 <code>~/.gemini/config/GEMINI.md</code>（同时兼容 <code>CLAUDE.md</code>、<code>Orca Bot SOUL.md</code>）</p>
+        </div>
+        <div class="gemini-prompt-actions">
+          <button id="btn-copy-agent-rule" class="btn sm quiet" type="button" data-copy-kind="agent-rule">仅复制规则</button>
+          <button id="btn-copy-gemini-prompt" class="btn btn-primary sm" type="button" data-copy-kind="gemini-prompt">复制 Prompt</button>
+        </div>
       </div>
       <pre class="agent-rule-pre gemini-prompt-pre"><code class="mono">${escapeHtml(geminiPrompt)}</code></pre>
+      <p class="agent-rule-note">Playbook 由 <code>moyu playbook get</code> 按需自服务，无需拷贝 Skill 目录。</p>
     </div>
   `;
 
   const copyMap = {
     "repo-url": { value: GITHUB_REPO_URL, msg: "已复制 GitHub 仓库链接" },
     "install-cmd": { value: GITHUB_INSTALL_CMD, msg: "已复制 GitHub 安装命令" },
+    "agent-rule": { value: AGENT_ROUTING_RULE_SNIPPET, msg: "已复制 GEMINI.md 路由规则" },
     "gemini-prompt": { value: geminiPrompt, msg: "已复制 GEMINI.md 配置 Prompt" },
   };
 
-  el.tailnetHubCard.querySelectorAll("[data-copy-kind]").forEach((btn) => {
+  el.settingsSetupCard.querySelectorAll("[data-copy-kind]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const entry = copyMap[btn.dataset.copyKind];
       if (entry) void copyText(entry.value, entry.msg);
@@ -805,7 +824,7 @@ function updateProviderInState(updatedProvider) {
   if (state.systemInfo) {
     state.systemInfo.providers = state.providers;
   }
-  renderHomeProviders();
+  renderSettingsProviders();
   if (state.activeProviderId === updatedProvider.id) {
     syncProviderModalView(updatedProvider);
   }
@@ -2354,6 +2373,7 @@ function setupEvents() {
   el.btnEnterVaults.addEventListener("click", () => navigate("#/vault"));
   el.btnHomeEnterVaults.addEventListener("click", () => navigate("#/vault"));
   el.btnHomeAllVaults.addEventListener("click", () => navigate("#/vault"));
+  el.btnOpenSettings.addEventListener("click", () => navigate("#/settings"));
 
   el.btnTheme.addEventListener("click", () => {
     applyTheme(state.theme === "dark" ? "paper" : "dark", true);
