@@ -9,6 +9,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createStudioRequestHandler } from "../../plugins/pstack/sidecars/studio/standalone.mjs";
+import {
+  getBallStatus,
+  startBall,
+  stopBall,
+  updateBallConfig,
+} from "../../scripts/lib/ball-cli.mjs";
 import { setupOrcaBot } from "../../scripts/lib/orca-cli.mjs";
 import { getMultiStoreRevision, resolvePeleDataDirs } from "../../scripts/lib/pele-cli.mjs";
 import {
@@ -100,6 +106,7 @@ function requiresAuth(method, pathname) {
       pathname.startsWith("/api/vaults/") ||
       pathname.startsWith("/api/providers/") ||
       pathname.startsWith("/api/updater/") ||
+      pathname.startsWith("/api/ball/") ||
       pathname === "/api/orca/setup")
   ) {
     return true;
@@ -198,6 +205,8 @@ export async function createConsoleServer(options = {}) {
   const updaterServiceDir = String(options.updaterServiceDir || "");
   const updaterRepoRoot = options.updaterRepoRoot ? path.resolve(options.updaterRepoRoot) : repoRoot;
   const updaterFetchImpl = options.updaterFetchImpl || globalThis.fetch;
+  const ballEnv = options.ballEnv || updaterEnv || process.env;
+  const ballServiceDir = String(options.ballServiceDir || updaterServiceDir || "");
   const host = options.host || "127.0.0.1";
   const requestedPort = options.port !== undefined ? Number(options.port) : 3847;
   const watchEnabled = options.watch !== false;
@@ -713,6 +722,100 @@ export async function createConsoleServer(options = {}) {
         repoRoot: updaterRepoRoot,
         env: updaterEnv,
         serviceDir: updaterServiceDir,
+      });
+      sendJson(res, 200, status);
+      return;
+    }
+
+    // Moyu Ball desktop companion status, start/stop & config
+    if (method === "GET" && pathname === "/api/ball/status") {
+      const status = getBallStatus({
+        env: ballEnv,
+        repoRoot,
+        serviceDir: ballServiceDir,
+      });
+      sendJson(res, 200, status);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/ball/start") {
+      const body = await readJsonBody(req);
+      const url = typeof body.url === "string" ? body.url.trim() : "";
+      const shortcut = typeof body.shortcut === "string" ? body.shortcut.trim() : "";
+      const startRes = startBall({ url, shortcut, env: ballEnv, repoRoot });
+      const status = getBallStatus({
+        env: ballEnv,
+        repoRoot,
+        serviceDir: ballServiceDir,
+      });
+      sendJson(res, 200, {
+        ...status,
+        ...startRes,
+        ok: Boolean(startRes.ok),
+      });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/ball/stop") {
+      const stopRes = await stopBall({ env: ballEnv, repoRoot });
+      const status = getBallStatus({
+        env: ballEnv,
+        repoRoot,
+        serviceDir: ballServiceDir,
+      });
+      sendJson(res, 200, {
+        ...status,
+        ...stopRes,
+        ok: Boolean(stopRes.ok),
+      });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/ball/config") {
+      const body = await readJsonBody(req);
+      const hasAny =
+        body.shortcut !== undefined || body.autoStart !== undefined || body.hubUrl !== undefined;
+      if (!hasAny) {
+        sendJson(res, 400, {
+          ok: false,
+          error: "Expected shortcut, autoStart, or hubUrl in request body.",
+        });
+        return;
+      }
+      const patch = {};
+      if (body.autoStart !== undefined) {
+        if (typeof body.autoStart !== "boolean") {
+          sendJson(res, 400, { ok: false, error: "autoStart must be a boolean." });
+          return;
+        }
+        patch.autoStart = body.autoStart;
+      }
+      if (body.shortcut !== undefined) {
+        if (typeof body.shortcut !== "string" || !body.shortcut.trim() || body.shortcut.trim().length > 40) {
+          sendJson(res, 400, {
+            ok: false,
+            error: "shortcut must be a non-empty string up to 40 characters.",
+          });
+          return;
+        }
+        patch.shortcut = body.shortcut.trim();
+      }
+      if (body.hubUrl !== undefined) {
+        patch.hubUrl = body.hubUrl;
+      }
+      try {
+        updateBallConfig(patch, { env: ballEnv });
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+      const status = getBallStatus({
+        env: ballEnv,
+        repoRoot,
+        serviceDir: ballServiceDir,
       });
       sendJson(res, 200, status);
       return;

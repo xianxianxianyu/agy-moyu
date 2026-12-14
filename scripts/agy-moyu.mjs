@@ -7,6 +7,8 @@
  *                                                  Launch local web knowledge vault, Tailnet Hub & plugin governance console
  *   moyu service <install|status|restart|logs|uninstall>
  *                                                  Manage 7x24 OS daemon (launchd / systemd) & Tailscale Serve
+ *   moyu ball <status|start|stop|enable|disable|build>
+ *                                                  Manage cross-platform Moyu Ball desktop floating companion
  *   moyu recall "<query>" [--top 5]                Fast (<100ms) local or remote Hub vault recall
  *   moyu search <query|--objective ...|read ...>   Fast multi-source hourglass search & evidence drill-down
  *   moyu playbook <list|get> [...]                 Self-serving local Playbook catalog & reader (100% offline)
@@ -38,6 +40,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildCapabilitiesManifest } from './lib/capabilities.mjs';
+import { runBallCli } from './lib/ball-cli.mjs';
 import { runConnectCli } from './lib/connect-cli.mjs';
 import { runPlaybookCli } from './lib/playbook-cli.mjs';
 import { runRecallCli } from './lib/recall-cli.mjs';
@@ -101,9 +104,10 @@ function printAgentHelp() {
 4. Causal question graph, Pele diagrams & HTML briefs:
    moyu qgraph <sync|plan|record|index|pivot|merge-pivot|check-report|vaults|focus|reuse-check>
    moyu pele <render|edit|get|list>  |  moyu brief render --input <report.md> --target orca-visual|standalone --out <out.html>
-5. Hub connection, 7x24 daemon, auto-update & capabilities:
+5. Hub connection, 7x24 daemon, desktop ball, auto-update & capabilities:
    moyu connect <hub-url> [--token <secret>]  |  moyu disconnect  |  moyu status [--json]
    moyu ui [--port 3847] [--open]  |  moyu service <install|status|restart|logs|uninstall>  |  moyu capabilities --json
+   moyu ball <status|start|stop|enable|disable|build> [--url <hub>] [--json]
    moyu update [--check|--force|--json]  |  moyu update auto <enable|disable|status|logs>`);
 }
 
@@ -132,6 +136,8 @@ Commands:
                                  Launch local web knowledge vault, Tailnet Hub & plugin governance console
   service <install|status|restart|logs|uninstall> [--port 3847] [--tailscale] [--dry-run] [--json]
                                  Manage 7x24 OS daemon (launchd / systemd) & Tailscale Serve
+  ball <status|start|stop|enable|disable|build> [--url <hubUrl>] [--shortcut <key>] [--dry-run] [--json]
+                                 Manage Moyu Ball desktop floating companion (Tauri v2)
   orca setup --bot <name> [...]  Legacy helper to link moyu skills into an Orca bot
   capabilities [--json]          Emit capabilities manifest, default vault root, and provider readiness
   update [--check] [--force]     Check/apply rollback-safe ff-only update (\`moyu update auto <enable|disable|status|logs>\`)
@@ -150,6 +156,10 @@ async function main() {
   const firstRaw = rawArgv[0];
   if (firstRaw === 'service') {
     const exitCode = await runServiceCli(rawArgv.slice(1), { repoRoot });
+    process.exit(exitCode);
+  }
+  if (firstRaw === 'ball') {
+    const exitCode = await runBallCli(rawArgv.slice(1), { env: process.env, repoRoot });
     process.exit(exitCode);
   }
   if (firstRaw === 'update' || firstRaw === 'check') {
@@ -286,6 +296,7 @@ async function main() {
       'orca',
       'ui',
       'service',
+      'ball',
       'capabilities',
       'update',
       'check',

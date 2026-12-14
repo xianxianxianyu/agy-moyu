@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { getBallSummary } from './ball-cli.mjs';
 import { resolveDefaultVaultRoot } from './capabilities.mjs';
 import { resolveConfigFilePath } from './remote-forward.mjs';
 import {
@@ -268,6 +269,7 @@ export function getCliStatus({ env = process.env, platform = process.platform, r
   const vault = resolveDefaultVaultRoot(env);
   const service = inspectLocalServiceSummary({ platform, env });
   const updater = getUpdaterSummary({ repoRoot, env, platform });
+  const ball = getBallSummary({ env, platform, repoRoot });
 
   const next =
     mode === 'remote'
@@ -285,6 +287,7 @@ export function getCliStatus({ env = process.env, platform = process.platform, r
     configFile,
     service,
     updater,
+    ball,
     next,
   };
 }
@@ -362,6 +365,11 @@ function printStatusHuman(status) {
     console.log(
       `  Auto-update: ${u.enabled ? `enabled (${u.intervalSec}s)` : 'disabled'} · ${u.branch || '?'}@${u.currentSha || '?'} [${u.lastStatus}]`
     );
+  }
+  if (status.ball) {
+    const b = status.ball;
+    const ballState = b.running ? `running (PID ${b.pid})` : b.installed ? 'stopped' : 'not installed';
+    console.log(`  Moyu Ball:   ${ballState} · ${b.shortcut} -> ${b.hubUrl}`);
   }
   console.log(`  Next:        ${status.next}`);
 }

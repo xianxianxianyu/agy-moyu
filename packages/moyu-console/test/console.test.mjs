@@ -630,6 +630,9 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(settingsSlice, /id="settings-updater-section"/);
     assert.match(settingsSlice, /自动更新/);
     assert.match(settingsSlice, /id="settings-updater-card"/);
+    assert.match(settingsSlice, /id="settings-ball-section"/);
+    assert.match(settingsSlice, /桌面悬浮球/);
+    assert.match(settingsSlice, /id="settings-ball-card"/);
 
     // No topbar, no Home view, no focus UI anywhere in HTML
     assert.doesNotMatch(html, /class="topbar"|id="view-home"|id="home-recent-vaults"|id="home-plugin-grid"|id="home-playbook-strip"/);
@@ -691,6 +694,13 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(appJs, /btn-updater-check/);
     assert.match(appJs, /btn-updater-apply/);
     assert.match(appJs, /moyu update auto enable/);
+    assert.match(appJs, /\/api\/ball\/status/);
+    assert.match(appJs, /\/api\/ball\/start/);
+    assert.match(appJs, /\/api\/ball\/stop/);
+    assert.match(appJs, /ball-running-toggle/);
+    assert.match(appJs, /btn-ball-preview-quick/);
+    assert.match(appJs, /预览快选模式/);
+    assert.match(appJs, /moyu ball start/);
   });
 
   it("mounts the REAL interactive pstack Studio under /studio/pstack/ alongside pele and focus plugin APIs", async () => {
@@ -1283,6 +1293,13 @@ describe("packages/moyu-console local server & API", () => {
         body: JSON.stringify({ enabled: false }),
       });
       assert.equal(unauthUpdater.status, 401);
+
+      const unauthBall = await fetch(`${authServer.url}/api/ball/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ shortcut: "Alt+P" }),
+      });
+      assert.equal(unauthBall.status, 401);
 
       // Valid Bearer token succeeds everywhere
       const authHeaders = {
@@ -2117,6 +2134,118 @@ describe("public/markdown.js renderEvidenceMarkdown & XSS safety", () => {
       assert.equal(chkJson.currentSha, staged.meta.currentSha);
       assert.equal(chkJson.lastStatus, "up-to-date");
     } finally {
+      await srv.close();
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("exposes /api/ball/{status,config,start,stop} with isolated MOYU_HOME and hermetic MOYU_BALL_BIN", async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "moyu-console-ball-"));
+    const homeDir = path.join(tmp, "home");
+    const moyuHome = path.join(tmp, "moyu-home");
+    const svcDir = path.join(tmp, "LaunchAgents");
+    const vaultRoot = path.join(tmp, "vault");
+    const mockBin = path.join(tmp, "mock-ball-bin");
+    let startedPid = null;
+
+    await mkdir(homeDir, { recursive: true });
+    await mkdir(moyuHome, { recursive: true });
+    await mkdir(vaultRoot, { recursive: true });
+    await writeFile(
+      path.join(moyuHome, "config.json"),
+      JSON.stringify({ remote: "https://mac-mini.tail999.ts.net:3847" }),
+      "utf8"
+    );
+    await writeFile(
+      mockBin,
+      [
+        `#!${process.execPath}`,
+        `process.on('SIGTERM', () => process.exit(0));`,
+        `setInterval(() => {}, 1000);`,
+      ].join("\n"),
+      { mode: 0o755 }
+    );
+
+    const ballEnv = {
+      ...process.env,
+      HOME: homeDir,
+      MOYU_HOME: moyuHome,
+      MOYU_BALL_BIN: mockBin,
+    };
+    delete ballEnv.MOYU_CONFIG_FILE;
+
+    const srv = await createConsoleServer({
+      vaultRoot,
+      repoRoot: REPO_ROOT,
+      ballEnv,
+      ballServiceDir: svcDir,
+      port: 0,
+      host: "127.0.0.1",
+      watch: false,
+    });
+
+    try {
+      // 1. GET /api/ball/status inherits remote Tailnet URL cleanly
+      const st0 = await (await fetch(`${srv.url}/api/ball/status`)).json();
+      assert.equal(st0.ok, true);
+      assert.equal(st0.installed, true);
+      assert.equal(st0.running, false);
+      assert.equal(st0.hubUrl, "https://mac-mini.tail999.ts.net:3847");
+      assert.equal(st0.hubSource, "remote");
+      assert.equal(st0.shortcut, "Alt+P");
+
+      // 2. POST /api/ball/config updates shortcut & autoStart without losing remote
+      const cfgRes = await fetch(`${srv.url}/api/ball/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ shortcut: "Alt+Space", autoStart: true }),
+      });
+      assert.equal(cfgRes.status, 200);
+      const cfgJson = await cfgRes.json();
+      assert.equal(cfgJson.shortcut, "Alt+Space");
+      assert.equal(cfgJson.autoStart, true);
+      assert.equal(cfgJson.hubUrl, "https://mac-mini.tail999.ts.net:3847");
+
+      // Invalid config returns 400
+      const badRes = await fetch(`${srv.url}/api/ball/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hubUrl: "ftp://invalid" }),
+      });
+      assert.equal(badRes.status, 400);
+
+      // 3. POST /api/ball/start & POST /api/ball/stop
+      const startRes = await (
+        await fetch(`${srv.url}/api/ball/start`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        })
+      ).json();
+      assert.equal(startRes.ok, true);
+      assert.equal(startRes.running, true);
+      assert.ok(Number.isInteger(startRes.pid) && startRes.pid > 0);
+      startedPid = startRes.pid;
+
+      const stopRes = await (
+        await fetch(`${srv.url}/api/ball/stop`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        })
+      ).json();
+      assert.equal(stopRes.ok, true);
+      assert.equal(stopRes.running, false);
+      assert.equal(stopRes.stoppedPid, startedPid);
+      startedPid = null;
+    } finally {
+      if (startedPid) {
+        try {
+          process.kill(startedPid, "SIGKILL");
+        } catch {
+          // ignore
+        }
+      }
       await srv.close();
       await rm(tmp, { recursive: true, force: true });
     }

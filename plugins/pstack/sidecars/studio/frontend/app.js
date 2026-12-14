@@ -6,7 +6,11 @@
  * clean drill-down on narrow Auxiliary Side Panes (<680px).
  */
 
-import { composePrompt } from '/shared/prompt-composer.mjs';
+import {
+  composePrompt,
+  composeQuickNodePrompt,
+  composeQuickPlaybookPrompt,
+} from '/shared/prompt-composer.mjs';
 import { renderFlowchartSvg, toMermaidCode } from '/shared/flowchart-svg.mjs';
 import {
   extractUserGoalFromMarkdown,
@@ -90,6 +94,8 @@ const SETTINGS_TABS = [
 
 const urlParams = new URLSearchParams(window.location.search);
 const isMoyuEmbed = urlParams.get('embed') === 'moyu';
+const isQuickMode = urlParams.get('mode') === 'quick';
+const isTauriShell = urlParams.get('shell') === 'tauri';
 const initialThemeParam = urlParams.get('theme');
 const initialPlaybookParam = urlParams.get('playbook');
 const initialSkillParam = urlParams.get('skill');
@@ -97,6 +103,12 @@ const initialPrincipleParam = urlParams.get('principle');
 
 if (isMoyuEmbed) {
   document.documentElement.setAttribute('data-embed', 'moyu');
+}
+if (isQuickMode) {
+  document.documentElement.setAttribute('data-mode', 'quick');
+}
+if (isTauriShell) {
+  document.documentElement.setAttribute('data-shell', 'tauri');
 }
 
 function loadSavedLaunchMode() {
@@ -164,7 +176,7 @@ function saveLocalUsage(usage) {
 
 const initialUiPrefs = loadLocalUiPrefs();
 const resolvedInitialThemeMode =
-  isMoyuEmbed && initialThemeParam
+  (isMoyuEmbed || isQuickMode) && initialThemeParam
     ? initialThemeParam === 'dark'
       ? 'dark'
       : 'light'
@@ -229,6 +241,12 @@ const state = {
   // Source Markdown / Flowchart Lightbox Modal
   canvasZoom: 100, // 75..140
   modal: null, // { kind: 'source'|'flowchart', title?, relPath?, content?, loading?, graph? }
+
+  // Quick-copy floating ball mode (`?mode=quick`)
+  quickFilter: '',
+  quickPinned: false,
+  copiedNodeId: null,
+  copiedPlaybookFlash: false,
 };
 
 function esc(val) {
@@ -591,6 +609,60 @@ function renderSkillPillWithHoverCard(s) {
 
 function mountShell() {
   const root = document.getElementById('studio-root');
+  if (isQuickMode) {
+    root.innerHTML = `
+      <div id="workspace-grid" class="workspace quick-workspace">
+        <aside class="sidebar quick-sidebar">
+          <div class="quick-search-box">
+            <div class="search-wrap quick-search-wrap">
+              <svg class="search-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <circle cx="7" cy="7" r="4.5"></circle>
+                <path d="M10.4 10.4 13.8 13.8" stroke-linecap="round"></path>
+              </svg>
+              <input
+                id="quick-search-input"
+                type="search"
+                class="search-input quick-search-input"
+                placeholder="搜索 Playbook…"
+                autocomplete="off"
+                spellcheck="false"
+                aria-label="搜索 Playbook"
+              />
+              <button
+                id="quick-search-clear"
+                type="button"
+                class="search-clear hidden"
+                data-action="clear-quick-search"
+                title="清空搜索"
+              >×</button>
+            </div>
+          </div>
+          <div id="sidebar-list" class="nav-list quick-nav-list"></div>
+        </aside>
+
+        <main id="stage-scroll" class="stage quick-stage">
+          <div id="stage-region" class="stage-inner quick-stage-inner"></div>
+        </main>
+      </div>
+
+      <div id="toast-el" class="toast hidden"></div>
+    `;
+
+    const searchInput = document.getElementById('quick-search-input');
+    const clearBtn = document.getElementById('quick-search-clear');
+    if (searchInput) {
+      searchInput.addEventListener('input', (ev) => {
+        state.quickFilter = ev.target.value || '';
+        if (clearBtn) clearBtn.classList.toggle('hidden', !state.quickFilter.trim());
+        renderSidebarList();
+      });
+    }
+
+    root.addEventListener('click', handleDelegatedClick);
+    window.addEventListener('keydown', handleGlobalKeydown);
+    return;
+  }
+
   const pbCount = state.catalog?.counts?.playbooks || 26;
   const skCount = state.catalog?.counts?.skills || 37;
   const prCount = state.catalog?.counts?.principles || 24;
@@ -736,10 +808,28 @@ function renderNavRow({ navKey, action, id, title, enLabel, active, origin = '' 
   `;
 }
 
+function matchesQuickFilter(pb, query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return true;
+  const hay = [pb.id, pb.titleZh, pb.titleEn, pb.shortDesc, pb.whenToUse]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  return hay.includes(q);
+}
+
 function renderGroupedPlaybooks() {
   const cat = state.catalog;
   const order = ['debug', 'build', 'understand', 'design', 'verify', 'autopilot'];
   const chunks = [];
+  const filterQuery = isQuickMode ? state.quickFilter : '';
+  const sourcePlaybooks = filterQuery.trim()
+    ? cat.playbooks.filter((p) => matchesQuickFilter(p, filterQuery))
+    : cat.playbooks;
+
+  if (sourcePlaybooks.length === 0) {
+    return `<div class="empty-list">未找到匹配的 Playbook</div>`;
+  }
 
   const renderPb = (pb) => {
     const navKey = `playbook:${pb.id}`;
@@ -759,7 +849,7 @@ function renderGroupedPlaybooks() {
   };
 
   const used = sortByUsageDesc(
-    cat.playbooks.filter((p) => getPlaybookUsage(p.id) > 0),
+    sourcePlaybooks.filter((p) => getPlaybookUsage(p.id) > 0),
     (p) => getPlaybookUsage(p.id)
   );
   const usedIds = new Set(used.map((p) => p.id));
@@ -769,13 +859,13 @@ function renderGroupedPlaybooks() {
     for (const pb of used) chunks.push(renderPb(pb));
   }
 
-  const unusedCustom = cat.playbooks.filter((p) => p.origin === 'custom' && !usedIds.has(p.id));
+  const unusedCustom = sourcePlaybooks.filter((p) => p.origin === 'custom' && !usedIds.has(p.id));
   if (unusedCustom.length > 0) {
     chunks.push(`<div class="group-heading">自定义流程 Custom</div>`);
     for (const pb of unusedCustom) chunks.push(renderPb(pb));
   }
 
-  const unusedAuthoredBuiltin = cat.playbooks.filter(
+  const unusedAuthoredBuiltin = sourcePlaybooks.filter(
     (p) => p.origin !== 'custom' && p.author && p.author !== 'poteto' && !usedIds.has(p.id)
   );
   if (unusedAuthoredBuiltin.length > 0) {
@@ -791,7 +881,7 @@ function renderGroupedPlaybooks() {
   }
 
   for (const scId of order) {
-    const items = cat.playbooks.filter(
+    const items = sourcePlaybooks.filter(
       (p) =>
         p.origin !== 'custom' &&
         (!p.author || p.author === 'poteto') &&
@@ -809,9 +899,68 @@ function renderGroupedPlaybooks() {
 // Right Stage Rendering (Header + Visual Pipeline + Direct Composer)
 // ---------------------------------------------------------------------------
 
+function renderQuickPlaybookStage(pb) {
+  if (!pb) return `<div class="empty-list">暂无可用 Playbook</div>`;
+  const hasGraph = Boolean(pb.graph && Array.isArray(pb.graph.rows));
+  const svgHtml = hasGraph
+    ? renderFlowchartSvg(pb.graph, {
+        activeTokens: new Set(),
+        activeNodeId: null,
+        quickCopy: true,
+        copiedNodeId: state.copiedNodeId || '',
+      })
+    : '';
+
+  return `
+    <header class="quick-stage-header">
+      <div class="quick-stage-title-group">
+        <button type="button" class="mobile-back-btn quick-mobile-back" data-action="mobile-back">← 列表</button>
+        <h1 class="quick-stage-title">${esc(pb.titleZh)}</h1>
+        <span class="quick-stage-slug">${esc(pb.id)}</span>
+        <span class="quick-stage-hint">点击节点直接复制</span>
+      </div>
+      <div class="quick-stage-actions">
+        <button
+          type="button"
+          class="quick-head-btn ${state.quickPinned ? 'active' : ''}"
+          data-action="toggle-quick-pin"
+          aria-pressed="${state.quickPinned ? 'true' : 'false'}"
+          title="固定面板（复制后不自动收起）"
+        >
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M9.8 2.4 13.6 6.2 12 7.8l-.6-.6-2.8 2.8.5 2-.9.9-2.4-2.4-2.8 2.8-.6-.6 2.8-2.8-2.4-2.4.9-.9 2 .5L8.8 4.2l-.6-.6 1.6-1.2Z" stroke-linejoin="round"></path>
+          </svg>
+          <span>${state.quickPinned ? '已固定' : '固定'}</span>
+        </button>
+        <button
+          type="button"
+          class="quick-head-btn quick-copy-all-btn ${state.copiedPlaybookFlash ? 'copied' : ''}"
+          data-action="quick-copy-playbook"
+          data-id="${esc(pb.id)}"
+          title="复制整条 Playbook 的精简执行 Prompt"
+        >${state.copiedPlaybookFlash ? '✓ 已复制流程' : '复制整条流程'}</button>
+      </div>
+    </header>
+
+    <section class="fc-canvas-surface quick-canvas-surface" aria-label="快速复制流程图">
+      ${
+        hasGraph
+          ? `<div class="fc-canvas-scroll quick-canvas-scroll"><div class="fc-svg-stage quick-svg-stage">${svgHtml}</div></div>`
+          : `<div class="empty-list">该 Playbook 暂无可视化流程图</div>`
+      }
+    </section>
+  `;
+}
+
 function renderStageRegion() {
   const el = document.getElementById('stage-region');
   if (!el || !state.catalog) return;
+
+  if (isQuickMode) {
+    const pb = findPlaybook(state.primary.id) || state.catalog.playbooks[0];
+    el.innerHTML = renderQuickPlaybookStage(pb);
+    return;
+  }
 
   const fallbackAttr = state.catalog.plugin?.defaultAttribution || null;
 
@@ -2855,6 +3004,60 @@ async function copyTextRaw(text, okMsg) {
   }
 }
 
+let copiedFlashTimer = null;
+let copiedPlaybookTimer = null;
+
+function recordQuickPlaybookUsage(playbookId) {
+  if (!playbookId) return;
+  state.usage.playbooks[playbookId] = (state.usage.playbooks[playbookId] || 0) + 1;
+  saveLocalUsage(state.usage);
+  renderSidebarList();
+  void apiFetch('/api/usage/record', {
+    method: 'POST',
+    body: JSON.stringify({ playbookId }),
+  })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      if (data?.usage) {
+        state.usage = data.usage;
+        saveLocalUsage(state.usage);
+        renderSidebarList();
+      }
+    })
+    .catch(() => {});
+}
+
+function notifyBallCopied({ playbookId, nodeId = null, text = '' }) {
+  const payload = {
+    type: 'moyu-ball-copied',
+    playbookId,
+    nodeId,
+    text,
+    pinned: Boolean(state.quickPinned),
+  };
+  try {
+    window.parent?.postMessage(payload, '*');
+  } catch {
+    // Ignore cross-origin frame restrictions
+  }
+  try {
+    window.dispatchEvent(new CustomEvent('ball:copied', { detail: payload }));
+  } catch {
+    // Ignore
+  }
+  if (!state.quickPinned && window.__TAURI__?.core?.invoke) {
+    setTimeout(() => {
+      try {
+        Promise.resolve(
+          window.__TAURI__.core.invoke('ball_notify_copied', { playbookId, nodeId })
+        ).catch(() => {});
+      } catch {
+        // Ignore Tauri invoke failures
+      }
+    }, 260);
+  }
+}
+
 async function copyPrompt() {
   const text = getEffectivePrompt();
   await copyTextRaw(text, '已复制指令，可粘贴到对话框并继续 @文件');
@@ -3200,12 +3403,73 @@ function handleDelegatedClick(e) {
       showToast('已取消节点定位，恢复执行完整 Playbook');
       break;
     }
+    case 'clear-quick-search': {
+      state.quickFilter = '';
+      const inp = document.getElementById('quick-search-input');
+      const clr = document.getElementById('quick-search-clear');
+      if (inp) {
+        inp.value = '';
+        inp.focus();
+      }
+      if (clr) clr.classList.add('hidden');
+      renderSidebarList();
+      break;
+    }
+    case 'toggle-quick-pin': {
+      state.quickPinned = !state.quickPinned;
+      renderStageRegion();
+      if (window.__TAURI__?.core?.invoke) {
+        try {
+          Promise.resolve(
+            window.__TAURI__.core.invoke('ball_set_pinned', { pinned: state.quickPinned })
+          ).catch(() => {});
+        } catch {
+          // Ignore Tauri invoke failure
+        }
+      }
+      showToast(state.quickPinned ? '已固定面板（复制后不自动收起）' : '已取消固定（复制后自动收起）', 1800);
+      break;
+    }
+    case 'quick-copy-playbook': {
+      const pb = findPlaybook(target.dataset.id || state.primary.id);
+      const res = composeQuickPlaybookPrompt(pb, { lang: state.lang });
+      if (!pb || !res) break;
+      const preview = res.prompt.split('\n')[0].slice(0, 42);
+      void copyTextRaw(res.prompt, `✓ 已复制「${pb.titleZh}」整条流程 · ${preview}`);
+      state.copiedPlaybookFlash = true;
+      clearTimeout(copiedPlaybookTimer);
+      copiedPlaybookTimer = setTimeout(() => {
+        state.copiedPlaybookFlash = false;
+        renderStageRegion();
+      }, 1400);
+      renderStageRegion();
+      recordQuickPlaybookUsage(pb.id);
+      notifyBallCopied({ playbookId: pb.id, nodeId: null, text: res.prompt });
+      break;
+    }
     case 'select-graph-node': {
       const nodeId = target.dataset.nodeId || '';
       if (!nodeId || state.primary.type !== 'playbook') break;
       const pb = findPlaybook(state.primary.id);
       const node = findGraphNode(pb, nodeId);
       if (!node) break;
+
+      if (isQuickMode) {
+        const res = composeQuickNodePrompt(pb, nodeId, { lang: state.lang });
+        if (!res) break;
+        const preview = res.prompt.replace(/\s+/g, ' ').slice(0, 44);
+        void copyTextRaw(res.prompt, `✓ 已复制「${res.label}」· ${preview}`);
+        state.copiedNodeId = nodeId;
+        clearTimeout(copiedFlashTimer);
+        copiedFlashTimer = setTimeout(() => {
+          state.copiedNodeId = null;
+          renderStageRegion();
+        }, 1500);
+        renderStageRegion();
+        recordQuickPlaybookUsage(pb.id);
+        notifyBallCopied({ playbookId: pb.id, nodeId, text: res.prompt });
+        break;
+      }
 
       if (state.activeNodeId === nodeId) {
         state.activeNodeId = null;
@@ -3398,6 +3662,25 @@ function handleDelegatedClick(e) {
 }
 
 function handleGlobalKeydown(e) {
+  if (isQuickMode && e.key === 'Escape') {
+    if (state.quickFilter.trim()) {
+      state.quickFilter = '';
+      const inp = document.getElementById('quick-search-input');
+      const clr = document.getElementById('quick-search-clear');
+      if (inp) inp.value = '';
+      if (clr) clr.classList.add('hidden');
+      renderSidebarList();
+      return;
+    }
+    if (window.__TAURI__?.core?.invoke) {
+      try {
+        Promise.resolve(window.__TAURI__.core.invoke('ball_hide_quick')).catch(() => {});
+      } catch {
+        // Ignore
+      }
+    }
+    return;
+  }
   if (isMoyuEmbed && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     window.parent?.postMessage({ type: 'moyu-open-search' }, '*');
@@ -3507,7 +3790,7 @@ async function init() {
 
   // Hydrate persisted UI preferences & usage counters from user store
   if (state.catalog?.settings?.ui) {
-    if (!isMoyuEmbed || !initialThemeParam) {
+    if (!(isMoyuEmbed || isQuickMode) || !initialThemeParam) {
       state.themeMode = state.catalog.settings.ui.themeMode || state.themeMode;
     }
     state.fontFamily = state.catalog.settings.ui.fontFamily || state.fontFamily;
@@ -3528,10 +3811,14 @@ async function init() {
 
   if (initialPlaybookParam && findPlaybook(initialPlaybookParam)) {
     applyExternalSelection('playbook', initialPlaybookParam);
-  } else if (initialSkillParam && findSkill(initialSkillParam)) {
+  } else if (!isQuickMode && initialSkillParam && findSkill(initialSkillParam)) {
     applyExternalSelection('skill', initialSkillParam);
-  } else if (initialPrincipleParam && findPrinciple(initialPrincipleParam)) {
+  } else if (!isQuickMode && initialPrincipleParam && findPrinciple(initialPrincipleParam)) {
     applyExternalSelection('principle', initialPrincipleParam);
+  }
+
+  if (isQuickMode) {
+    return;
   }
 
   void resolveProjectId();

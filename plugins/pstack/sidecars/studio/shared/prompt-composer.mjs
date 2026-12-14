@@ -243,3 +243,128 @@ function skHasCleanExample(skillId, skillMap) {
   const sk = skillMap.get(skillId);
   return Boolean(sk && sk.examplePrompt);
 }
+
+/**
+ * Builds a concise, high-signal, paste-ready prompt for a single flowchart node
+ * in Moyu Ball quick-copy mode (`?mode=quick`).
+ */
+export function composeQuickNodePrompt(pb, nodeId, { lang = 'zh' } = {}) {
+  if (!pb?.graph || !nodeId) return null;
+  const allNodes = [];
+  for (const row of pb.graph.rows || []) {
+    for (const n of row) allNodes.push(n);
+  }
+  const nodeMap = new Map(allNodes.map((n) => [n.id, n]));
+  const node = nodeMap.get(nodeId);
+  if (!node) return null;
+
+  const isEn = lang === 'en';
+  const pbLabel = pb.titleEn && pb.titleZh && !isEn
+    ? `${pb.titleEn}（${pb.titleZh}）`
+    : pb.titleEn || pb.titleZh || pb.id;
+  const mounts = Array.isArray(node.mounts) ? node.mounts : [];
+  const lines = [];
+
+  if (node.type === 'decision') {
+    lines.push(
+      isEn
+        ? `/poteto-mode Evaluate decision "${node.label}" in **${pbLabel}**:`
+        : `/poteto-mode 按 **${pbLabel}** 评估判断节点「${node.label}」：`
+    );
+    const outEdges = (pb.graph.edges || []).filter((e) => e.from === node.id);
+    const branchDesc = outEdges
+      .map((e) => {
+        const dst = nodeMap.get(e.to);
+        if (!dst) return '';
+        const dstMounts =
+          Array.isArray(dst.mounts) && dst.mounts.length > 0 ? ` (${dst.mounts.join(', ')})` : '';
+        return e.label ? `${e.label} → ${dst.label}${dstMounts}` : `${dst.label}${dstMounts}`;
+      })
+      .filter(Boolean);
+    if (branchDesc.length > 0) {
+      lines.push(
+        isEn ? `- Branches: ${branchDesc.join('; ')}` : `- 分支去向：${branchDesc.join('；')}`
+      );
+    }
+  } else if (node.type === 'subroutine') {
+    lines.push(
+      isEn
+        ? `/poteto-mode Run subroutine "${node.label}" in **${pbLabel}**:`
+        : `/poteto-mode 按 **${pbLabel}** 切入子流程「${node.label}」：`
+    );
+    if (node.sub) {
+      lines.push(isEn ? `- Detail: ${node.sub}` : `- 节点要点：${node.sub}`);
+    }
+    if (node.targetPlaybook) {
+      lines.push(
+        isEn
+          ? `- Sub-playbook: \`moyu playbook get ${node.targetPlaybook}\``
+          : `- 子流程剧本：\`moyu playbook get ${node.targetPlaybook}\``
+      );
+    }
+  } else {
+    lines.push(
+      isEn
+        ? `/poteto-mode Execute step "${node.label}" of **${pbLabel}**:`
+        : `/poteto-mode 按 **${pbLabel}** 推进节点「${node.label}」：`
+    );
+    if (node.sub) {
+      lines.push(isEn ? `- Detail: ${node.sub}` : `- 节点要点：${node.sub}`);
+    }
+  }
+
+  if (mounts.length > 0) {
+    lines.push(
+      isEn
+        ? `- Skills / Principles: ${mounts.join(', ')}`
+        : `- 联动技能/原则：${mounts.join('、')}`
+    );
+  }
+  lines.push(
+    isEn ? `- Playbook: \`moyu playbook get ${pb.id}\`` : `- 完整剧本：\`moyu playbook get ${pb.id}\``
+  );
+
+  return {
+    prompt: lines.join('\n'),
+    label: node.label,
+    nodeType: node.type || 'step',
+    mounts,
+  };
+}
+
+/**
+ * Builds a concise, paste-ready prompt for an entire Playbook in `?mode=quick`.
+ */
+export function composeQuickPlaybookPrompt(pb, { lang = 'zh' } = {}) {
+  if (!pb) return null;
+  const isEn = lang === 'en';
+  const pbLabel = pb.titleEn && pb.titleZh && !isEn
+    ? `${pb.titleEn}（${pb.titleZh}）`
+    : pb.titleEn || pb.titleZh || pb.id;
+  const lines = [
+    isEn
+      ? `/poteto-mode Run **${pbLabel}** (\`moyu playbook get ${pb.id}\`):`
+      : `/poteto-mode 请按 **${pbLabel}**（\`moyu playbook get ${pb.id}\`）执行：`,
+  ];
+  if (pb.whenToUse) {
+    lines.push(isEn ? `- Scope: ${pb.whenToUse}` : `- 适用场景：${pb.whenToUse}`);
+  }
+  const stepLabels = [];
+  for (const row of pb.graph?.rows || []) {
+    for (const n of row) {
+      if (n.label) stepLabels.push(n.label);
+    }
+  }
+  if (stepLabels.length > 0) {
+    lines.push(
+      isEn ? `- Steps: ${stepLabels.join(' -> ')}` : `- 关键步骤：${stepLabels.join(' → ')}`
+    );
+  }
+  if (pb.deliverable) {
+    lines.push(isEn ? `- Deliverable: ${pb.deliverable}` : `- 交付结果：${pb.deliverable}`);
+  }
+  return {
+    prompt: lines.join('\n'),
+    label: pb.titleZh || pb.titleEn || pb.id,
+  };
+}

@@ -13,6 +13,15 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 
 import { createConsoleServer } from '../../packages/moyu-console/server.mjs';
 import {
+  BALL_LAUNCHD_LABEL,
+  BALL_LINUX_DESKTOP_FILE,
+  BALL_WINDOWS_STARTUP_FILE,
+  buildBallLaunchAgentPlist,
+  buildBallLinuxDesktopEntry,
+  buildBallWindowsStartupScript,
+  resolveBallHubUrl,
+} from '../lib/ball-cli.mjs';
+import {
   buildLaunchAgentPlist,
   buildSystemdUnit,
   DEFAULT_SERVICE_LABEL,
@@ -233,7 +242,7 @@ describe('moyu bin alias & capabilities manifest', () => {
       assert.deepEqual(cap.aliases, ['moyu', 'agy-moyu']);
       assert.equal(cap.default_vault_root, customVaultRoot);
       assert.equal(cap.vault_root_source, 'env');
-      for (const cmd of ['recall', 'ui', 'search', 'qgraph', 'pele', 'brief', 'orca', 'capabilities', 'doctor', 'install']) {
+      for (const cmd of ['recall', 'ui', 'ball', 'search', 'qgraph', 'pele', 'brief', 'orca', 'capabilities', 'doctor', 'install']) {
         assert.ok(cap.commands[cmd], `capabilities.commands missing ${cmd}`);
       }
       assert.equal(cap.runtime.web_console, true);
@@ -1246,6 +1255,7 @@ describe('moyu agent ergonomics (help --agent, Error-as-Hint fix, install CLI bi
         'moyu status',
         'moyu ui',
         'moyu service',
+        'moyu ball',
       ]) {
         assert.ok(text.includes(needle), `Agent help missing ${needle}`);
       }
@@ -2890,6 +2900,275 @@ describe('moyu safe auto-update kernel, OS daemon & CLI background hook', () => 
       });
       assert.notEqual(badInterval.status, 0);
     } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('moyu ball multi-platform companion CLI', () => {
+  it('resolves hubUrl precedence and generates valid macOS/Linux/Windows autostart entries', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-ball-precedence-'));
+    try {
+      const moyuHome = path.join(tmp, 'moyu-home');
+      const cfgPath = path.join(moyuHome, 'config.json');
+      mkdirSync(moyuHome, { recursive: true });
+
+      const cleanEnv = { HOME: path.join(tmp, 'home'), MOYU_HOME: moyuHome };
+      assert.deepEqual(resolveBallHubUrl({ env: cleanEnv }), {
+        hubUrl: 'http://127.0.0.1:3847',
+        hubSource: 'local-default',
+      });
+
+      writeFileSync(cfgPath, JSON.stringify({ remote: 'https://hub.tail.ts.net:3847' }), 'utf8');
+      assert.deepEqual(resolveBallHubUrl({ env: cleanEnv }), {
+        hubUrl: 'https://hub.tail.ts.net:3847',
+        hubSource: 'remote',
+      });
+
+      assert.deepEqual(
+        resolveBallHubUrl({ env: { ...cleanEnv, MOYU_REMOTE: 'https://env-remote.ts.net:3847' } }),
+        { hubUrl: 'https://env-remote.ts.net:3847', hubSource: 'remote-env' }
+      );
+
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          remote: 'https://hub.tail.ts.net:3847',
+          ball: { hubUrl: 'http://127.0.0.1:3999' },
+        }),
+        'utf8'
+      );
+      assert.deepEqual(resolveBallHubUrl({ env: cleanEnv }), {
+        hubUrl: 'http://127.0.0.1:3999',
+        hubSource: 'ball-config',
+      });
+      assert.deepEqual(
+        resolveBallHubUrl({ env: { ...cleanEnv, MOYU_BALL_HUB_URL: 'http://127.0.0.1:3888' } }),
+        { hubUrl: 'http://127.0.0.1:3888', hubSource: 'env' }
+      );
+      assert.deepEqual(
+        resolveBallHubUrl({
+          explicitUrl: 'https://override.ts.net:3847/',
+          env: { ...cleanEnv, MOYU_BALL_HUB_URL: 'http://127.0.0.1:3888' },
+        }),
+        { hubUrl: 'https://override.ts.net:3847', hubSource: 'flag' }
+      );
+
+      const plist = buildBallLaunchAgentPlist({
+        binaryPath: '/tmp/moyu-ball',
+        hubUrl: 'https://hub.tail.ts.net:3847',
+        shortcut: 'Alt+P',
+        moyuHome,
+        homeDir: cleanEnv.HOME,
+      });
+      assert.match(plist, new RegExp(`<string>${BALL_LAUNCHD_LABEL}</string>`));
+      assert.match(plist, /<key>MOYU_BALL_HUB_URL<\/key>\s*<string>https:\/\/hub\.tail\.ts\.net:3847<\/string>/);
+
+      const desktop = buildBallLinuxDesktopEntry({
+        binaryPath: '/opt/moyu/moyu-ball',
+        hubUrl: 'http://127.0.0.1:3847',
+        shortcut: 'Alt+P',
+        moyuHome,
+      });
+      assert.match(desktop, /\[Desktop Entry\]/);
+      assert.match(desktop, /MOYU_BALL_HUB_URL="http:\/\/127\.0\.0\.1:3847"/);
+
+      const winCmd = buildBallWindowsStartupScript({
+        binaryPath: 'C:\\moyu\\moyu-ball.exe',
+        hubUrl: 'http://127.0.0.1:3847',
+        shortcut: 'Alt+P',
+        moyuHome,
+      });
+      assert.match(winCmd, /set "MOYU_BALL_HUB_URL=http:\/\/127\.0\.0\.1:3847"/);
+      assert.match(winCmd, /start "" "C:\\moyu\\moyu-ball\.exe"/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('supports hermetic status, start, stop, enable, disable, build & status summary via MOYU_BALL_BIN and --service-dir', async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-ball-cli-'));
+    let spawnedPid = null;
+    try {
+      const homeDir = path.join(tmp, 'home');
+      const moyuHome = path.join(tmp, 'moyu-home');
+      const svcDir = path.join(tmp, 'autostart');
+      const emptyPathDir = path.join(tmp, 'empty-bin');
+      const mockEnvDump = path.join(tmp, 'mock-env.json');
+      const mockBin = path.join(tmp, 'mock-moyu-ball');
+      mkdirSync(homeDir, { recursive: true });
+      mkdirSync(moyuHome, { recursive: true });
+      mkdirSync(emptyPathDir, { recursive: true });
+
+      // Write a fast POSIX shell mock executable that records env & sleeps cleanly until SIGTERM
+      writeFileSync(
+        mockBin,
+        [
+          '#!/bin/sh',
+          `printf '{"MOYU_HOME":"%s","MOYU_BALL_HUB_URL":"%s","MOYU_BALL_SHORTCUT":"%s","pid":%s}' "$MOYU_HOME" "$MOYU_BALL_HUB_URL" "$MOYU_BALL_SHORTCUT" "$$" > ${JSON.stringify(mockEnvDump)}`,
+          'sleep 30 &',
+          'child=$!',
+          "trap 'kill $child 2>/dev/null; exit 0' TERM INT",
+          'wait $child',
+        ].join('\n'),
+        { mode: 0o755 }
+      );
+
+      const baseEnv = {
+        ...process.env,
+        HOME: homeDir,
+        MOYU_HOME: moyuHome,
+      };
+      delete baseEnv.MOYU_CONFIG_FILE;
+      delete baseEnv.MOYU_BALL_BIN;
+      delete baseEnv.MOYU_BALL_HUB_URL;
+      delete baseEnv.MOYU_REMOTE;
+
+      // 1. Without binary: status shows installed=false, start gives actionable Error-as-Hint JSON
+      const stUninstalled = spawnSync(
+        process.execPath,
+        [cliPath, 'ball', 'status', '--service-dir', svcDir, '--json'],
+        { encoding: 'utf8', env: baseEnv }
+      );
+      assert.equal(stUninstalled.status, 0, stUninstalled.stderr);
+      const stUninstalledJson = JSON.parse(stUninstalled.stdout);
+      assert.equal(stUninstalledJson.ok, true);
+      assert.equal(stUninstalledJson.installed, false);
+      assert.equal(stUninstalledJson.running, false);
+      assert.equal(stUninstalledJson.hubUrl, 'http://127.0.0.1:3847');
+
+      const startMissing = spawnSync(process.execPath, [cliPath, 'ball', 'start', '--json'], {
+        encoding: 'utf8',
+        env: baseEnv,
+      });
+      assert.equal(startMissing.status, 1);
+      const startMissingJson = JSON.parse(startMissing.stdout);
+      assert.equal(startMissingJson.ok, false);
+      assert.equal(startMissingJson.installed, false);
+      assert.match(startMissingJson.fix, /moyu ball build/);
+
+      // 2. With MOYU_BALL_BIN mock + remote Hub configured: start -> status -> moyu status -> stop
+      const cfgPath = path.join(moyuHome, 'config.json');
+      writeFileSync(cfgPath, JSON.stringify({ remote: 'https://mac-mini.tail123.ts.net:3847' }), 'utf8');
+      const binEnv = { ...baseEnv, MOYU_BALL_BIN: mockBin };
+
+      const startRes = spawnSync(
+        process.execPath,
+        [cliPath, 'ball', 'start', '--shortcut', 'Alt+Shift+P', '--json'],
+        { encoding: 'utf8', env: binEnv }
+      );
+      assert.equal(startRes.status, 0, startRes.stderr || startRes.stdout);
+      const startJson = JSON.parse(startRes.stdout);
+      assert.equal(startJson.ok, true);
+      assert.equal(startJson.running, true);
+      assert.equal(startJson.hubUrl, 'https://mac-mini.tail123.ts.net:3847');
+      assert.equal(startJson.shortcut, 'Alt+Shift+P');
+      assert.ok(Number.isInteger(startJson.pid) && startJson.pid > 0);
+      spawnedPid = startJson.pid;
+
+      // Give mock child time to start (accounts for macOS first-exec check of newly written +x files)
+      const deadline = Date.now() + 8000;
+      while (!existsSync(mockEnvDump) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      const dumped = JSON.parse(readFileSync(mockEnvDump, 'utf8'));
+      assert.equal(dumped.MOYU_BALL_HUB_URL, 'https://mac-mini.tail123.ts.net:3847');
+      assert.equal(dumped.MOYU_BALL_SHORTCUT, 'Alt+Shift+P');
+      assert.equal(dumped.MOYU_HOME, moyuHome);
+
+      const stRunning = JSON.parse(
+        spawnSync(process.execPath, [cliPath, 'ball', 'status', '--service-dir', svcDir, '--json'], {
+          encoding: 'utf8',
+          env: binEnv,
+        }).stdout
+      );
+      assert.equal(stRunning.installed, true);
+      assert.equal(stRunning.running, true);
+      assert.equal(stRunning.pid, spawnedPid);
+      assert.equal(stRunning.enabled, true);
+
+      const globalStatus = JSON.parse(
+        spawnSync(process.execPath, [cliPath, 'status', '--json'], {
+          encoding: 'utf8',
+          env: binEnv,
+        }).stdout
+      );
+      assert.equal(globalStatus.ball.installed, true);
+      assert.equal(globalStatus.ball.running, true);
+      assert.equal(globalStatus.ball.hubUrl, 'https://mac-mini.tail123.ts.net:3847');
+
+      const stopRes = JSON.parse(
+        spawnSync(process.execPath, [cliPath, 'ball', 'stop', '--json'], {
+          encoding: 'utf8',
+          env: binEnv,
+        }).stdout
+      );
+      assert.equal(stopRes.ok, true);
+      assert.equal(stopRes.running, false);
+      assert.equal(stopRes.stoppedPid, spawnedPid);
+      spawnedPid = null;
+      assert.equal(existsSync(path.join(moyuHome, 'ball.pid')), false);
+
+      // 3. enable / disable with --dry-run and isolated --service-dir (never touches host LaunchAgents)
+      const dryEnable = JSON.parse(
+        spawnSync(
+          process.execPath,
+          [cliPath, 'ball', 'enable', '--service-dir', svcDir, '--dry-run', '--json'],
+          { encoding: 'utf8', env: binEnv }
+        ).stdout
+      );
+      assert.equal(dryEnable.ok, true);
+      assert.equal(dryEnable.dryRun, true);
+      assert.equal(existsSync(dryEnable.filePath), false);
+
+      const realEnable = JSON.parse(
+        spawnSync(
+          process.execPath,
+          [cliPath, 'ball', 'enable', '--service-dir', svcDir, '--json'],
+          { encoding: 'utf8', env: binEnv }
+        ).stdout
+      );
+      assert.equal(realEnable.ok, true);
+      assert.equal(realEnable.autoStart, true);
+      assert.equal(existsSync(realEnable.filePath), true);
+
+      const expectedAutostartName =
+        process.platform === 'darwin'
+          ? `${BALL_LAUNCHD_LABEL}.plist`
+          : process.platform === 'win32'
+            ? BALL_WINDOWS_STARTUP_FILE
+            : BALL_LINUX_DESKTOP_FILE;
+      assert.equal(path.basename(realEnable.filePath), expectedAutostartName);
+
+      const realDisable = JSON.parse(
+        spawnSync(
+          process.execPath,
+          [cliPath, 'ball', 'disable', '--service-dir', svcDir, '--json'],
+          { encoding: 'utf8', env: binEnv }
+        ).stdout
+      );
+      assert.equal(realDisable.ok, true);
+      assert.equal(realDisable.removed, true);
+      assert.equal(existsSync(realEnable.filePath), false);
+
+      // 4. build reports clear guidance when cargo/rustc are absent from PATH
+      const buildRes = spawnSync(process.execPath, [cliPath, 'ball', 'build', '--json'], {
+        encoding: 'utf8',
+        env: { ...baseEnv, PATH: emptyPathDir },
+      });
+      assert.equal(buildRes.status, 1);
+      const buildJson = JSON.parse(buildRes.stdout);
+      assert.equal(buildJson.ok, false);
+      assert.equal(buildJson.toolchainReady, false);
+      assert.match(buildJson.fix, /sh\.rustup\.rs/);
+    } finally {
+      if (spawnedPid) {
+        try {
+          process.kill(spawnedPid, 'SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
       rmSync(tmp, { recursive: true, force: true });
     }
   });

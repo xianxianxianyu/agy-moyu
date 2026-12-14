@@ -1,0 +1,14 @@
+{
+  "name": "moyu-ball",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Moyu Ball cross-platform desktop floating companion (Tauri v2)",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}

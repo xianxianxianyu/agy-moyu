@@ -2942,6 +2942,71 @@ a.evidence-title:hover .evidence-ext-icon {
   flex-wrap: wrap;
 }
 
+/* Section 4: Moyu Ball Desktop Companion Card */
+.ball-card {
+  padding: 15px 18px;
+}
+
+.ball-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ball-shortcut-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ball-kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--fg-secondary);
+  font-size: 11.5px;
+  font-weight: 550;
+}
+
+.ball-hint-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--amber-soft);
+  border: 1px solid color-mix(in srgb, var(--amber) 28%, transparent);
+  color: var(--fg-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ball-hint-box code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.ball-hint-link {
+  color: var(--primary);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.ball-hint-link:hover {
+  text-decoration: underline;
+}
+
+.ball-tailnet-note {
+  color: var(--fg-secondary);
+}
+
 /* ==========================================================================
    Views 2 & 3: pstack Studio & agy-pele Gallery
    ========================================================================== */

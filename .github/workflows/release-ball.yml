@@ -1,0 +1,108 @@
+name: Release Moyu Ball
+
+on:
+  push:
+    tags:
+      - "ball-v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional Git tag name for release (e.g. ball-v0.1.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-ball:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            args: "--target aarch64-apple-darwin"
+            label: macos-arm64
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+            args: "--target x86_64-apple-darwin"
+            label: macos-x64
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            args: ""
+            label: windows-x64
+          - platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            args: ""
+            label: linux-x64
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: packages/moyu-ball/src-tauri
+
+      - name: Install Linux Tauri v2 system dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            build-essential
+
+      - name: Install Tauri CLI in packages/moyu-ball
+        working-directory: packages/moyu-ball
+        run: npm install --no-audit --no-fund
+
+      - name: Build and attach Moyu Ball release artifacts
+        if: startsWith(github.ref, 'refs/tags/ball-v') || inputs.release_tag != ''
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: packages/moyu-ball
+          tagName: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
+          releaseName: "Moyu Ball ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}"
+          releaseBody: "Cross-platform Moyu Ball floating companion installers for macOS (Apple Silicon & Intel), Windows, and Linux."
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}
+
+      - name: Build Moyu Ball bundle (workflow_dispatch dry build without tag)
+        if: "!startsWith(github.ref, 'refs/tags/ball-v') && inputs.release_tag == ''"
+        working-directory: packages/moyu-ball
+        run: npx tauri build ${{ matrix.args }}
+
+      - name: Upload built bundle artifacts
+        if: "!startsWith(github.ref, 'refs/tags/ball-v') && inputs.release_tag == ''"
+        uses: actions/upload-artifact@v4
+        with:
+          name: moyu-ball-${{ matrix.label }}
+          path: |
+            packages/moyu-ball/src-tauri/target/**/release/bundle/dmg/*.dmg
+            packages/moyu-ball/src-tauri/target/**/release/bundle/macos/*.tar.gz
+            packages/moyu-ball/src-tauri/target/**/release/bundle/nsis/*.exe
+            packages/moyu-ball/src-tauri/target/**/release/bundle/msi/*.msi
+            packages/moyu-ball/src-tauri/target/**/release/bundle/appimage/*.AppImage
+            packages/moyu-ball/src-tauri/target/**/release/bundle/deb/*.deb
+          if-no-files-found: ignore

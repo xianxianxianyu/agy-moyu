@@ -14,7 +14,7 @@ import {
   parseGithubRepo,
 } from '../backend/plugin-updater.mjs';
 import { checkWorkspaceHealth } from '../backend/workspace-health.mjs';
-import { composePrompt } from '../shared/prompt-composer.mjs';
+import { composePrompt, composeQuickNodePrompt, composeQuickPlaybookPrompt } from '../shared/prompt-composer.mjs';
 import { layoutFlowchart, renderFlowchartSvg, toMermaidCode } from '../shared/flowchart-svg.mjs';
 import {
   extractUserGoalFromMarkdown,
@@ -876,4 +876,40 @@ test('plugin updater checks git remote with 6h cache, supports manual force/dism
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
+});
+
+test('quick-copy mode (?mode=quick): concise node/playbook prompts, quickCopy SVG & copied badge, zero emojis', () => {
+  const catalog = buildCatalog(DEFAULT_PLUGIN_ROOT);
+  const bugFix = catalog.playbooks.find((p) => p.id === 'bug-fix');
+  const feature = catalog.playbooks.find((p) => p.id === 'feature');
+
+  const stepPrompt = composeQuickNodePrompt(bugFix, 'fix', { lang: 'zh' });
+  assert.ok(stepPrompt);
+  assert.match(stepPrompt.prompt, /^\/poteto-mode 按 \*\*Bug fix（缺陷修复）\*\* 推进节点/);
+  assert.match(stepPrompt.prompt, /moyu playbook get bug-fix/);
+  assert.ok(stepPrompt.prompt.split('\n').length <= 6, 'quick node prompt must stay concise');
+
+  const decisionPrompt = composeQuickNodePrompt(bugFix, 'cross', { lang: 'zh' });
+  assert.ok(decisionPrompt);
+  assert.equal(decisionPrompt.nodeType, 'decision');
+  assert.match(decisionPrompt.prompt, /评估判断节点/);
+  assert.match(decisionPrompt.prompt, /分支去向：/);
+  assert.match(decisionPrompt.prompt, /moyu playbook get bug-fix/);
+
+  const fullPrompt = composeQuickPlaybookPrompt(feature, { lang: 'zh' });
+  assert.ok(fullPrompt);
+  assert.match(fullPrompt.prompt, /^\/poteto-mode 请按 \*\*Feature（新功能开发）\*\*/);
+  assert.match(fullPrompt.prompt, /关键步骤：/);
+  assert.match(fullPrompt.prompt, /moyu playbook get feature/);
+
+  // quickCopy mode makes all nodes clickable as select-graph-node and renders green copied badge
+  const svgQuick = renderFlowchartSvg(bugFix.graph, { quickCopy: true, copiedNodeId: 'fix' });
+  assert.match(svgQuick, /fc-node-copied[^>]+data-node-id="fix"/);
+  assert.match(svgQuick, /fc-copied-badge-text[^>]*>✓ 已复制</);
+  assert.doesNotMatch(svgQuick, /data-action="toggle-graph-mount"/);
+
+  // Standard mode remains unchanged (still mounts toggle-graph-mount and omits copied badge)
+  const svgStd = renderFlowchartSvg(bugFix.graph, { activeNodeId: 'fix' });
+  assert.doesNotMatch(svgStd, /fc-node-copied/);
+  assert.match(svgStd, /data-action="toggle-graph-mount"/);
 });

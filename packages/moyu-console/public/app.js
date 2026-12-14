@@ -69,6 +69,9 @@ const state = {
   activeProviderId: null,
   updaterStatus: null,
   updaterBusy: false,
+  ballStatus: null,
+  ballBusy: false,
+  ballInstallHintVisible: false,
 
   // Plugin explorer cache & state
   pstackCatalog: null,
@@ -121,6 +124,7 @@ const el = {
   tailnetAuthHint: document.getElementById("tailnet-auth-hint"),
   settingsSetupCard: document.getElementById("settings-setup-card"),
   settingsUpdaterCard: document.getElementById("settings-updater-card"),
+  settingsBallCard: document.getElementById("settings-ball-card"),
 
   // Vault workbench elements
   leftRail: document.getElementById("left-rail"),
@@ -386,6 +390,7 @@ async function applyRoute(route) {
       renderSettingsView();
     }
     void loadUpdaterStatus();
+    void loadBallStatus();
     return;
   }
 
@@ -489,6 +494,7 @@ function renderSettingsView() {
   renderSettingsProviders();
   renderSettingsSetupCard(state.systemInfo?.hub || {});
   renderSettingsUpdaterCard();
+  renderSettingsBallCard();
 }
 
 const UPDATER_STATUS_META = {
@@ -702,6 +708,163 @@ function renderSettingsUpdaterCard() {
       void handleUpdaterApply();
     });
   }
+}
+
+async function loadBallStatus() {
+  try {
+    state.ballStatus = await apiJson("/api/ball/status");
+    renderSettingsBallCard();
+  } catch {
+    renderSettingsBallCard();
+  }
+}
+
+async function handleBallToggle(wantRunning) {
+  const b = state.ballStatus;
+  if (wantRunning && b && !b.installed) {
+    state.ballInstallHintVisible = true;
+    renderSettingsBallCard();
+    showToast("尚未安装桌面悬浮球，可先点击「预览快选模式 →」体验");
+    return;
+  }
+
+  state.ballBusy = true;
+  renderSettingsBallCard();
+  try {
+    const endpoint = wantRunning ? "/api/ball/start" : "/api/ball/stop";
+    const res = await apiJson(endpoint, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    state.ballStatus = res;
+    if (!res.ok && res.installed === false) {
+      state.ballInstallHintVisible = true;
+      showToast("尚未安装桌面壳，请下载预编译包或运行 moyu ball build");
+    } else if (!res.ok) {
+      showToast(`操作失败：${res.error || "未知错误"}`);
+    } else if (res.running) {
+      state.ballInstallHintVisible = false;
+      showToast(`桌面悬浮球已启动（PID ${res.pid}）`);
+    } else {
+      showToast("桌面悬浮球已停止");
+    }
+  } catch (err) {
+    showToast(`悬浮球控制失败：${err.message}`);
+  } finally {
+    state.ballBusy = false;
+    renderSettingsBallCard();
+  }
+}
+
+function formatBallShortcutDisplay(shortcut) {
+  const raw = String(shortcut || "Alt+P").trim() || "Alt+P";
+  if (raw.toLowerCase() === "alt+p") {
+    return "⌥P / Alt+P";
+  }
+  return raw;
+}
+
+function renderSettingsBallCard() {
+  if (!el.settingsBallCard) return;
+  const b = state.ballStatus;
+  if (!b) {
+    el.settingsBallCard.innerHTML = `<div class="muted-text">正在读取桌面悬浮球状态…</div>`;
+    return;
+  }
+
+  const busy = Boolean(state.ballBusy);
+  const running = Boolean(b.running);
+  const installed = Boolean(b.installed);
+  const badge = running
+    ? { tone: "ok", label: "运行中" }
+    : installed
+      ? { tone: "neutral", label: "已停止" }
+      : { tone: "warn", label: "未安装桌面壳" };
+
+  const hubUrl = b.hubUrl || window.location.origin;
+  const quickTheme = state.theme === "dark" ? "dark" : "light";
+  const quickPreviewUrl = `/studio/pstack/?mode=quick&theme=${quickTheme}`;
+  const releaseUrl = b.releaseUrl || `${GITHUB_REPO_URL}/releases`;
+  const shortcutLabel = formatBallShortcutDisplay(b.shortcut);
+  const remoteHost = !isLocalOrigin(window.location.origin);
+  const showInstallHint = !installed && Boolean(state.ballInstallHintVisible);
+
+  el.settingsBallCard.innerHTML = `
+    <div class="updater-status-row">
+      <div class="updater-meta-left">
+        <span class="updater-status-badge ${escapeHtml(badge.tone)}">
+          <i class="updater-status-dot"></i>
+          <span>${escapeHtml(badge.label)}</span>
+        </span>
+        ${running && b.pid ? `<span class="updater-branch-pill mono">PID ${escapeHtml(String(b.pid))}</span>` : ""}
+        <code class="mono-pill" title="目标 Hub 地址 (${escapeHtml(b.hubSource || "local-default")})">${escapeHtml(hubUrl)}</code>
+      </div>
+      <div class="updater-actions">
+        <a
+          id="btn-ball-preview-quick"
+          class="btn sm quiet"
+          href="${escapeHtml(quickPreviewUrl)}"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="在紧凑弹窗中立即体验快速复制模式"
+        >预览快选模式 →</a>
+      </div>
+    </div>
+
+    <div class="updater-controls-row">
+      <label class="updater-toggle-label">
+        <input id="ball-running-toggle" class="updater-switch-input" type="checkbox"${running ? " checked" : ""}${busy ? " disabled" : ""} />
+        <span class="updater-switch-track" aria-hidden="true"></span>
+        <span class="updater-toggle-text">启用桌面悬浮球</span>
+      </label>
+
+      <div class="ball-shortcut-wrap">
+        <span class="updater-interval-label">全局快捷键</span>
+        <kbd class="ball-kbd mono">${escapeHtml(shortcutLabel)}</kbd>
+      </div>
+    </div>
+
+    ${
+      showInstallHint
+        ? `<div class="ball-hint-box">
+             <span>尚未检测到本地 Tauri 桌面壳：可前往 <a class="hub-repo-link" href="${escapeHtml(releaseUrl)}" target="_blank" rel="noopener noreferrer">GitHub Releases ↗</a> 下载对应系统安装包，或在终端运行 <code>moyu ball build</code> 本地编译。</span>
+             <a class="ball-hint-link" href="${escapeHtml(quickPreviewUrl)}" target="_blank" rel="noopener noreferrer">直接打开快选预览 →</a>
+           </div>`
+        : ""
+    }
+
+    ${
+      remoteHost
+        ? `<p class="agent-rule-note ball-tailnet-note">当前开关控制 Hub 所在主机；本机请运行 <code>moyu ball start</code>（自动连接此 Hub）</p>`
+        : ""
+    }
+
+    <div class="updater-foot">
+      <p class="agent-rule-note">CLI 控制：<code>moyu ball start | stop | enable</code></p>
+      ${b.autoStart ? `<span class="badge-chip cobalt">开机自启已启用</span>` : ""}
+    </div>
+  `;
+
+  const toggleEl = document.getElementById("ball-running-toggle");
+  if (toggleEl) {
+    toggleEl.addEventListener("change", () => {
+      void handleBallToggle(toggleEl.checked);
+    });
+  }
+
+  el.settingsBallCard.querySelectorAll("#btn-ball-preview-quick, .ball-hint-link").forEach((linkEl) => {
+    linkEl.addEventListener("click", (ev) => {
+      const popup = window.open(
+        quickPreviewUrl,
+        "moyu_ball_quick_preview",
+        "width=800,height=560,resizable=yes,scrollbars=no"
+      );
+      if (popup) {
+        ev.preventDefault();
+        popup.focus?.();
+      }
+    });
+  });
 }
 
 function renderSettingsProviders() {

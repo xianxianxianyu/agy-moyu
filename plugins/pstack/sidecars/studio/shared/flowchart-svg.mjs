@@ -273,6 +273,8 @@ export function layoutFlowchart(graph, options = {}) {
 export function renderFlowchartSvg(graph, opts = {}) {
   const activeTokens = opts.activeTokens instanceof Set ? opts.activeTokens : new Set();
   const activeNodeId = opts.activeNodeId || '';
+  const quickCopy = Boolean(opts.quickCopy);
+  const copiedNodeId = opts.copiedNodeId || '';
   const layout = layoutFlowchart(graph, { width: opts.width });
   const { width, height, usableRight, nodeMap, nodes, subgraphs, edges } = layout;
 
@@ -408,11 +410,12 @@ export function renderFlowchartSvg(graph, opts = {}) {
   // 3. Nodes
   for (const n of nodes) {
     const isFocused = Boolean(activeNodeId && n.id === activeNodeId);
+    const isCopied = Boolean(copiedNodeId && n.id === copiedNodeId);
 
     if (n.type === 'decision') {
       const diamondD = roundedDiamondPath(n.cx, n.cy, n.w, n.h, 7);
       parts.push(
-        `<g class="fc-node fc-node-decision ${isFocused ? 'fc-node-active' : ''}" data-action="select-graph-node" data-node-id="${escXml(n.id)}" style="cursor:pointer;" filter="url(#fc-shadow)">`
+        `<g class="fc-node fc-node-decision ${isFocused ? 'fc-node-active' : ''} ${isCopied ? 'fc-node-copied' : ''}" data-action="select-graph-node" data-node-id="${escXml(n.id)}" style="cursor:pointer;" filter="url(#fc-shadow)">`
       );
       parts.push(`<path d="${diamondD}" class="fc-shape fc-shape-decision"></path>`);
       const baseY = n.lines.length > 1 ? n.cy - 4 : n.cy + 4.5;
@@ -421,20 +424,31 @@ export function renderFlowchartSvg(graph, opts = {}) {
           `<text x="${n.cx}" y="${baseY + idx * 17}" text-anchor="middle" class="fc-label fc-label-decision">${escXml(line)}</text>`
         );
       });
+      if (isCopied) {
+        const bx = Math.round(n.x + n.w - 58);
+        const by = Math.round(n.y - 6);
+        parts.push(`
+          <g class="fc-copied-badge">
+            <rect x="${bx}" y="${by}" width="58" height="19" rx="9.5" class="fc-copied-badge-bg"></rect>
+            <text x="${bx + 29}" y="${by + 13}" text-anchor="middle" class="fc-copied-badge-text">✓ 已复制</text>
+          </g>
+        `);
+      }
       parts.push(`</g>`);
       continue;
     }
 
     const isSubroutine = n.type === 'subroutine';
-    const nodeActionAttrs =
-      isSubroutine && n.targetPlaybook
+    const nodeActionAttrs = quickCopy
+      ? ` data-action="select-graph-node" data-node-id="${escXml(n.id)}" style="cursor:pointer;"`
+      : isSubroutine && n.targetPlaybook
         ? ` data-action="select-playbook" data-id="${escXml(n.targetPlaybook)}" style="cursor:pointer;"`
         : !isSubroutine
           ? ` data-action="select-graph-node" data-node-id="${escXml(n.id)}" style="cursor:pointer;"`
           : '';
 
     parts.push(
-      `<g class="fc-node ${isSubroutine ? 'fc-node-subroutine' : 'fc-node-step'} ${isFocused ? 'fc-node-active' : ''}" filter="url(#fc-shadow)"${nodeActionAttrs}>`
+      `<g class="fc-node ${isSubroutine ? 'fc-node-subroutine' : 'fc-node-step'} ${isFocused ? 'fc-node-active' : ''} ${isCopied ? 'fc-node-copied' : ''}" filter="url(#fc-shadow)"${nodeActionAttrs}>`
     );
     parts.push(
       `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${isSubroutine ? 8 : 10}" class="fc-shape ${isSubroutine ? 'fc-shape-subroutine' : 'fc-shape-step'}"></rect>`
@@ -474,7 +488,7 @@ export function renderFlowchartSvg(graph, opts = {}) {
         let cx = Math.round(n.cx - row.totalW / 2);
         for (const cs of row.items) {
           const isActive = activeTokens.has(cs.tok);
-          const toggleAttrs = ` data-action="toggle-graph-mount" data-token="${escXml(cs.tok)}"`;
+          const toggleAttrs = quickCopy ? '' : ` data-action="toggle-graph-mount" data-token="${escXml(cs.tok)}"`;
           parts.push(`
             <g class="fc-mount ${isActive ? 'fc-mount-active' : ''}"${toggleAttrs} style="cursor:pointer;">
               <rect x="${cx}" y="${cy}" width="${cs.w}" height="${chipH}" rx="5" class="fc-mount-box"></rect>
@@ -485,6 +499,17 @@ export function renderFlowchartSvg(graph, opts = {}) {
         }
         cy += chipH + 5;
       }
+    }
+
+    if (isCopied) {
+      const bx = Math.round(n.x + n.w - 62);
+      const by = Math.round(n.y - 8);
+      parts.push(`
+        <g class="fc-copied-badge">
+          <rect x="${bx}" y="${by}" width="58" height="19" rx="9.5" class="fc-copied-badge-bg"></rect>
+          <text x="${bx + 29}" y="${by + 13}" text-anchor="middle" class="fc-copied-badge-text">✓ 已复制</text>
+        </g>
+      `);
     }
 
     parts.push(`</g>`);
