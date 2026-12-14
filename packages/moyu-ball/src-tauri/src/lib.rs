@@ -118,6 +118,7 @@ struct BallState {
     quick_layout: Mutex<QuickLayoutPayload>,
     blur_suppress_until: Mutex<Option<Instant>>,
     last_blur_hide_at: Mutex<Option<Instant>>,
+    #[cfg(target_os = "macos")]
     prev_app_pid: Mutex<Option<i32>>,
     last_ball_pos: Mutex<Option<(f64, f64)>>,
 }
@@ -516,7 +517,7 @@ fn suppress_blur_for(app: &AppHandle, ms: u64) {
     let state = app.state::<BallState>();
     if let Ok(mut guard) = state.blur_suppress_until.lock() {
         *guard = Some(Instant::now() + Duration::from_millis(ms));
-    }
+    };
 }
 
 fn is_blur_suppressed(app: &AppHandle) -> bool {
@@ -597,7 +598,7 @@ fn ensure_quick_window(app: &AppHandle) -> Option<WebviewWindow> {
                 let app_handle = webview_win.app_handle();
                 if let Ok(layout) = app_handle.state::<BallState>().quick_layout.lock() {
                     let _ = app_handle.emit_to("quick", "ball:quick-layout", layout.clone());
-                }
+                };
             }
         })
         .build()
@@ -618,7 +619,7 @@ fn show_quick_window(app: &AppHandle) {
         if let Some(pid) = macos::capture_frontmost_non_self_pid() {
             if let Ok(mut guard) = app.state::<BallState>().prev_app_pid.lock() {
                 *guard = Some(pid);
-            }
+            };
         }
     }
 
@@ -681,7 +682,7 @@ fn hide_quick_window(app: &AppHandle, restore_focus: bool) {
                 if let Some(pid) = guard.take() {
                     macos::activate_pid(app, pid);
                 }
-            }
+            };
         }
     }
 
@@ -934,6 +935,7 @@ pub fn run() {
             quick_layout: Mutex::new(QuickLayoutPayload::default()),
             blur_suppress_until: Mutex::new(None),
             last_blur_hide_at: Mutex::new(None),
+            #[cfg(target_os = "macos")]
             prev_app_pid: Mutex::new(None),
             last_ball_pos: Mutex::new(None),
         })
