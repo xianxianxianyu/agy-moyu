@@ -6,16 +6,6 @@ const DEFAULT_NEW_MERMAID = `flowchart TD
   Q0 -->|"推导"| Q2["主流方案与关键权衡"]
   Q0 -.->|"待探索"| Q3["潜在演进方向"]`;
 
-const FLAGSHIP_PLAYBOOKS = [
-  { id: "question-graph", fallbackTitle: "问题图谱持久检索" },
-  { id: "quick-research", fallbackTitle: "轻量联网速查" },
-  { id: "topic-research", fallbackTitle: "深度专题调研" },
-  { id: "html-brief", fallbackTitle: "交互式 HTML 简报" },
-  { id: "architect", fallbackTitle: "架构与边界设计", kind: "skill" },
-  { id: "arena", fallbackTitle: "多方案竞技选优", kind: "skill" },
-  { id: "interrogate", fallbackTitle: "对抗式代码审查", kind: "skill" },
-];
-
 const STATUS_LABELS = {
   verified: "已核实",
   draft: "待检索",
@@ -42,8 +32,8 @@ const PROVIDER_SOURCE_LABELS = {
   none: "未配置",
 };
 
-const ICON_SUN = `<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="9" cy="9" r="3.2"/><path d="M9 2v1.6M9 14.4V16M2 9h1.6M14.4 9H16M4.05 4.05l1.13 1.13M12.82 12.82l1.13 1.13M13.95 4.05l-1.13 1.13M5.18 12.82l-1.13 1.13"/></svg>`;
-const ICON_MOON = `<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 11.2A5.8 5.8 0 0 1 6.8 3.5a6.2 6.2 0 1 0 7.7 7.7Z"/></svg>`;
+const ICON_SUN = `<svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="9" cy="9" r="3.2"/><path d="M9 2v1.6M9 14.4V16M2 9h1.6M14.4 9H16M4.05 4.05l1.13 1.13M12.82 12.82l1.13 1.13M13.95 4.05l-1.13 1.13M5.18 12.82l-1.13 1.13"/></svg>`;
+const ICON_MOON = `<svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 11.2A5.8 5.8 0 0 1 6.8 3.5a6.2 6.2 0 1 0 7.7 7.7Z"/></svg>`;
 const ICON_COPY_MMD = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.6"/><path d="M10.75 5.25V3.6a1.35 1.35 0 0 0-1.35-1.35H3.6A1.35 1.35 0 0 0 2.25 3.6v5.8a1.35 1.35 0 0 0 1.35 1.35h1.65"/></svg>`;
 const ICON_CHECK_MMD = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.6"/></svg>`;
 
@@ -53,7 +43,7 @@ function formatSourceLabel(raw) {
 }
 
 const state = {
-  route: { view: "home", slug: null, pluginId: null, kind: "playbook", itemName: null, diagramId: null },
+  route: { view: "vaults", slug: null, kind: "playbook", itemName: null, diagramId: null },
   theme: localStorage.getItem("moyu.theme") === "dark" ? "dark" : "paper",
 
   // Vaults
@@ -61,6 +51,7 @@ const state = {
   vaultFilter: "",
   activeSlug: null,
   activeVault: null,
+  activeVaultTheme: null,
   selectedNodeId: null,
   focusNodeId: null,
   focusDepth: 0,
@@ -72,7 +63,7 @@ const state = {
   popoverLinkMode: null,
   hydratingNodeId: null,
 
-  // System / Home / Providers
+  // System / Settings / Providers
   systemInfo: null,
   providers: [],
   activeProviderId: null,
@@ -85,10 +76,9 @@ const state = {
   peleCatalog: null,
   peleActiveDiagramId: null,
   peleActiveDiagram: null,
+  peleActiveDiagramTheme: null,
   peleDiagramScale: 1,
   peleShowMermaid: false,
-
-  focusCatalog: null,
 
   // Canvas pan & zoom transform
   scale: 1,
@@ -105,34 +95,24 @@ const state = {
 // DOM references
 const el = {
   root: document.documentElement,
-  btnToggleRail: document.getElementById("btn-toggle-rail"),
   btnBrandHome: document.getElementById("btn-brand-home"),
-  topbarBreadcrumb: document.getElementById("topbar-breadcrumb"),
-  crumbLabel: document.getElementById("crumb-label"),
-  btnBackHome: document.getElementById("btn-back-home"),
   btnOpenSearch: document.getElementById("btn-open-search"),
-  btnEnterVaults: document.getElementById("btn-enter-vaults"),
+  navTabVaults: document.getElementById("nav-tab-vaults"),
+  navTabPstack: document.getElementById("nav-tab-pstack"),
+  navTabPele: document.getElementById("nav-tab-pele"),
   btnNewVault: document.getElementById("btn-new-vault"),
   btnEmptyNew: document.getElementById("btn-empty-new"),
   btnOpenSettings: document.getElementById("btn-open-settings"),
   btnTheme: document.getElementById("btn-theme"),
   themeIcon: document.getElementById("theme-icon"),
+  themeLabel: document.getElementById("theme-label"),
   ssePill: document.getElementById("sse-pill"),
 
   // Views
-  viewHome: document.getElementById("view-home"),
   viewVaults: document.getElementById("view-vaults"),
-  viewPlugin: document.getElementById("view-plugin"),
+  viewPstack: document.getElementById("view-pstack"),
+  viewPele: document.getElementById("view-pele"),
   viewSettings: document.getElementById("view-settings"),
-
-  // Home elements
-  btnHomeNewVault: document.getElementById("btn-home-new-vault"),
-  btnHomeEnterVaults: document.getElementById("btn-home-enter-vaults"),
-  btnHomeAllVaults: document.getElementById("btn-home-all-vaults"),
-  homeRecentVaults: document.getElementById("home-recent-vaults"),
-  homeVaultsFooter: document.getElementById("home-vaults-footer"),
-  homePluginGrid: document.getElementById("home-plugin-grid"),
-  homePlaybookStrip: document.getElementById("home-playbook-strip"),
 
   // Settings elements
   settingsProviderGrid: document.getElementById("settings-provider-grid"),
@@ -199,9 +179,6 @@ const el = {
   peleStoreHint: document.getElementById("pele-store-hint"),
   peleDiagramList: document.getElementById("pele-diagram-list"),
   peleDetailStage: document.getElementById("pele-detail-stage"),
-
-  pluginFocusPane: document.getElementById("plugin-focus-pane"),
-  focusDetailStage: document.getElementById("focus-detail-stage"),
 
   // Provider Config Modal
   providerModal: document.getElementById("provider-modal"),
@@ -295,7 +272,7 @@ async function apiJson(url, options = {}) {
 }
 
 /* ==========================================================================
-   Hash Router (#/, #/vault[/<slug>], #/plugin/<id>[/...], #/settings)
+   Hash Router (#/, #/vault[/<slug>], #/pstack, #/pele, #/settings)
    ========================================================================== */
 
 function parseRouteFromHash(rawHash = window.location.hash) {
@@ -303,7 +280,7 @@ function parseRouteFromHash(rawHash = window.location.hash) {
     .replace(/^#/, "")
     .replace(/^\/+/, "");
   if (!cleaned) {
-    return { view: "home", slug: null, pluginId: null, kind: "playbook", itemName: null, diagramId: null };
+    return { view: "vaults", slug: null, kind: "playbook", itemName: null, diagramId: null };
   }
   const segs = cleaned.split("/").map((s) => {
     try {
@@ -314,34 +291,42 @@ function parseRouteFromHash(rawHash = window.location.hash) {
   });
 
   if (segs[0] === "settings") {
-    return { view: "settings", slug: null, pluginId: null, kind: "playbook", itemName: null, diagramId: null };
+    return { view: "settings", slug: null, kind: "playbook", itemName: null, diagramId: null };
   }
 
   if (segs[0] === "vault" || segs[0] === "vaults") {
     return {
-      view: "vault",
+      view: "vaults",
       slug: segs[1] || null,
-      pluginId: null,
       kind: "playbook",
       itemName: null,
       diagramId: null,
     };
   }
 
-  if (segs[0] === "plugin") {
-    const pluginId = ["pstack", "pele", "focus"].includes(segs[1]) ? segs[1] : "pstack";
-    if (pluginId === "pstack") {
-      const kind = ["playbook", "skill", "principle"].includes(segs[2]) ? segs[2] : "playbook";
-      const itemName = segs[3] || null;
-      return { view: "plugin", slug: null, pluginId, kind, itemName, diagramId: null };
-    }
-    if (pluginId === "pele") {
-      return { view: "plugin", slug: null, pluginId, kind: "diagram", itemName: null, diagramId: segs[2] || null };
-    }
-    return { view: "plugin", slug: null, pluginId: "focus", kind: "skill", itemName: null, diagramId: null };
+  if (segs[0] === "pstack") {
+    const kind = ["playbook", "skill", "principle"].includes(segs[1]) ? segs[1] : "playbook";
+    const itemName = segs[2] || null;
+    return { view: "pstack", slug: null, kind, itemName, diagramId: null };
   }
 
-  return { view: "home", slug: null, pluginId: null, kind: "playbook", itemName: null, diagramId: null };
+  if (segs[0] === "pele") {
+    return { view: "pele", slug: null, kind: "diagram", itemName: null, diagramId: segs[1] || null };
+  }
+
+  if (segs[0] === "plugin") {
+    if (segs[1] === "pstack") {
+      const kind = ["playbook", "skill", "principle"].includes(segs[2]) ? segs[2] : "playbook";
+      const itemName = segs[3] || null;
+      return { view: "pstack", slug: null, kind, itemName, diagramId: null };
+    }
+    if (segs[1] === "pele") {
+      return { view: "pele", slug: null, kind: "diagram", itemName: null, diagramId: segs[2] || null };
+    }
+    return { view: "vaults", slug: null, kind: "playbook", itemName: null, diagramId: null, redirectHash: "#/vault" };
+  }
+
+  return { view: "vaults", slug: null, kind: "playbook", itemName: null, diagramId: null };
 }
 
 function navigate(hashPath, { replace = false } = {}) {
@@ -358,53 +343,38 @@ function navigate(hashPath, { replace = false } = {}) {
   }
 }
 
-function syncTopbarForRoute(route) {
-  const isHome = route.view === "home";
-  const isVault = route.view === "vault";
-  const isPlugin = route.view === "plugin";
-  const isSettings = route.view === "settings";
+function syncSidebarForRoute(route) {
+  const view = route.view;
+  const tabPairs = [
+    [el.navTabVaults, view === "vaults"],
+    [el.navTabPstack, view === "pstack"],
+    [el.navTabPele, view === "pele"],
+    [el.btnOpenSettings, view === "settings"],
+  ];
 
-  el.btnBrandHome.classList.toggle("is-home", isHome);
-  el.btnToggleRail.classList.toggle("hidden", !isVault);
-  el.topbarBreadcrumb.classList.toggle("hidden", isHome);
-
-  if (isVault) {
-    el.crumbLabel.textContent = "检索库";
-  } else if (isPlugin) {
-    const pluginTitles = { pstack: "pstack", pele: "agy-pele", focus: "focus" };
-    el.crumbLabel.textContent = pluginTitles[route.pluginId] || route.pluginId;
-  } else if (isSettings) {
-    el.crumbLabel.textContent = "设置";
+  for (const [btn, isActive] of tabPairs) {
+    if (!btn) continue;
+    btn.classList.toggle("active", isActive);
+    if (isActive) {
+      btn.setAttribute("aria-current", "page");
+    } else {
+      btn.removeAttribute("aria-current");
+    }
   }
 
-  el.btnEnterVaults.classList.toggle("hidden", isVault);
-  el.btnNewVault.classList.toggle("hidden", !isVault);
-  el.btnOpenSettings.classList.toggle("active", isSettings);
-  if (isSettings) {
-    el.btnOpenSettings.setAttribute("aria-current", "page");
-  } else {
-    el.btnOpenSettings.removeAttribute("aria-current");
-  }
-
-  el.viewHome.classList.toggle("active", isHome);
-  el.viewVaults.classList.toggle("active", isVault);
-  el.viewPlugin.classList.toggle("active", isPlugin);
-  el.viewSettings.classList.toggle("active", isSettings);
+  el.viewVaults.classList.toggle("active", view === "vaults");
+  el.viewPstack.classList.toggle("active", view === "pstack");
+  el.viewPele.classList.toggle("active", view === "pele");
+  el.viewSettings.classList.toggle("active", view === "settings");
 }
 
 async function applyRoute(route) {
+  if (route.redirectHash && window.location.hash !== route.redirectHash) {
+    window.history.replaceState(null, "", route.redirectHash);
+  }
   state.route = route;
   closeNodePopover();
-  syncTopbarForRoute(route);
-
-  if (route.view === "home") {
-    if (!state.systemInfo) {
-      await loadSystemInfo();
-    } else {
-      renderHomeView();
-    }
-    return;
-  }
+  syncSidebarForRoute(route);
 
   if (route.view === "settings") {
     if (!state.systemInfo) {
@@ -415,21 +385,26 @@ async function applyRoute(route) {
     return;
   }
 
-  if (route.view === "vault") {
+  if (route.view === "vaults") {
     if (state.vaults.length === 0) {
       await loadVaultList();
     }
     const targetSlug = route.slug || state.activeSlug || state.vaults[0]?.slug || null;
     if (targetSlug) {
-      if (state.activeSlug !== targetSlug || !state.activeVault) {
-        state.focusNodeId = null;
-        state.focusDepth = 0;
-        state.selectedNodeId = null;
-        state.pivotSeed = null;
-        state.activeViewName = null;
-        state.showAllEvidence = false;
-        state.downstreamExpanded = false;
-        await loadVault(targetSlug);
+      if (state.activeSlug !== targetSlug || !state.activeVault || state.activeVaultTheme !== state.theme) {
+        if (state.activeSlug !== targetSlug) {
+          state.focusNodeId = null;
+          state.focusDepth = 0;
+          state.selectedNodeId = null;
+          state.pivotSeed = null;
+          state.activeViewName = null;
+          state.showAllEvidence = false;
+          state.downstreamExpanded = false;
+        }
+        await loadVault(targetSlug, {
+          preserveSelection: state.activeSlug === targetSlug,
+          preserveTransform: state.activeSlug === targetSlug && state.userTransformed,
+        });
       } else {
         requestAnimationFrame(() => fitToView());
       }
@@ -439,8 +414,13 @@ async function applyRoute(route) {
     return;
   }
 
-  if (route.view === "plugin") {
-    await enterPluginRoute(route);
+  if (route.view === "pstack") {
+    openPstackStudio(route);
+    return;
+  }
+
+  if (route.view === "pele") {
+    await enterPeleView(route);
   }
 }
 
@@ -452,16 +432,20 @@ function applyTheme(theme, reloadSvg = false) {
   state.theme = theme === "dark" ? "dark" : "paper";
   el.root.dataset.theme = state.theme;
   el.themeIcon.innerHTML = state.theme === "dark" ? ICON_MOON : ICON_SUN;
+  if (el.themeLabel) {
+    el.themeLabel.textContent = state.theme === "dark" ? "深色" : "浅色";
+  }
+  if (el.btnTheme) {
+    el.btnTheme.title = state.theme === "dark" ? "切换为浅色模式" : "切换为深色模式";
+  }
   localStorage.setItem("moyu.theme", state.theme);
   syncPstackStudioTheme();
   if (!reloadSvg) return;
 
-  if (state.route.view === "vault" && state.activeSlug) {
+  if (state.route.view === "vaults" && state.activeSlug) {
     void loadVault(state.activeSlug, { preserveSelection: true, preserveTransform: true });
-  } else if (state.route.view === "plugin") {
-    if (state.route.pluginId === "pele" && state.peleActiveDiagramId && state.peleActiveDiagramId !== "__docs__") {
-      void loadPeleDiagram(state.peleActiveDiagramId);
-    }
+  } else if (state.route.view === "pele" && state.peleActiveDiagramId && state.peleActiveDiagramId !== "__docs__") {
+    void loadPeleDiagram(state.peleActiveDiagramId);
   }
 }
 
@@ -483,7 +467,7 @@ function switchInspectorTab(tabName) {
 }
 
 /* ==========================================================================
-   View 1: Unified moyu Home Page
+   View 4: Settings Page (#/settings)
    ========================================================================== */
 
 async function loadSystemInfo() {
@@ -491,124 +475,15 @@ async function loadSystemInfo() {
     const info = await apiJson("/api/system");
     state.systemInfo = info;
     state.providers = info.providers || [];
-    renderHomeView();
     renderSettingsView();
   } catch (err) {
     showToast(`加载系统状态失败：${err.message}`);
   }
 }
 
-function renderHomeView() {
-  renderHomeRecentVaults();
-  renderHomePlugins();
-}
-
 function renderSettingsView() {
   renderSettingsProviders();
   renderSettingsSetupCard(state.systemInfo?.hub || {});
-}
-
-function renderHomeRecentVaults() {
-  const recent = state.vaults.slice(0, 4);
-  if (recent.length === 0) {
-    el.homeRecentVaults.innerHTML = `
-      <div class="md-empty" style="grid-column:1 / -1;">
-        还没有检索库，点击上方 <strong>+ 新建问题图</strong> 或运行 <code>moyu qgraph sync</code> 创建第一个专题。
-      </div>`;
-    el.homeVaultsFooter.classList.add("hidden");
-    return;
-  }
-
-  el.homeRecentVaults.innerHTML = recent
-    .map((v) => {
-      const subtitle = v.centerQuestion || (v.pivotNode ? "含延伸焦点专题" : "点击查看问题图与一手证据");
-      return `
-        <button class="home-vault-card" type="button" data-open-vault="${escapeHtml(v.slug)}">
-          <span class="home-vault-title">${escapeHtml(v.title)}</span>
-          <span class="home-vault-sub">${escapeHtml(subtitle)}</span>
-        </button>`;
-    })
-    .join("");
-
-  el.homeRecentVaults.querySelectorAll("[data-open-vault]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const slug = btn.dataset.openVault;
-      if (slug) navigate(`#/vault/${encodeURIComponent(slug)}`);
-    });
-  });
-
-  el.homeVaultsFooter.classList.toggle("hidden", state.vaults.length <= 4);
-}
-
-function renderHomePlugins() {
-  const plugins = state.systemInfo?.plugins || [
-    { id: "pstack", name: "pstack", description: "工程技能、原则体系与 26 套实战 Playbook。", capabilities: ["Playbooks", "Skills", "Principles"] },
-    { id: "pele", name: "agy-pele", description: "Mermaid 流程图渲染与本地历史画廊。", capabilities: ["Mermaid SVG", "Pivot 焦点", "历史画廊"] },
-    { id: "focus", name: "focus", description: "多仓库项目、Git Worktree 与工作区编排。", capabilities: ["Project CRUD", "Worktree 管理", "智能路由"] },
-  ];
-
-  const subtitleMap = {
-    pstack: "Playbooks · Skills · Principles",
-    pele: "Mermaid 流程图与历史画廊",
-    focus: "项目与工作区管理",
-  };
-
-  el.homePluginGrid.innerHTML = plugins
-    .map((pl) => {
-      const caps = pl.capabilities?.length ? pl.capabilities : [];
-      return `
-        <button class="home-plugin-card" type="button" data-open-plugin="${escapeHtml(pl.id)}">
-          <div class="home-plugin-top">
-            <span class="home-plugin-name">${escapeHtml(pl.name)}</span>
-            <span class="home-plugin-arrow">浏览 →</span>
-          </div>
-          <p class="home-plugin-desc">${escapeHtml(subtitleMap[pl.id] || pl.description)}</p>
-          <div class="home-plugin-tags">
-            ${caps.map((c) => `<span class="home-plugin-tag">${escapeHtml(c)}</span>`).join("")}
-          </div>
-        </button>`;
-    })
-    .join("");
-
-  el.homePluginGrid.querySelectorAll("[data-open-plugin]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const pid = btn.dataset.openPlugin;
-      if (pid) navigate(`#/plugin/${encodeURIComponent(pid)}`);
-    });
-  });
-
-  // Flagship Playbook quick-launch strip
-  const pstack = plugins.find((p) => p.id === "pstack");
-  const playbookMap = new Map((pstack?.playbooks || []).map((pb) => [pb.id, pb]));
-  const totalPlaybooks = pstack?.playbooksCount || pstack?.playbooks?.length || 26;
-
-  const chipsHtml = FLAGSHIP_PLAYBOOKS.map((item) => {
-    const kind = item.kind || "playbook";
-    const meta = kind === "playbook" ? playbookMap.get(item.id) : null;
-    const label = meta?.titleZh || item.fallbackTitle;
-    return `
-      <button class="playbook-chip" type="button" data-pb-kind="${escapeHtml(kind)}" data-pb-id="${escapeHtml(item.id)}">
-        <span>${escapeHtml(label)}</span>
-        <span class="chip-slug">${escapeHtml(item.id)}</span>
-      </button>`;
-  }).join("");
-
-  el.homePlaybookStrip.innerHTML = `
-    <span class="playbook-strip-label">常用剧本</span>
-    ${chipsHtml}
-    <button class="playbook-chip playbook-chip-all" type="button" id="btn-all-playbooks">全部 ${totalPlaybooks} 个 Playbook →</button>
-  `;
-
-  el.homePlaybookStrip.querySelectorAll("[data-pb-id]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const kind = btn.dataset.pbKind || "playbook";
-      const id = btn.dataset.pbId;
-      navigate(`#/plugin/pstack/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`);
-    });
-  });
-  el.homePlaybookStrip.querySelector("#btn-all-playbooks")?.addEventListener("click", () => {
-    navigate("#/plugin/pstack");
-  });
 }
 
 function renderSettingsProviders() {
@@ -897,7 +772,7 @@ async function handleTestProviderConnectivity() {
 }
 
 /* ==========================================================================
-   View 3: Interactive Plugin & Playbook Explorer
+   Views 2 & 3: pstack Studio & agy-pele Gallery
    ========================================================================== */
 
 async function ensurePstackCatalog() {
@@ -905,6 +780,13 @@ async function ensurePstackCatalog() {
     state.pstackCatalog = await apiJson("/api/plugins/pstack");
   }
   return state.pstackCatalog;
+}
+
+async function ensurePeleCatalog(forceRefresh = false) {
+  if (!state.peleCatalog || forceRefresh) {
+    state.peleCatalog = await apiJson("/api/plugins/pele");
+  }
+  return state.peleCatalog;
 }
 
 function getStudioThemeName() {
@@ -933,7 +815,7 @@ function syncPstackStudioTheme() {
   postToPstackStudio({ type: "moyu-theme", theme: getStudioThemeName() });
 }
 
-function openPstackStudio(route) {
+function openPstackStudio(route = {}) {
   if (!el.pstackStudioFrame) return;
   const navPayload = route.itemName
     ? { type: "moyu-navigate", kind: route.kind || "playbook", id: route.itemName }
@@ -947,7 +829,9 @@ function openPstackStudio(route) {
   }
 
   if (!state.pstackStudioLoaded) {
-    state.pstackStudioPendingNav = navPayload;
+    if (navPayload) {
+      state.pstackStudioPendingNav = navPayload;
+    }
     return;
   }
 
@@ -957,44 +841,40 @@ function openPstackStudio(route) {
   }
 }
 
-async function enterPluginRoute(route) {
-  el.pluginPstackPane.classList.toggle("hidden", route.pluginId !== "pstack");
-  el.pluginPelePane.classList.toggle("hidden", route.pluginId !== "pele");
-  el.pluginFocusPane.classList.toggle("hidden", route.pluginId !== "focus");
+async function enterPeleView(route = {}) {
+  try {
+    const catalog = await ensurePeleCatalog(true);
+    el.peleStoreHint.textContent = catalog.dataDir || "~/.cache/agy-pele";
+    const diagrams = catalog.diagrams || [];
+    const requestedId = route.diagramId;
+    const resolvedId =
+      requestedId === "__docs__"
+        ? "__docs__"
+        : requestedId && diagrams.some((d) => d.id === requestedId)
+          ? requestedId
+          : state.peleActiveDiagramId === "__docs__" ||
+              (state.peleActiveDiagramId && diagrams.some((d) => d.id === state.peleActiveDiagramId))
+            ? state.peleActiveDiagramId
+            : diagrams[0]?.id || "__docs__";
 
-  if (route.pluginId === "pstack") {
-    openPstackStudio(route);
-    return;
-  }
+    const alreadyRendered =
+      state.peleActiveDiagramId === resolvedId &&
+      (resolvedId === "__docs__"
+        ? el.peleDetailStage.querySelector("#pele-copy-skill-cmd") !== null
+        : state.peleActiveDiagramTheme === state.theme &&
+          el.peleDetailStage.querySelector("#pele-svg-inner") !== null);
 
-  if (route.pluginId === "pele") {
-    try {
-      state.peleCatalog = await apiJson("/api/plugins/pele");
-      el.peleStoreHint.textContent = state.peleCatalog.dataDir || "~/.cache/agy-pele";
-      const diagrams = state.peleCatalog.diagrams || [];
-      const targetId = route.diagramId || diagrams[0]?.id || "__docs__";
-      state.peleActiveDiagramId = targetId;
-      renderPeleList();
-      if (targetId === "__docs__") {
-        renderPeleDocsView();
-      } else {
-        await loadPeleDiagram(targetId);
-      }
-    } catch (err) {
-      el.peleDetailStage.innerHTML = `<div class="md-empty">加载 agy-pele 失败：${escapeHtml(err.message)}</div>`;
+    state.peleActiveDiagramId = resolvedId;
+    renderPeleList();
+    if (alreadyRendered) return;
+
+    if (resolvedId === "__docs__") {
+      renderPeleDocsView();
+    } else {
+      await loadPeleDiagram(resolvedId);
     }
-    return;
-  }
-
-  if (route.pluginId === "focus") {
-    try {
-      if (!state.focusCatalog) {
-        state.focusCatalog = await apiJson("/api/plugins/focus");
-      }
-      renderFocusPluginView(state.focusCatalog);
-    } catch (err) {
-      el.focusDetailStage.innerHTML = `<div class="md-empty">加载 focus 插件失败：${escapeHtml(err.message)}</div>`;
-    }
+  } catch (err) {
+    el.peleDetailStage.innerHTML = `<div class="md-empty">加载 agy-pele 失败：${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -1033,7 +913,7 @@ function renderPeleList() {
         renderPeleList();
         renderPeleDocsView();
       } else {
-        navigate(`#/plugin/pele/${encodeURIComponent(id)}`);
+        navigate(`#/pele/${encodeURIComponent(id)}`);
       }
     });
   });
@@ -1047,6 +927,7 @@ async function loadPeleDiagram(diagramId) {
     );
     state.peleActiveDiagramId = d.id;
     state.peleActiveDiagram = d;
+    state.peleActiveDiagramTheme = state.theme;
     state.peleDiagramScale = 1;
     renderPeleList();
 
@@ -1144,60 +1025,21 @@ function renderPeleDocsView() {
   });
 }
 
-function renderFocusPluginView(focus) {
-  const capsHtml = (focus.capabilities || [])
-    .map(
-      (c) => `
-      <div class="focus-cap-card">
-        <h4>${escapeHtml(c.title)}</h4>
-        <p>${escapeHtml(c.desc)}</p>
-      </div>`,
-    )
-    .join("");
-
-  el.focusDetailStage.innerHTML = `
-    <header class="plugin-detail-header">
-      <div class="plugin-detail-meta">
-        <span class="badge-chip cobalt">focus</span>
-        <span class="muted-text mono">v${escapeHtml(focus.version || "0.1.0")}</span>
-      </div>
-      <div class="plugin-detail-title-row">
-        <h1 class="plugin-detail-title">Focus · 项目与工作区编排</h1>
-        <button class="command-pill" type="button" id="focus-copy-cmd">
-          <span>${escapeHtml(focus.command || "/project-manager")}</span>
-          <span class="command-pill-copy">复制</span>
-        </button>
-      </div>
-      <p class="plugin-detail-summary">${escapeHtml(focus.description || "")}</p>
-    </header>
-    ${capsHtml ? `<div class="focus-cap-grid">${capsHtml}</div>` : ""}
-    <section class="plugin-doc-card">
-      <article class="editorial-md">${renderMarkdown(focus.skillMarkdown || focus.readmeMarkdown || "")}</article>
-    </section>
-  `;
-
-  el.focusDetailStage.querySelector("#focus-copy-cmd")?.addEventListener("click", () => {
-    void copyText(focus.command || "/project-manager", "已复制 /project-manager");
-  });
-}
-
 /* ==========================================================================
-   View 2: 检索库 Workbench (Vault List, Canvas, Popover, Right Inspector)
+   View 1: 检索库 Workbench (Vault List, Canvas, Popover, Right Inspector)
    ========================================================================== */
 
 async function loadVaultList({ selectIfEmpty = false } = {}) {
   const data = await apiJson("/api/vaults");
   state.vaults = data.vaults || [];
   renderVaultList();
-  if (state.route.view === "home") {
-    renderHomeRecentVaults();
-  }
 
-  if (selectIfEmpty && state.route.view === "vault" && !state.activeSlug && state.vaults.length > 0) {
+  if (selectIfEmpty && state.route.view === "vaults" && !state.activeSlug && state.vaults.length > 0) {
     await loadVault(state.vaults[0].slug);
   } else if (state.vaults.length === 0) {
     state.activeSlug = null;
     state.activeVault = null;
+    state.activeVaultTheme = null;
     renderActiveVault();
   }
 }
@@ -1212,7 +1054,7 @@ function renderVaultList() {
 
   if (filtered.length === 0) {
     el.vaultList.innerHTML = `<div class="rail-empty">${
-      state.vaults.length === 0 ? "还没有检索库，点击右上角「新建」开始。" : "没有匹配的检索库。"
+      state.vaults.length === 0 ? "还没有检索库，点击上方「+ 新建」开始。" : "没有匹配的检索库。"
     }</div>`;
     return;
   }
@@ -1249,6 +1091,7 @@ async function loadVault(slug, options = {}) {
   const vault = await apiJson(`/api/vaults/${encodeURIComponent(slug)}?${params.toString()}`);
   state.activeSlug = vault.slug;
   state.activeVault = vault;
+  state.activeVaultTheme = state.theme;
 
   if (!options.preserveSelection) {
     const center = vault.nodes.find((n) => n.role === "center") || vault.nodes[0];
@@ -2076,10 +1919,18 @@ function selectNodeById(nodeId, { openPopover = false } = {}) {
 }
 
 /* ==========================================================================
-   ⌘K Unified Search Palette (检索库 + Playbooks / Skills / Principles)
+   ⌘K Unified Search Palette (检索库 + pstack + Pele)
    ========================================================================== */
 
 let searchDebounce = null;
+
+function isFocusItem(item) {
+  if (!item || typeof item !== "object") return false;
+  const pluginId = String(item.pluginId || "").trim().toLowerCase();
+  const kind = String(item.kind || "").trim().toLowerCase();
+  const name = String(item.name || item.id || "").trim().toLowerCase();
+  return pluginId === "focus" || kind === "focus" || name === "focus";
+}
 
 function openSearchPalette() {
   state.paletteOpen = true;
@@ -2088,9 +1939,10 @@ function openSearchPalette() {
   state.paletteResults = [];
   state.paletteIndex = 0;
   el.paletteResults.innerHTML =
-    '<div class="palette-empty">输入关键词同时搜索检索库与 Playbook / 技能目录，使用 ↑ ↓ 选择，Enter 跳转。</div>';
+    '<div class="palette-empty">输入关键词同时搜索检索库、Playbooks / 技能与 Pele 流程图，使用 ↑ ↓ 选择，Enter 跳转。</div>';
   el.paletteInput.focus();
   void ensurePstackCatalog().catch(() => {});
+  void ensurePeleCatalog().catch(() => {});
 }
 
 function closeSearchPalette() {
@@ -2126,22 +1978,50 @@ function matchCatalogItems(query) {
   return hits.slice(0, 10);
 }
 
+function matchPeleDiagrams(query) {
+  const catalog = state.peleCatalog;
+  if (!catalog) return [];
+  const q = query.toLowerCase();
+  const hits = [];
+  for (const d of catalog.diagrams || []) {
+    const title = d.title || d.id || "";
+    const hay = `${title} ${d.id || ""} ${d.diagramType || ""}`.toLowerCase();
+    if (!hay.includes(q)) continue;
+    const score = title.toLowerCase().includes(q) ? 2 : 1;
+    hits.push({
+      type: "pele-diagram",
+      kind: "diagram",
+      diagramId: d.id,
+      title,
+      vaultTitle: `pele · ${d.diagramType || "flowchart"}`,
+      snippet: d.id,
+      score,
+    });
+  }
+  hits.sort((a, b) => b.score - a.score);
+  return hits.slice(0, 6);
+}
+
 async function runPaletteSearch(query) {
   const trimmed = query.trim();
   if (!trimmed) {
     state.paletteResults = [];
     el.paletteResults.innerHTML =
-      '<div class="palette-empty">输入关键词同时搜索检索库与 Playbook / 技能目录，使用 ↑ ↓ 选择，Enter 跳转。</div>';
+      '<div class="palette-empty">输入关键词同时搜索检索库、Playbooks / 技能与 Pele 流程图，使用 ↑ ↓ 选择，Enter 跳转。</div>';
     return;
   }
   try {
     const [vaultData] = await Promise.all([
       apiJson(`/api/search?q=${encodeURIComponent(trimmed)}`),
       ensurePstackCatalog().catch(() => null),
+      ensurePeleCatalog().catch(() => null),
     ]);
     const vaultHits = (vaultData.results || []).map((r) => ({ ...r, type: "vault-hit" }));
     const pluginHits = matchCatalogItems(trimmed);
-    state.paletteResults = [...pluginHits.slice(0, 6), ...vaultHits];
+    const peleHits = matchPeleDiagrams(trimmed);
+    state.paletteResults = [...pluginHits.slice(0, 6), ...peleHits.slice(0, 4), ...vaultHits].filter(
+      (item) => !isFocusItem(item),
+    );
     state.paletteIndex = 0;
     renderPaletteResults();
   } catch (err) {
@@ -2151,13 +2031,14 @@ async function runPaletteSearch(query) {
 
 function renderPaletteResults() {
   if (state.paletteResults.length === 0) {
-    el.paletteResults.innerHTML = '<div class="palette-empty">没有找到匹配的检索库条目或 Playbook。</div>';
+    el.paletteResults.innerHTML = '<div class="palette-empty">没有找到匹配的检索库条目、Playbook 或流程图。</div>';
     return;
   }
   const kindBadge = {
     playbook: '<span class="badge-chip amber">Playbook</span>',
     skill: '<span class="badge-chip cobalt">Skill</span>',
     principle: '<span class="badge-chip neutral">Principle</span>',
+    diagram: '<span class="badge-chip violet">流程图</span>',
     node: '<span class="badge-chip cobalt">问题节点</span>',
     evidence: '<span class="badge-chip emerald">一手证据</span>',
     report: '<span class="badge-chip violet">全景报告</span>',
@@ -2194,6 +2075,10 @@ async function jumpToSearchResult(item) {
     navigate(`#/plugin/pstack/${encodeURIComponent(item.kind)}/${encodeURIComponent(item.name)}`);
     return;
   }
+  if (item.type === "pele-diagram") {
+    navigate(`#/pele/${encodeURIComponent(item.diagramId)}`);
+    return;
+  }
 
   state.focusDepth = 0;
   state.focusNodeId = null;
@@ -2224,12 +2109,12 @@ let sseRefreshTimer = null;
 function connectSSE() {
   if (sseSource) sseSource.close();
   el.ssePill.className = "sse-status connecting";
-  el.ssePill.title = "正在连接本地实时同步…";
+  el.ssePill.title = "正在连接实时同步…";
 
   sseSource = new EventSource("/api/events");
   sseSource.onopen = () => {
     el.ssePill.className = "sse-status live";
-    el.ssePill.title = "与本地检索库实时同步中";
+    el.ssePill.title = "实时同步已连接";
   };
   sseSource.onmessage = (ev) => {
     try {
@@ -2238,7 +2123,7 @@ function connectSSE() {
         if (sseRefreshTimer) clearTimeout(sseRefreshTimer);
         sseRefreshTimer = setTimeout(async () => {
           await loadVaultList();
-          if (state.route.view === "vault" && state.activeSlug && (!msg.slug || msg.slug === state.activeSlug)) {
+          if (state.route.view === "vaults" && state.activeSlug && (!msg.slug || msg.slug === state.activeSlug)) {
             await loadVault(state.activeSlug, { preserveSelection: true, preserveTransform: true });
           }
         }, 160);
@@ -2363,16 +2248,21 @@ function setupRightResizer() {
 }
 
 function setupEvents() {
-  // Top navigation
-  el.btnToggleRail.addEventListener("click", () => {
-    el.leftRail.classList.toggle("collapsed");
+  // Left sidebar navigation & utility controls
+  el.btnBrandHome.addEventListener("click", () => {
+    navigate(state.activeSlug ? `#/vault/${encodeURIComponent(state.activeSlug)}` : "#/vault");
   });
-
-  el.btnBrandHome.addEventListener("click", () => navigate("#/"));
-  el.btnBackHome.addEventListener("click", () => navigate("#/"));
-  el.btnEnterVaults.addEventListener("click", () => navigate("#/vault"));
-  el.btnHomeEnterVaults.addEventListener("click", () => navigate("#/vault"));
-  el.btnHomeAllVaults.addEventListener("click", () => navigate("#/vault"));
+  el.navTabVaults.addEventListener("click", () => {
+    navigate(state.activeSlug ? `#/vault/${encodeURIComponent(state.activeSlug)}` : "#/vault");
+  });
+  el.navTabPstack.addEventListener("click", () => navigate("#/pstack"));
+  el.navTabPele.addEventListener("click", () => {
+    navigate(
+      state.peleActiveDiagramId && state.peleActiveDiagramId !== "__docs__"
+        ? `#/pele/${encodeURIComponent(state.peleActiveDiagramId)}`
+        : "#/pele",
+    );
+  });
   el.btnOpenSettings.addEventListener("click", () => navigate("#/settings"));
 
   el.btnTheme.addEventListener("click", () => {
@@ -2584,7 +2474,6 @@ function setupEvents() {
   const closeNewModal = () => el.newVaultModal.classList.add("hidden");
 
   el.btnNewVault.addEventListener("click", openNewModal);
-  el.btnHomeNewVault.addEventListener("click", openNewModal);
   el.btnEmptyNew.addEventListener("click", openNewModal);
   el.btnCloseNewModal.addEventListener("click", closeNewModal);
   el.btnCancelNewModal.addEventListener("click", closeNewModal);
@@ -2654,7 +2543,7 @@ function setupEvents() {
     const inEditable =
       document.activeElement && ["INPUT", "TEXTAREA"].includes(document.activeElement.tagName);
     if (!inEditable && (ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "z" && !ev.shiftKey) {
-      if (state.route.view === "vault" && state.activeVault?.canUndo) {
+      if (state.route.view === "vaults" && state.activeVault?.canUndo) {
         ev.preventDefault();
         void undoGraph();
       }

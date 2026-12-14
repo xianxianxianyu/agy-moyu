@@ -568,33 +568,56 @@ describe("packages/moyu-console local server & API", () => {
     assert.equal(detail.evidence[0].reused_from, "kv-cache-serving");
   });
 
-  it("keeps Home calm (vaults & plugins only) and renders Settings view (#/settings) with providers and unified GitHub + GEMINI.md setup card", async () => {
+  it("renders full-height left-sidebar multi-tab shell (检索库 / pstack / pele + bottom 设置 / 明暗模式) without Home landing or focus UI", async () => {
     const html = await (await fetch(`${instance.url}/`)).text();
-    assert.match(html, /id="view-home" class="home-view active"/);
-    assert.match(html, /id="btn-brand-home"/);
-    assert.match(html, /进入检索库/);
-    assert.match(html, /id="pstack-studio-frame"/);
-    assert.doesNotMatch(html, /id="pstack-detail-stage"|id="pstack-filter"/);
-    assert.match(html, /id="provider-modal"/);
 
-    // Topbar has Settings button right before theme toggle
+    // Left sidebar navigation structure & order
+    assert.match(html, /<aside class="app-sidebar" aria-label="主导航">/);
+    assert.match(html, /id="btn-brand-home"/);
+    assert.match(html, /id="btn-open-search"/);
+    assert.match(html, /id="nav-tab-vaults"[^>]*data-nav="vaults"/);
+    assert.match(html, /id="nav-tab-pstack"[^>]*data-nav="pstack"/);
+    assert.match(html, /id="nav-tab-pele"[^>]*data-nav="pele"/);
+    assert.match(html, /id="btn-open-settings"[^>]*data-nav="settings"/);
+    assert.match(html, /id="btn-theme"/);
+    assert.match(html, /id="theme-label"/);
+    assert.match(html, /id="sse-pill"/);
+
+    const vaultsTabPos = html.indexOf('id="nav-tab-vaults"');
+    const pstackTabPos = html.indexOf('id="nav-tab-pstack"');
+    const peleTabPos = html.indexOf('id="nav-tab-pele"');
     const settingsBtnPos = html.indexOf('id="btn-open-settings"');
     const themeBtnPos = html.indexOf('id="btn-theme"');
-    assert.ok(settingsBtnPos > 0 && themeBtnPos > settingsBtnPos, "#btn-open-settings must appear before #btn-theme");
+    const ssePos = html.indexOf('id="sse-pill"');
+    assert.ok(
+      vaultsTabPos > 0 &&
+        pstackTabPos > vaultsTabPos &&
+        peleTabPos > pstackTabPos &&
+        settingsBtnPos > peleTabPos &&
+        themeBtnPos > settingsBtnPos &&
+        ssePos > themeBtnPos,
+      "Sidebar tabs and bottom utility controls must follow exact order",
+    );
 
-    // #view-home retains only vaults + plugins/playbooks (no providers or Agent/GitHub setup)
-    const homePos = html.indexOf('id="view-home"');
+    // Default active view is #view-vaults with + 新建 inside #left-rail
+    assert.match(html, /id="view-vaults" class="stage-view workspace-view active"/);
     const vaultsPos = html.indexOf('id="view-vaults"');
-    assert.ok(homePos > 0 && vaultsPos > homePos);
-    const homeSlice = html.slice(homePos, vaultsPos);
-    assert.match(homeSlice, /id="home-recent-vaults"/);
-    assert.match(homeSlice, /id="home-plugin-grid"/);
-    assert.match(homeSlice, /id="home-playbook-strip"/);
-    assert.doesNotMatch(homeSlice, /检索通道|provider-grid|settings-setup-card|agent-rule-card|tailnet-hub-card|home-dual-grid|GitHub 安装/);
+    const canvasPos = html.indexOf('id="canvas-pane"');
+    const newVaultBtnPos = html.indexOf('id="btn-new-vault"');
+    assert.ok(vaultsPos > 0 && newVaultBtnPos > vaultsPos && newVaultBtnPos < canvasPos, "#btn-new-vault must live inside #left-rail");
+    assert.match(html, /点击左侧 <strong>\+ 新建<\/strong>/);
+
+    // #view-pstack & #view-pele
+    assert.match(html, /id="view-pstack" class="stage-view plugin-view"/);
+    assert.match(html, /id="pstack-studio-frame"/);
+    assert.match(html, /id="view-pele" class="stage-view plugin-view"/);
+    assert.match(html, /id="pele-diagram-list"/);
+    assert.match(html, /id="pele-detail-stage"/);
+    assert.match(html, /id="provider-modal"/);
 
     // #view-settings contains providers + single unified GitHub + Agent setup card
     const settingsPos = html.indexOf('id="view-settings"');
-    assert.ok(settingsPos > vaultsPos, "#view-settings must exist after #view-vaults");
+    assert.ok(settingsPos > vaultsPos, "#view-settings must exist in .app-stage");
     const settingsSlice = html.slice(settingsPos);
     assert.match(settingsSlice, /<h1 class="settings-page-title">设置<\/h1>/);
     assert.match(settingsSlice, /检索通道密钥配置与跨机 Agent 接入引导/);
@@ -604,22 +627,34 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(settingsSlice, /id="tailnet-auth-hint"/);
     assert.match(settingsSlice, /id="settings-setup-card"/);
 
-    assert.doesNotMatch(html, /home-dual-grid/);
-    assert.doesNotMatch(html, /id="agent-rule-card"/);
-    assert.doesNotMatch(html, /GitHub 安装与 Tailnet 连接/);
-    assert.doesNotMatch(html, /Orca Bots 技能桥接/);
-    assert.doesNotMatch(html, /插件与治理/);
-    assert.doesNotMatch(html, /class="nav-tab"/);
+    // No topbar, no Home view, no focus UI anywhere in HTML
+    assert.doesNotMatch(html, /class="topbar"|id="view-home"|id="home-recent-vaults"|id="home-plugin-grid"|id="home-playbook-strip"/);
+    assert.doesNotMatch(html, /id="plugin-focus-pane"|id="focus-detail-stage"|data-nav="focus"|id="nav-tab-focus"/);
+    assert.doesNotMatch(html, /id="pstack-detail-stage"|id="pstack-filter"|home-dual-grid|id="agent-rule-card"/);
+    assert.doesNotMatch(html, /GitHub 安装与 Tailnet 连接|Orca Bots 技能桥接|插件与治理|class="nav-tab"/);
 
     const appJs = await (await fetch(`${instance.url}/app.js`)).text();
     assert.match(appJs, /segs\[0\] === "settings"/);
+    assert.match(appJs, /segs\[0\] === "pstack"/);
+    assert.match(appJs, /segs\[0\] === "pele"/);
+    assert.match(appJs, /redirectHash:\s*"#\/vault"/);
+    assert.match(appJs, /route\.view === "vaults"/);
+    assert.match(appJs, /route\.view === "pstack"/);
+    assert.match(appJs, /route\.view === "pele"/);
     assert.match(appJs, /route\.view === "settings"/);
-    assert.match(appJs, /crumbLabel\.textContent = "设置"/);
+    assert.match(appJs, /syncSidebarForRoute/);
+    assert.match(appJs, /navTabVaults/);
+    assert.match(appJs, /navTabPstack/);
+    assert.match(appJs, /navTabPele/);
     assert.match(appJs, /btnOpenSettings/);
     assert.match(appJs, /viewSettings/);
     assert.match(appJs, /settingsProviderGrid/);
     assert.match(appJs, /renderSettingsProviders/);
     assert.match(appJs, /openProviderModal/);
+    assert.match(appJs, /ensurePeleCatalog/);
+    assert.match(appJs, /matchPeleDiagrams/);
+    assert.match(appJs, /isFocusItem/);
+    assert.doesNotMatch(appJs, /renderHomeRecentVaults|renderHomePlugins|renderHomePlaybookStrip|renderFocusPluginView/);
     assert.match(appJs, /# Moyu CLI Self-Serving Routing/);
     assert.match(appJs, /moyu recall/);
     assert.match(appJs, /moyu search --objective/);
