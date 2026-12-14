@@ -71,6 +71,7 @@ export function buildCapabilitiesManifest(env = process.env, { repoRoot = DEFAUL
   const consoleServerScript = path.join(repoRoot, 'packages', 'moyu-console', 'server.mjs');
 
   return {
+    ok: true,
     name: 'moyu',
     aliases: ['moyu', 'agy-moyu'],
     version: pkgVersion,
@@ -155,7 +156,19 @@ export function buildCapabilitiesManifest(env = process.env, { repoRoot = DEFAUL
         description: 'Inspect or configure ~/.config/secrets/keys.env',
       },
       update: {
-        description: 'Check remote updates or apply safe ff-only pull',
+        description: 'Safe ff-only updater with smoke-test rollback, CLI background check & OS periodic daemon',
+        subcommands: ['auto enable', 'auto disable', 'auto status', 'auto logs'],
+        options: [
+          '--check',
+          '--force',
+          '--background',
+          '--no-restart',
+          '--interval',
+          '--service-dir',
+          '--dry-run',
+          '--lines',
+          '--json',
+        ],
       },
       check: {
         description: 'Check whether new commits are available on GitHub',

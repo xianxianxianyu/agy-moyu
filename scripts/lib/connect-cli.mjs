@@ -25,6 +25,7 @@ import {
   parseLaunchctlPid,
   parseSystemctlShow,
 } from './service-cli.mjs';
+import { getUpdaterSummary } from './updater-cli.mjs';
 
 const PROBE_TIMEOUT_MS = 5000;
 
@@ -256,7 +257,7 @@ export function disconnectHub({ clearToken = false, env = process.env } = {}) {
   };
 }
 
-export function getCliStatus({ env = process.env, platform = process.platform } = {}) {
+export function getCliStatus({ env = process.env, platform = process.platform, repoRoot } = {}) {
   const configFile = resolveConfigFilePath(env);
   const cfg = readConfigSafe(configFile);
   const envRemote = String(env.MOYU_REMOTE || '').trim().replace(/\/+$/, '');
@@ -266,6 +267,7 @@ export function getCliStatus({ env = process.env, platform = process.platform } 
   const mode = remote ? 'remote' : 'local';
   const vault = resolveDefaultVaultRoot(env);
   const service = inspectLocalServiceSummary({ platform, env });
+  const updater = getUpdaterSummary({ repoRoot, env, platform });
 
   const next =
     mode === 'remote'
@@ -282,6 +284,7 @@ export function getCliStatus({ env = process.env, platform = process.platform } 
     vaultRootSource: vault.source,
     configFile,
     service,
+    updater,
     next,
   };
 }
@@ -354,10 +357,16 @@ function printStatusHuman(status) {
   } else {
     console.log('  Local Hub:   not installed (run `moyu service install --tailscale` to host a 7x24 Hub)');
   }
+  if (status.updater) {
+    const u = status.updater;
+    console.log(
+      `  Auto-update: ${u.enabled ? `enabled (${u.intervalSec}s)` : 'disabled'} · ${u.branch || '?'}@${u.currentSha || '?'} [${u.lastStatus}]`
+    );
+  }
   console.log(`  Next:        ${status.next}`);
 }
 
-export async function runConnectCli(command, argv, { env = process.env, platform = process.platform } = {}) {
+export async function runConnectCli(command, argv, { env = process.env, platform = process.platform, repoRoot } = {}) {
   const cmd = String(command || '').trim().toLowerCase();
 
   if (cmd === 'status') {
@@ -366,7 +375,7 @@ export async function runConnectCli(command, argv, { env = process.env, platform
       printConnectHelp();
       return 0;
     }
-    const status = getCliStatus({ env, platform });
+    const status = getCliStatus({ env, platform, repoRoot });
     if (flags.json) {
       console.log(JSON.stringify(status, null, 2));
     } else {
@@ -401,7 +410,7 @@ export async function runConnectCli(command, argv, { env = process.env, platform
       return 0;
     }
     if (flags.status) {
-      const status = getCliStatus({ env, platform });
+      const status = getCliStatus({ env, platform, repoRoot });
       if (flags.json) {
         console.log(JSON.stringify(status, null, 2));
       } else {

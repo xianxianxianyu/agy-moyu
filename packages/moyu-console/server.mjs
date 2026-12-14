@@ -16,6 +16,13 @@ import {
   getTailscaleServeStatus,
   getTailscaleStatus,
 } from "../../scripts/lib/tailscale.mjs";
+import {
+  getUpdaterStatus,
+  MAX_INTERVAL_SEC,
+  MIN_INTERVAL_SEC,
+  runSafeUpdate,
+  updateAutoUpdateConfig,
+} from "../../scripts/lib/updater-cli.mjs";
 import { createHubRpc } from "./lib/hub-rpc.mjs";
 import { createMcpHandler } from "./lib/mcp-handler.mjs";
 import {
@@ -92,6 +99,7 @@ function requiresAuth(method, pathname) {
     (pathname === "/api/vaults" ||
       pathname.startsWith("/api/vaults/") ||
       pathname.startsWith("/api/providers/") ||
+      pathname.startsWith("/api/updater/") ||
       pathname === "/api/orca/setup")
   ) {
     return true;
@@ -186,6 +194,9 @@ export async function createConsoleServer(options = {}) {
   const peleEnv = options.peleEnv || process.env;
   const secretsFile = options.secretsFile ? expandHome(options.secretsFile) : undefined;
   const botsRoot = options.botsRoot ? expandHome(options.botsRoot) : undefined;
+  const updaterEnv = options.updaterEnv || process.env;
+  const updaterServiceDir = String(options.updaterServiceDir || "");
+  const updaterRepoRoot = options.updaterRepoRoot ? path.resolve(options.updaterRepoRoot) : repoRoot;
   const host = options.host || "127.0.0.1";
   const requestedPort = options.port !== undefined ? Number(options.port) : 3847;
   const watchEnabled = options.watch !== false;
@@ -610,6 +621,98 @@ export async function createConsoleServer(options = {}) {
       }
       const orca = await scanOrcaBots(os.homedir(), botsRoot);
       sendJson(res, 200, { ok: true, result: setupRes, orca });
+      return;
+    }
+
+    // Auto-updater status, check, apply & config
+    if (method === "GET" && pathname === "/api/updater/status") {
+      const status = getUpdaterStatus({
+        repoRoot: updaterRepoRoot,
+        env: updaterEnv,
+        serviceDir: updaterServiceDir,
+      });
+      sendJson(res, 200, status);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/updater/check") {
+      const checkResult = await runSafeUpdate({
+        repoRoot: updaterRepoRoot,
+        checkOnly: true,
+        force: true,
+        noRestart: true,
+        env: updaterEnv,
+        serviceDir: updaterServiceDir,
+      });
+      const status = getUpdaterStatus({
+        repoRoot: updaterRepoRoot,
+        env: updaterEnv,
+        serviceDir: updaterServiceDir,
+      });
+      sendJson(res, 200, {
+        ...status,
+        ok: checkResult.ok,
+        checkResult,
+        ...(checkResult.error ? { error: checkResult.error } : {}),
+      });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/updater/apply") {
+      const applyResult = await runSafeUpdate({
+        repoRoot: updaterRepoRoot,
+        force: true,
+        env: updaterEnv,
+        serviceDir: updaterServiceDir,
+      });
+      const status = getUpdaterStatus({
+        repoRoot: updaterRepoRoot,
+        env: updaterEnv,
+        serviceDir: updaterServiceDir,
+      });
+      sendJson(res, 200, {
+        ...status,
+        ok: applyResult.ok,
+        applyResult,
+        ...(applyResult.error ? { error: applyResult.error } : {}),
+      });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/updater/config") {
+      const body = await readJsonBody(req);
+      const rawEnabled = body.enabled !== undefined ? body.enabled : body.autoEnabled;
+      const rawInterval = body.intervalSec;
+      if (rawEnabled === undefined && rawInterval === undefined) {
+        sendJson(res, 400, { ok: false, error: "Expected enabled or intervalSec in request body." });
+        return;
+      }
+      const patch = {};
+      if (rawEnabled !== undefined) {
+        if (typeof rawEnabled !== "boolean") {
+          sendJson(res, 400, { ok: false, error: "enabled must be a boolean." });
+          return;
+        }
+        patch.enabled = rawEnabled;
+      }
+      if (rawInterval !== undefined) {
+        const num = Number(rawInterval);
+        if (!Number.isInteger(num) || num < MIN_INTERVAL_SEC || num > MAX_INTERVAL_SEC) {
+          sendJson(res, 400, {
+            ok: false,
+            error: `intervalSec must be an integer between ${MIN_INTERVAL_SEC} and ${MAX_INTERVAL_SEC}.`,
+          });
+          return;
+        }
+        patch.intervalSec = num;
+      }
+      updateAutoUpdateConfig(patch, { env: updaterEnv });
+      const status = getUpdaterStatus({
+        repoRoot: updaterRepoRoot,
+        env: updaterEnv,
+        serviceDir: updaterServiceDir,
+      });
+      sendJson(res, 200, status);
       return;
     }
 

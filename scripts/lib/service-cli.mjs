@@ -480,7 +480,9 @@ export function stageRuntimeCopy({
 function parseServiceFlags(argv) {
   const opts = {
     port: DEFAULT_PORT,
+    portExplicit: false,
     host: DEFAULT_HOST,
+    hostExplicit: false,
     vaultRoot: process.env.MOYU_VAULT_ROOT || path.join(os.homedir(), '.moyu', 'vault'),
     token: process.env.MOYU_HUB_TOKEN || '',
     tailscale: false,
@@ -507,12 +509,16 @@ function parseServiceFlags(argv) {
       opts.tailscale = true;
     } else if (arg === '--port' && argv[i + 1]) {
       opts.port = Number(argv[++i]);
+      opts.portExplicit = true;
     } else if (arg.startsWith('--port=')) {
       opts.port = Number(arg.slice('--port='.length));
+      opts.portExplicit = true;
     } else if (arg === '--host' && argv[i + 1]) {
       opts.host = argv[++i];
+      opts.hostExplicit = true;
     } else if (arg.startsWith('--host=')) {
       opts.host = arg.slice('--host='.length);
+      opts.hostExplicit = true;
     } else if (arg === '--vault-root' && argv[i + 1]) {
       opts.vaultRoot = argv[++i];
     } else if (arg.startsWith('--vault-root=')) {
@@ -551,7 +557,7 @@ function parseServiceFlags(argv) {
   return opts;
 }
 
-function resolveStableNodePath(execPath = process.execPath) {
+export function resolveStableNodePath(execPath = process.execPath) {
   if (execPath.startsWith('/opt/homebrew/Cellar/node/') && existsSync('/opt/homebrew/bin/node')) {
     return '/opt/homebrew/bin/node';
   }
@@ -570,9 +576,247 @@ function resolveCliPath(repoRoot = DEFAULT_REPO_ROOT) {
   }
 }
 
-function getGuiDomain() {
+export function getGuiDomain() {
   const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
   return `gui/${uid}`;
+}
+
+function unescapeXml(value) {
+  return String(value)
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<')
+    .replace(/&amp;/g, '&');
+}
+
+export function parseServiceEndpointFromDefinition(servicePath) {
+  let port = DEFAULT_PORT;
+  let host = DEFAULT_HOST;
+  if (!servicePath || !existsSync(servicePath)) {
+    return { port, host };
+  }
+  try {
+    const content = readFileSync(servicePath, 'utf8');
+    if (content.includes('<plist') || content.includes('<dict>')) {
+      const tokens = [];
+      for (const match of content.matchAll(/<string>([\s\S]*?)<\/string>/g)) {
+        tokens.push(unescapeXml(match[1].trim()));
+      }
+      for (let i = 0; i < tokens.length; i += 1) {
+        if (tokens[i] === '--port' && tokens[i + 1]) {
+          const p = Number(tokens[i + 1]);
+          if (Number.isInteger(p) && p >= 1 && p <= 65535) port = p;
+        } else if (tokens[i].startsWith('--port=')) {
+          const p = Number(tokens[i].slice('--port='.length));
+          if (Number.isInteger(p) && p >= 1 && p <= 65535) port = p;
+        } else if (tokens[i] === '--host' && tokens[i + 1]) {
+          host = tokens[i + 1];
+        } else if (tokens[i].startsWith('--host=')) {
+          host = tokens[i].slice('--host='.length);
+        }
+      }
+    } else {
+      const portMatch = content.match(/--port(?:=|\s+)(\d+)/);
+      if (portMatch) {
+        const p = Number(portMatch[1]);
+        if (Number.isInteger(p) && p >= 1 && p <= 65535) port = p;
+      }
+      const hostMatch = content.match(/--host(?:=|\s+)([^\s"']+)/);
+      if (hostMatch && hostMatch[1]) {
+        host = hostMatch[1];
+      }
+    }
+  } catch {
+    // fallback to defaults
+  }
+  return { port, host };
+}
+
+export async function inspectServiceStatus({
+  platform = process.platform,
+  homeDir = os.homedir(),
+  serviceDir = '',
+  logFile = '',
+  port,
+  host,
+  checkHealth = true,
+} = {}) {
+  const paths = getServicePaths({
+    platform,
+    homeDir,
+    serviceDir,
+    logFile,
+  });
+  const installed = existsSync(paths.servicePath);
+  const parsed = installed
+    ? parseServiceEndpointFromDefinition(paths.servicePath)
+    : { port: DEFAULT_PORT, host: DEFAULT_HOST };
+  const resolvedPort =
+    port !== undefined && port !== null && Number.isInteger(Number(port)) && Number(port) >= 1 && Number(port) <= 65535
+      ? Number(port)
+      : parsed.port;
+  const resolvedHost = host ? String(host) : parsed.host;
+
+  const defaultServiceDir = getServicePaths({ platform, homeDir }).serviceDir;
+  const isIsolatedDir =
+    Boolean(String(serviceDir || '').trim()) &&
+    path.resolve(paths.serviceDir) !== path.resolve(defaultServiceDir);
+
+  let running = false;
+  let pid = null;
+  if (installed && !isIsolatedDir) {
+    if (platform === 'darwin') {
+      const res = spawnSync('launchctl', ['list', DEFAULT_SERVICE_LABEL], { encoding: 'utf8', timeout: 3000 });
+      if (res.status === 0) {
+        pid = parseLaunchctlPid(res.stdout);
+        running = pid !== null;
+      }
+    } else {
+      const res = spawnSync(
+        'systemctl',
+        ['--user', 'show', DEFAULT_SYSTEMD_UNIT, '-p', 'ActiveState', '-p', 'MainPID'],
+        { encoding: 'utf8', timeout: 3000 }
+      );
+      if (res.status === 0) {
+        const parsedSys = parseSystemctlShow(res.stdout);
+        running = parsedSys.running;
+        pid = parsedSys.pid;
+      }
+    }
+  }
+
+  const healthy = checkHealth ? await checkHubHealth(resolvedPort, resolvedHost) : null;
+  const localUrl = `http://${resolvedHost === '0.0.0.0' ? '127.0.0.1' : resolvedHost}:${resolvedPort}`;
+
+  return {
+    ok: true,
+    platform,
+    installed,
+    running,
+    healthy,
+    pid,
+    port: resolvedPort,
+    host: resolvedHost,
+    localUrl,
+    serviceName: paths.serviceName,
+    servicePath: paths.servicePath,
+    logFile: paths.logFile,
+  };
+}
+
+export async function restartServiceDaemon({
+  repoRoot = DEFAULT_REPO_ROOT,
+  platform = process.platform,
+  homeDir = os.homedir(),
+  serviceDir = '',
+  logFile = '',
+  port,
+  host,
+  runtimeDir = '',
+  stageDir = '',
+  forceStage = false,
+  healthTimeoutMs = 5000,
+} = {}) {
+  const paths = getServicePaths({
+    platform,
+    homeDir,
+    serviceDir,
+    logFile,
+  });
+
+  if (!existsSync(paths.servicePath)) {
+    return {
+      ok: false,
+      restarted: false,
+      healthy: false,
+      staged: false,
+      runtimeDir: null,
+      servicePath: paths.servicePath,
+      serviceName: paths.serviceName,
+      error: `Service definition not found at ${paths.servicePath}.`,
+    };
+  }
+
+  const parsed = parseServiceEndpointFromDefinition(paths.servicePath);
+  const resolvedPort =
+    port !== undefined && port !== null && Number.isInteger(Number(port)) && Number(port) >= 1 && Number(port) <= 65535
+      ? Number(port)
+      : parsed.port;
+  const resolvedHost = host ? String(host) : parsed.host;
+
+  const staging = resolveRuntimeStaging({
+    platform,
+    repoRoot,
+    homeDir,
+    runtimeDir,
+    stageDir,
+    forceStage,
+  });
+  if (staging.needsStaging) {
+    stageRuntimeCopy({
+      repoRoot,
+      runtimeDir: staging.runtimeDir,
+      homeDir,
+    });
+  }
+
+  let ok = false;
+  let error = null;
+
+  if (platform === 'darwin') {
+    const domain = getGuiDomain();
+    const kick = spawnSync('launchctl', ['kickstart', '-k', `${domain}/${DEFAULT_SERVICE_LABEL}`], {
+      encoding: 'utf8',
+    });
+    if (kick.status === 0) {
+      ok = true;
+    } else {
+      spawnSync('launchctl', ['bootout', `${domain}/${DEFAULT_SERVICE_LABEL}`], { encoding: 'utf8' });
+      const boot = spawnSync('launchctl', ['bootstrap', domain, paths.servicePath], { encoding: 'utf8' });
+      if (boot.status === 0) {
+        ok = true;
+      } else {
+        error = (boot.stderr || kick.stderr || 'launchctl restart failed').trim();
+      }
+    }
+  } else {
+    const res = spawnSync('systemctl', ['--user', 'restart', DEFAULT_SYSTEMD_UNIT], { encoding: 'utf8' });
+    if (res.status === 0) {
+      ok = true;
+    } else {
+      error = (res.stderr || res.stdout || 'systemctl restart failed').trim();
+    }
+  }
+
+  if (!ok) {
+    return {
+      ok: false,
+      restarted: false,
+      healthy: false,
+      staged: staging.needsStaging,
+      runtimeDir: staging.runtimeDir,
+      servicePath: paths.servicePath,
+      serviceName: paths.serviceName,
+      port: resolvedPort,
+      host: resolvedHost,
+      error,
+    };
+  }
+
+  const healthy = await waitForHubHealth(resolvedPort, resolvedHost, { timeoutMs: healthTimeoutMs });
+
+  return {
+    ok: true,
+    restarted: true,
+    healthy,
+    staged: staging.needsStaging,
+    runtimeDir: staging.runtimeDir,
+    servicePath: paths.servicePath,
+    serviceName: paths.serviceName,
+    port: resolvedPort,
+    host: resolvedHost,
+  };
 }
 
 function printServiceHelp() {
@@ -778,149 +1022,87 @@ async function cmdInstall(opts, { repoRoot = DEFAULT_REPO_ROOT, platform = proce
 }
 
 async function cmdStatus(opts, { platform = process.platform, homeDir = os.homedir(), env = process.env } = {}) {
-  const paths = getServicePaths({
+  const status = await inspectServiceStatus({
     platform,
     homeDir,
     serviceDir: opts.serviceDir,
     logFile: opts.logFile,
+    port: opts.portExplicit ? opts.port : undefined,
+    host: opts.hostExplicit ? opts.host : undefined,
+    checkHealth: true,
   });
-  const installed = existsSync(paths.servicePath);
-  let running = false;
-  let pid = null;
-
-  if (platform === 'darwin') {
-    const res = spawnSync('launchctl', ['list', DEFAULT_SERVICE_LABEL], { encoding: 'utf8', timeout: 3000 });
-    if (res.status === 0) {
-      pid = parseLaunchctlPid(res.stdout);
-      running = pid !== null;
-    }
-  } else {
-    const res = spawnSync(
-      'systemctl',
-      ['--user', 'show', DEFAULT_SYSTEMD_UNIT, '-p', 'ActiveState', '-p', 'MainPID'],
-      { encoding: 'utf8', timeout: 3000 }
-    );
-    if (res.status === 0) {
-      const parsed = parseSystemctlShow(res.stdout);
-      running = parsed.running;
-      pid = parsed.pid;
-    }
-  }
-
-  const healthy = await checkHubHealth(opts.port, opts.host);
   const tsBin = findTailscaleBinary({ env, platform });
-  const tsServe = getTailscaleServeStatus(tsBin, opts.port);
-  const localUrl = `http://${opts.host === '0.0.0.0' ? '127.0.0.1' : opts.host}:${opts.port}`;
+  const tsServe = getTailscaleServeStatus(tsBin, status.port);
 
   const payload = {
     ok: true,
-    platform,
-    installed,
-    running,
-    healthy,
-    pid,
-    port: opts.port,
-    localUrl,
+    platform: status.platform,
+    installed: status.installed,
+    running: status.running,
+    healthy: status.healthy,
+    pid: status.pid,
+    port: status.port,
+    localUrl: status.localUrl,
     tailscaleUrl: tsServe.tailscaleUrl,
-    servicePath: paths.servicePath,
-    logFile: paths.logFile,
+    servicePath: status.servicePath,
+    logFile: status.logFile,
   };
 
   if (opts.json) {
     emitJson(payload);
   } else {
-    console.log(`[moyu service] Platform: ${platform} (${paths.serviceName})`);
-    console.log(`  Installed: ${installed ? 'yes' : 'no'} (${paths.servicePath})`);
-    console.log(`  Running:   ${running ? `yes (PID ${pid ?? '?'})` : 'no'}`);
-    console.log(`  Healthy:   ${healthy ? `yes (${localUrl})` : `no (${localUrl})`}`);
+    console.log(`[moyu service] Platform: ${platform} (${status.serviceName})`);
+    console.log(`  Installed: ${status.installed ? 'yes' : 'no'} (${status.servicePath})`);
+    console.log(`  Running:   ${status.running ? `yes (PID ${status.pid ?? '?'})` : 'no'}`);
+    console.log(`  Healthy:   ${status.healthy ? `yes (${status.localUrl})` : `no (${status.localUrl})`}`);
     console.log(`  Tailscale: ${tsServe.tailscaleUrl || 'not configured'}`);
-    console.log(`  Log file:  ${paths.logFile}`);
+    console.log(`  Log file:  ${status.logFile}`);
   }
   return 0;
 }
 
 async function cmdRestart(opts, { repoRoot = DEFAULT_REPO_ROOT, platform = process.platform, homeDir = os.homedir() } = {}) {
-  const paths = getServicePaths({
+  const res = await restartServiceDaemon({
+    repoRoot,
     platform,
     homeDir,
     serviceDir: opts.serviceDir,
     logFile: opts.logFile,
-  });
-
-  if (!existsSync(paths.servicePath)) {
-    emitErrorHint(
-      `Service definition not found at ${paths.servicePath}.`,
-      'moyu service install --tailscale'
-    );
-    return 1;
-  }
-
-  const staging = resolveRuntimeStaging({
-    platform,
-    repoRoot,
-    homeDir,
+    port: opts.portExplicit ? opts.port : undefined,
+    host: opts.hostExplicit ? opts.host : undefined,
     runtimeDir: opts.runtimeDir,
     stageDir: opts.stageDir,
     forceStage: opts.forceStage,
+    healthTimeoutMs: 3000,
   });
-  if (staging.needsStaging) {
-    stageRuntimeCopy({
-      repoRoot,
-      runtimeDir: staging.runtimeDir,
-      homeDir,
-    });
-  }
 
-  let ok = false;
-  let error = null;
-
-  if (platform === 'darwin') {
-    const domain = getGuiDomain();
-    const kick = spawnSync('launchctl', ['kickstart', '-k', `${domain}/${DEFAULT_SERVICE_LABEL}`], {
-      encoding: 'utf8',
-    });
-    if (kick.status === 0) {
-      ok = true;
+  if (!res.ok) {
+    if (!existsSync(res.servicePath)) {
+      emitErrorHint(
+        res.error || `Service definition not found at ${res.servicePath}.`,
+        'moyu service install --tailscale'
+      );
     } else {
-      spawnSync('launchctl', ['bootout', `${domain}/${DEFAULT_SERVICE_LABEL}`], { encoding: 'utf8' });
-      const boot = spawnSync('launchctl', ['bootstrap', domain, paths.servicePath], { encoding: 'utf8' });
-      if (boot.status === 0) {
-        ok = true;
-      } else {
-        error = (boot.stderr || kick.stderr || 'launchctl restart failed').trim();
-      }
+      emitErrorHint(`Failed to restart ${res.serviceName}: ${res.error}`, 'moyu service status --json');
     }
-  } else {
-    const res = spawnSync('systemctl', ['--user', 'restart', DEFAULT_SYSTEMD_UNIT], { encoding: 'utf8' });
-    if (res.status === 0) {
-      ok = true;
-    } else {
-      error = (res.stderr || res.stdout || 'systemctl restart failed').trim();
-    }
-  }
-
-  if (!ok) {
-    emitErrorHint(`Failed to restart ${paths.serviceName}: ${error}`, 'moyu service status --json');
     return 1;
   }
-
-  const healthy = await waitForHubHealth(opts.port, opts.host, { timeoutMs: 3000 });
 
   if (opts.json) {
     emitJson({
       ok: true,
       platform,
       action: 'restart',
-      healthy,
-      staged: staging.needsStaging,
-      runtimeDir: staging.runtimeDir,
-      servicePath: paths.servicePath,
+      healthy: res.healthy,
+      staged: res.staged,
+      runtimeDir: res.runtimeDir,
+      servicePath: res.servicePath,
     });
   } else {
-    if (staging.needsStaging) {
-      console.log(`[moyu service] Re-synced runtime copy -> ${staging.runtimeDir}`);
+    if (res.staged) {
+      console.log(`[moyu service] Re-synced runtime copy -> ${res.runtimeDir}`);
     }
-    console.log(`[moyu service] Restarted ${paths.serviceName} (healthy: ${healthy ? 'yes' : 'no'}).`);
+    console.log(`[moyu service] Restarted ${res.serviceName} (healthy: ${res.healthy ? 'yes' : 'no'}).`);
   }
   return 0;
 }

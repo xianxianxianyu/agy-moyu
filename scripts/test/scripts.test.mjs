@@ -29,6 +29,19 @@ import {
   parseTailscaleServeUrl,
 } from '../lib/tailscale.mjs';
 import {
+  acquireUpdateLock,
+  buildTccWarning,
+  buildUpdaterLaunchAgentPlist,
+  buildUpdaterSystemdService,
+  buildUpdaterSystemdTimer,
+  parseIntervalSeconds,
+  runSafeUpdate,
+  shouldTriggerBackgroundUpdate,
+  UPDATER_LAUNCHD_LABEL,
+  UPDATER_SYSTEMD_SERVICE,
+  UPDATER_SYSTEMD_TIMER,
+} from '../lib/updater-cli.mjs';
+import {
   initKeysFile,
   inspectKeysStatus,
   maskSecret,
@@ -1976,6 +1989,517 @@ describe('moyu self-serving playbook CLI, recall next guidance, connect/disconne
       assert.match(run.stdout, /moyu help --agent/);
       assert.match(run.stdout, /moyu connect/);
       assert.match(run.stdout, /moyu service install --tailscale/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('moyu safe auto-update kernel, OS daemon & CLI background hook', () => {
+  const git = (args, cwd) => {
+    const res = spawnSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    });
+    assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr || res.stdout}`);
+    return String(res.stdout || '').trim();
+  };
+
+  it('runs full bare-git-remote lifecycle: up-to-date, check/behind, ff-only update, dirty/non-main/local-ahead guards, smoke rollback, service restart rollback & lock handling', async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-updater-e2e-'));
+    const bareRemote = path.join(tmp, 'remote.git');
+    const clientRepo = path.join(tmp, 'client-repo');
+    const authorRepo = path.join(tmp, 'author-repo');
+    const nonGitDir = path.join(tmp, 'not-git');
+    const homeDir = path.join(tmp, 'home');
+    const moyuHome = path.join(tmp, 'moyu-home');
+    const svcDir = path.join(tmp, 'LaunchAgents');
+
+    try {
+      mkdirSync(nonGitDir, { recursive: true });
+      mkdirSync(homeDir, { recursive: true });
+      mkdirSync(moyuHome, { recursive: true });
+
+      const configPath = path.join(moyuHome, 'config.json');
+      writeFileSync(
+        configPath,
+        JSON.stringify({ remote: 'https://hub.example:3847', token: 'keep-secret', vaultRoot: '/custom/vault' }, null, 2) + '\n',
+        'utf8'
+      );
+
+      const env = {
+        ...process.env,
+        HOME: homeDir,
+        MOYU_HOME: moyuHome,
+        MOYU_AUTO_UPDATE: '0',
+        MOYU_REMOTE: '',
+        MOYU_HUB_TOKEN: '',
+        MOYU_SERVICE_DIR: svcDir,
+      };
+      delete env.MOYU_CONFIG_FILE;
+
+      // Setup bare remote + initial healthy commit
+      git(['init', '--bare', '-b', 'main', bareRemote], tmp);
+      git(['clone', bareRemote, clientRepo], tmp);
+      git(['config', 'user.name', 'tester'], clientRepo);
+      git(['config', 'user.email', 'tester@example.com'], clientRepo);
+
+      mkdirSync(path.join(clientRepo, 'scripts'), { recursive: true });
+      writeFileSync(
+        path.join(clientRepo, 'scripts', 'agy-moyu.mjs'),
+        `const args = process.argv.slice(2);\nif (args[0] === 'capabilities') {\n  console.log(JSON.stringify({ ok: true, name: 'moyu', v: 1 }));\n}\n`,
+        'utf8'
+      );
+      git(['add', '-A'], clientRepo);
+      git(['commit', '-m', 'chore: initial cli'], clientRepo);
+      git(['push', '-u', 'origin', 'main'], clientRepo);
+
+      git(['clone', bareRemote, authorRepo], tmp);
+      git(['config', 'user.name', 'author'], authorRepo);
+      git(['config', 'user.email', 'author@example.com'], authorRepo);
+
+      const statePath = path.join(moyuHome, 'update-state.json');
+      const logPath = path.join(moyuHome, 'logs', 'updater.log');
+      const lockPath = path.join(moyuHome, 'update.lock');
+
+      // 1. Non-git dir -> skipped-not-git with npm reinstall fix hint
+      const notGit = await runSafeUpdate({ repoRoot: nonGitDir, env, homeDir, serviceDir: svcDir, noRestart: true });
+      assert.equal(notGit.ok, true);
+      assert.equal(notGit.status, 'skipped-not-git');
+      assert.match(notGit.fix, /npm i -g github:xianxianxianyu\/agy-moyu/);
+
+      // 2. Clean repo up-to-date
+      const up = await runSafeUpdate({ repoRoot: clientRepo, force: true, env, homeDir, serviceDir: svcDir, noRestart: true });
+      assert.equal(up.ok, true);
+      assert.equal(up.status, 'up-to-date');
+      assert.equal(existsSync(statePath), true);
+      assert.equal(existsSync(logPath), true);
+      assert.equal(existsSync(lockPath), false, 'lock must always be released');
+
+      // 3. Author pushes healthy v2 commit -> checkOnly detects behind, background throttles, force applies ff-only update
+      writeFileSync(
+        path.join(authorRepo, 'scripts', 'agy-moyu.mjs'),
+        `const args = process.argv.slice(2);\nif (args[0] === 'capabilities') {\n  console.log(JSON.stringify({ ok: true, name: 'moyu', v: 2 }));\n}\n`,
+        'utf8'
+      );
+      git(['add', '-A'], authorRepo);
+      git(['commit', '-m', 'feat: v2'], authorRepo);
+      git(['push', 'origin', 'main'], authorRepo);
+
+      const shaBeforeV2 = git(['rev-parse', '--short=7', 'HEAD'], clientRepo);
+      const checkBehind = await runSafeUpdate({
+        repoRoot: clientRepo,
+        checkOnly: true,
+        force: true,
+        env,
+        homeDir,
+        serviceDir: svcDir,
+        noRestart: true,
+      });
+      assert.equal(checkBehind.ok, true);
+      assert.equal(checkBehind.status, 'behind');
+      assert.equal(checkBehind.behind, 1);
+      assert.equal(checkBehind.commits.length, 1);
+      assert.equal(git(['rev-parse', '--short=7', 'HEAD'], clientRepo), shaBeforeV2, 'checkOnly must not advance HEAD');
+
+      // Immediate background call within cooldown window throttles without network or pull
+      const throttled = await runSafeUpdate({
+        repoRoot: clientRepo,
+        background: true,
+        env,
+        homeDir,
+        serviceDir: svcDir,
+        noRestart: true,
+      });
+      assert.equal(throttled.ok, true);
+      assert.equal(throttled.status, 'throttled');
+      assert.equal(throttled.throttled, true);
+
+      // Apply v2
+      const applied = await runSafeUpdate({
+        repoRoot: clientRepo,
+        force: true,
+        env,
+        homeDir,
+        serviceDir: svcDir,
+        noRestart: true,
+      });
+      assert.equal(applied.ok, true);
+      assert.equal(applied.status, 'updated');
+      assert.equal(applied.previousSha, shaBeforeV2);
+      assert.notEqual(applied.currentSha, shaBeforeV2);
+      assert.equal(applied.serviceRestarted, false);
+
+      const savedState = JSON.parse(readFileSync(statePath, 'utf8'));
+      assert.equal(savedState.lastStatus, 'updated');
+      assert.ok(savedState.lastUpdatedAt);
+      assert.equal(savedState.currentSha, applied.currentSha);
+
+      // Unrelated keys in config.json remain untouched
+      const cfgAfter = JSON.parse(readFileSync(configPath, 'utf8'));
+      assert.equal(cfgAfter.remote, 'https://hub.example:3847');
+      assert.equal(cfgAfter.token, 'keep-secret');
+      assert.equal(cfgAfter.vaultRoot, '/custom/vault');
+
+      // 4. Dirty worktree -> skipped-dirty
+      writeFileSync(path.join(clientRepo, 'dirty.tmp'), 'dirty\n', 'utf8');
+      const dirtyRes = await runSafeUpdate({ repoRoot: clientRepo, force: true, env, homeDir, serviceDir: svcDir, noRestart: true });
+      assert.equal(dirtyRes.ok, true);
+      assert.equal(dirtyRes.status, 'skipped-dirty');
+      rmSync(path.join(clientRepo, 'dirty.tmp'));
+
+      // 5. Non-main branch -> skipped-non-main
+      git(['checkout', '-b', 'feat/side'], clientRepo);
+      const nonMain = await runSafeUpdate({ repoRoot: clientRepo, force: true, env, homeDir, serviceDir: svcDir, noRestart: true });
+      assert.equal(nonMain.ok, true);
+      assert.equal(nonMain.status, 'skipped-non-main');
+      assert.equal(nonMain.branch, 'feat/side');
+      git(['checkout', 'main'], clientRepo);
+
+      // 6. Local-ahead commit -> skipped-local-ahead (never resets local commit)
+      writeFileSync(path.join(clientRepo, 'local-only.txt'), 'local\n', 'utf8');
+      git(['add', '-A'], clientRepo);
+      git(['commit', '-m', 'local wip'], clientRepo);
+      const localAheadSha = git(['rev-parse', '--short=7', 'HEAD'], clientRepo);
+      const aheadRes = await runSafeUpdate({ repoRoot: clientRepo, force: true, env, homeDir, serviceDir: svcDir, noRestart: true });
+      assert.equal(aheadRes.ok, true);
+      assert.equal(aheadRes.status, 'skipped-local-ahead');
+      assert.equal(aheadRes.ahead, 1);
+      assert.equal(git(['rev-parse', '--short=7', 'HEAD'], clientRepo), localAheadSha);
+      git(['reset', '--hard', 'origin/main'], clientRepo);
+
+      // 7. Broken remote commit fails smoke test -> automatically rolls back via git reset --hard <prevSha>
+      const healthySha = git(['rev-parse', '--short=7', 'HEAD'], clientRepo);
+      writeFileSync(
+        path.join(authorRepo, 'scripts', 'agy-moyu.mjs'),
+        `console.error('broken release'); process.exit(1);\n`,
+        'utf8'
+      );
+      git(['add', '-A'], authorRepo);
+      git(['commit', '-m', 'chore: broken commit'], authorRepo);
+      git(['push', 'origin', 'main'], authorRepo);
+
+      const smokeFail = await runSafeUpdate({ repoRoot: clientRepo, force: true, env, homeDir, serviceDir: svcDir, noRestart: true });
+      assert.equal(smokeFail.ok, false);
+      assert.equal(smokeFail.status, 'rolled-back');
+      assert.equal(smokeFail.previousSha, healthySha);
+      assert.equal(smokeFail.currentSha, healthySha);
+      assert.equal(git(['rev-parse', '--short=7', 'HEAD'], clientRepo), healthySha, 'HEAD must be reset to pre-update SHA');
+
+      const rbState = JSON.parse(readFileSync(statePath, 'utf8'));
+      assert.equal(rbState.lastStatus, 'rolled-back');
+      assert.equal(rbState.currentSha, healthySha);
+      assert.match(rbState.lastError, /smoke test/i);
+
+      // 8. Healthy v3 commit + Hub service running: unhealthy restart triggers rollback + second restart; healthy restart succeeds
+      writeFileSync(
+        path.join(authorRepo, 'scripts', 'agy-moyu.mjs'),
+        `const args = process.argv.slice(2);\nif (args[0] === 'capabilities') {\n  console.log(JSON.stringify({ ok: true, name: 'moyu', v: 3 }));\n}\n`,
+        'utf8'
+      );
+      git(['add', '-A'], authorRepo);
+      git(['commit', '-m', 'feat: v3'], authorRepo);
+      git(['push', 'origin', 'main'], authorRepo);
+
+      let unhealthyCalls = 0;
+      const unhealthySvcOps = {
+        async status() {
+          return { installed: true, running: true };
+        },
+        async restart() {
+          unhealthyCalls += 1;
+          if (unhealthyCalls === 1) {
+            return { ok: true, restarted: true, healthy: false, error: '/api/vaults returned 503' };
+          }
+          return { ok: true, restarted: true, healthy: true };
+        },
+      };
+      const svcRb = await runSafeUpdate({
+        repoRoot: clientRepo,
+        force: true,
+        env,
+        homeDir,
+        serviceDir: svcDir,
+        serviceOps: unhealthySvcOps,
+      });
+      assert.equal(svcRb.ok, false);
+      assert.equal(svcRb.status, 'rolled-back');
+      assert.equal(unhealthyCalls, 2, 'must restart once after pull, then restart again after rollback');
+      assert.equal(git(['rev-parse', '--short=7', 'HEAD'], clientRepo), healthySha);
+
+      let healthyCalls = 0;
+      const healthySvcOps = {
+        async status() {
+          return { installed: true, running: true };
+        },
+        async restart() {
+          healthyCalls += 1;
+          return { ok: true, restarted: true, healthy: true };
+        },
+      };
+      const svcOk = await runSafeUpdate({
+        repoRoot: clientRepo,
+        force: true,
+        env,
+        homeDir,
+        serviceDir: svcDir,
+        serviceOps: healthySvcOps,
+      });
+      assert.equal(svcOk.ok, true);
+      assert.equal(svcOk.status, 'updated');
+      assert.equal(svcOk.serviceRestarted, true);
+      assert.equal(healthyCalls, 1);
+
+      // 9. Lock contention + stale lock recovery
+      writeFileSync(
+        lockPath,
+        JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }),
+        'utf8'
+      );
+      const lockedRes = await runSafeUpdate({ repoRoot: clientRepo, force: true, env, homeDir, serviceDir: svcDir, noRestart: true });
+      assert.equal(lockedRes.ok, true);
+      assert.equal(lockedRes.status, 'locked');
+      rmSync(lockPath, { force: true });
+
+      // Stale lock (dead pid + >15m age) is automatically recovered and released
+      writeFileSync(
+        lockPath,
+        JSON.stringify({ pid: 999999, startedAt: new Date(Date.now() - 20 * 60 * 1000).toISOString() }),
+        'utf8'
+      );
+      const recoveredLock = acquireUpdateLock(lockPath);
+      assert.equal(recoveredLock.acquired, true);
+      recoveredLock.release();
+      assert.equal(existsSync(lockPath), false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('generates macOS LaunchAgent / Linux systemd periodic updater configs and runs auto enable/status/logs/disable without touching host LaunchAgents', () => {
+    assert.equal(parseIntervalSeconds('30m').intervalSec, 1800);
+    assert.equal(parseIntervalSeconds('6h').intervalSec, 21600);
+    assert.equal(parseIntervalSeconds('24h').intervalSec, 86400);
+    assert.equal(parseIntervalSeconds('3600').intervalSec, 3600);
+    assert.equal(parseIntervalSeconds('10s').ok, false);
+    assert.equal(parseIntervalSeconds('invalid').ok, false);
+
+    const plist = buildUpdaterLaunchAgentPlist({
+      nodePath: '/opt/homebrew/bin/node',
+      cliPath: '/Users/alice/.moyu/repo/scripts/agy-moyu.mjs',
+      intervalSec: 21600,
+      logFile: '/Users/alice/.moyu/logs/updater.log',
+      moyuHome: '/Users/alice/.moyu',
+      homeDir: '/Users/alice',
+    });
+    assert.match(plist, new RegExp(`<string>${UPDATER_LAUNCHD_LABEL}</string>`));
+    assert.match(plist, /<key>StartInterval<\/key>\s*<integer>21600<\/integer>/);
+    assert.match(plist, /<key>MOYU_HOME<\/key>\s*<string>\/Users\/alice\/\.moyu<\/string>/);
+    assert.match(plist, /<string>update<\/string>\s*<string>--background<\/string>/);
+
+    const unit = buildUpdaterSystemdService({
+      nodePath: '/usr/bin/node',
+      cliPath: '/home/bob/.moyu/repo/scripts/agy-moyu.mjs',
+      logFile: '/home/bob/.moyu/logs/updater.log',
+      moyuHome: '/home/bob/.moyu',
+      homeDir: '/home/bob',
+    });
+    assert.match(unit, /Type=oneshot/);
+    assert.match(unit, /ExecStart=\/usr\/bin\/node \/home\/bob\/\.moyu\/repo\/scripts\/agy-moyu\.mjs update --background/);
+    assert.match(unit, /Environment="MOYU_HOME=\/home\/bob\/\.moyu"/);
+
+    const timer = buildUpdaterSystemdTimer({ intervalSec: 21600 });
+    assert.match(timer, /OnBootSec=5min/);
+    assert.match(timer, /OnUnitActiveSec=21600s/);
+    assert.match(timer, /Persistent=true/);
+    assert.match(timer, new RegExp(`Unit=${UPDATER_SYSTEMD_SERVICE}`));
+    assert.match(timer, /WantedBy=timers\.target/);
+
+    assert.match(buildTccWarning('darwin', '/Volumes/NVMe2T/project/agy-moyu') || '', /TCC/);
+    assert.equal(buildTccWarning('darwin', '/Users/alice/.moyu/repo'), null);
+
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-updater-auto-'));
+    const homeDir = path.join(tmp, 'home');
+    const moyuHome = path.join(tmp, 'moyu-home');
+    const svcDir = path.join(tmp, 'services');
+    try {
+      mkdirSync(homeDir, { recursive: true });
+      mkdirSync(moyuHome, { recursive: true });
+      const configPath = path.join(moyuHome, 'config.json');
+      writeFileSync(configPath, JSON.stringify({ remote: 'https://keep.example' }, null, 2) + '\n', 'utf8');
+
+      const env = { ...process.env, HOME: homeDir, MOYU_HOME: moyuHome };
+      delete env.MOYU_CONFIG_FILE;
+
+      // 1. --dry-run writes nothing
+      const dryRes = spawnSync(
+        process.execPath,
+        [cliPath, 'update', 'auto', 'enable', '--interval', '6h', '--service-dir', svcDir, '--dry-run', '--json'],
+        { encoding: 'utf8', env }
+      );
+      assert.equal(dryRes.status, 0, dryRes.stderr || dryRes.stdout);
+      const dryJson = JSON.parse(dryRes.stdout);
+      assert.equal(dryJson.ok, true);
+      assert.equal(dryJson.dryRun, true);
+      assert.equal(dryJson.intervalSec, 21600);
+      assert.equal(existsSync(svcDir), false);
+
+      // 2. Real isolated enable writes plist / unit+timer into svcDir without calling host launchctl
+      const enRes = spawnSync(
+        process.execPath,
+        [cliPath, 'update', 'auto', 'enable', '--interval', '1h', '--service-dir', svcDir, '--json'],
+        { encoding: 'utf8', env }
+      );
+      assert.equal(enRes.status, 0, enRes.stderr || enRes.stdout);
+      const enJson = JSON.parse(enRes.stdout);
+      assert.equal(enJson.ok, true);
+      assert.equal(enJson.enabled, true);
+      assert.equal(enJson.osLoadSkipped, true);
+      assert.equal(existsSync(enJson.servicePath), true);
+      if (process.platform === 'darwin') {
+        assert.equal(path.basename(enJson.servicePath), `${UPDATER_LAUNCHD_LABEL}.plist`);
+      } else {
+        assert.equal(path.basename(enJson.timerPath), UPDATER_SYSTEMD_TIMER);
+        assert.equal(existsSync(enJson.timerPath), true);
+      }
+
+      // 3. status reports daemonInstalled: true
+      const stRes = spawnSync(
+        process.execPath,
+        [cliPath, 'update', 'auto', 'status', '--service-dir', svcDir, '--json'],
+        { encoding: 'utf8', env }
+      );
+      assert.equal(stRes.status, 0, stRes.stderr || stRes.stdout);
+      const stJson = JSON.parse(stRes.stdout);
+      assert.equal(stJson.ok, true);
+      assert.equal(stJson.daemonInstalled, true);
+      assert.equal(stJson.enabled, true);
+      assert.equal(stJson.intervalSec, 3600);
+
+      // 4. logs tails $MOYU_HOME/logs/updater.log
+      mkdirSync(path.join(moyuHome, 'logs'), { recursive: true });
+      writeFileSync(path.join(moyuHome, 'logs', 'updater.log'), '[2026-12-13T00:00:00Z] [INFO] line-a\n[2026-12-13T00:01:00Z] [INFO] line-b\n', 'utf8');
+      const logsRes = spawnSync(
+        process.execPath,
+        [cliPath, 'update', 'auto', 'logs', '--lines', '1'],
+        { encoding: 'utf8', env }
+      );
+      assert.equal(logsRes.status, 0, logsRes.stderr);
+      assert.equal(logsRes.stdout.trim(), '[2026-12-13T00:01:00Z] [INFO] line-b');
+
+      // 5. disable removes files and sets enabled: false while preserving unrelated config
+      const disRes = spawnSync(
+        process.execPath,
+        [cliPath, 'update', 'auto', 'disable', '--service-dir', svcDir, '--json'],
+        { encoding: 'utf8', env }
+      );
+      assert.equal(disRes.status, 0, disRes.stderr || disRes.stdout);
+      const disJson = JSON.parse(disRes.stdout);
+      assert.equal(disJson.ok, true);
+      assert.equal(disJson.enabled, false);
+      assert.equal(disJson.removed, true);
+      assert.equal(existsSync(enJson.servicePath), false);
+
+      const savedCfg = JSON.parse(readFileSync(configPath, 'utf8'));
+      assert.equal(savedCfg.remote, 'https://keep.example');
+      assert.equal(savedCfg.autoUpdate.enabled, false);
+      assert.equal(savedCfg.autoUpdate.intervalSec, 3600);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('evaluates zero-latency background throttle rules and surfaces updater info in status, capabilities & help --agent', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-updater-bg-'));
+    const homeDir = path.join(tmp, 'home');
+    const moyuHome = path.join(tmp, 'moyu-home');
+    try {
+      mkdirSync(homeDir, { recursive: true });
+      mkdirSync(moyuHome, { recursive: true });
+
+      const cleanEnv = { ...process.env, HOME: homeDir, MOYU_HOME: moyuHome };
+      delete cleanEnv.MOYU_AUTO_UPDATE;
+      delete cleanEnv.MOYU_NO_AUTO_UPDATE;
+      delete cleanEnv.CI;
+      delete cleanEnv.NODE_TEST_CONTEXT;
+      delete cleanEnv.MOYU_CONFIG_FILE;
+
+      // Eligible by default for foreground agent commands
+      assert.equal(shouldTriggerBackgroundUpdate('recall', { env: cleanEnv }).trigger, true);
+      assert.equal(shouldTriggerBackgroundUpdate('search', { env: cleanEnv }).trigger, true);
+      assert.equal(shouldTriggerBackgroundUpdate('qgraph', { env: cleanEnv }).trigger, true);
+      assert.equal(shouldTriggerBackgroundUpdate('pele', { env: cleanEnv }).trigger, true);
+      assert.equal(shouldTriggerBackgroundUpdate('playbook', { env: cleanEnv }).trigger, true);
+
+      // Blocked by env flags, CI, test context, and skip commands
+      assert.equal(shouldTriggerBackgroundUpdate('recall', { env: { ...cleanEnv, MOYU_AUTO_UPDATE: '0' } }).reason, 'env-disabled');
+      assert.equal(shouldTriggerBackgroundUpdate('recall', { env: { ...cleanEnv, MOYU_NO_AUTO_UPDATE: '1' } }).reason, 'env-disabled');
+      assert.equal(shouldTriggerBackgroundUpdate('recall', { env: { ...cleanEnv, CI: 'true' } }).reason, 'ci');
+      assert.equal(shouldTriggerBackgroundUpdate('recall', { env: { ...cleanEnv, NODE_TEST_CONTEXT: 'child-v8' } }).reason, 'test-context');
+      for (const skip of ['update', 'check', 'release', 'help', 'capabilities', 'service', 'doctor', 'test', 'install']) {
+        assert.equal(shouldTriggerBackgroundUpdate(skip, { env: cleanEnv }).reason, 'skip-command');
+      }
+
+      // Blocked by fresh lock
+      writeFileSync(
+        path.join(moyuHome, 'update.lock'),
+        JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }),
+        'utf8'
+      );
+      assert.equal(shouldTriggerBackgroundUpdate('recall', { env: cleanEnv }).reason, 'locked');
+      rmSync(path.join(moyuHome, 'update.lock'), { force: true });
+
+      // Blocked by cooldown window, allowed after interval expires
+      const nowMs = Date.now();
+      writeFileSync(
+        path.join(moyuHome, 'update-state.json'),
+        JSON.stringify({ lastCheckAt: new Date(nowMs - 10 * 60 * 1000).toISOString() }),
+        'utf8'
+      );
+      assert.equal(shouldTriggerBackgroundUpdate('recall', { env: cleanEnv, nowMs }).reason, 'cooldown');
+      assert.equal(
+        shouldTriggerBackgroundUpdate('recall', { env: cleanEnv, nowMs: nowMs + 2 * 3600 * 1000 }).trigger,
+        true
+      );
+
+      // Blocked by config enabled: false
+      writeFileSync(
+        path.join(moyuHome, 'config.json'),
+        JSON.stringify({ autoUpdate: { enabled: false, intervalSec: 3600 } }),
+        'utf8'
+      );
+      assert.equal(shouldTriggerBackgroundUpdate('recall', { env: cleanEnv, nowMs: nowMs + 2 * 3600 * 1000 }).reason, 'config-disabled');
+
+      // CLI `moyu status --json` includes updater summary
+      const statusRes = spawnSync(process.execPath, [cliPath, 'status', '--json'], {
+        encoding: 'utf8',
+        env: cleanEnv,
+      });
+      assert.equal(statusRes.status, 0, statusRes.stderr || statusRes.stdout);
+      const statusJson = JSON.parse(statusRes.stdout);
+      assert.ok(statusJson.updater);
+      assert.equal(statusJson.updater.enabled, false);
+      assert.equal(statusJson.updater.intervalSec, 3600);
+      assert.ok(statusJson.updater.currentSha);
+
+      // CLI `moyu capabilities --json` includes ok:true and update subcommands
+      const capRes = spawnSync(process.execPath, [cliPath, 'capabilities', '--json'], {
+        encoding: 'utf8',
+        env: cleanEnv,
+      });
+      assert.equal(capRes.status, 0, capRes.stderr || capRes.stdout);
+      const capJson = JSON.parse(capRes.stdout);
+      assert.equal(capJson.ok, true);
+      assert.ok(capJson.commands.update.subcommands.includes('auto enable'));
+
+      // CLI `moyu help --agent` includes `moyu update auto` and preserves compact line count
+      const helpRes = spawnSync(process.execPath, [cliPath, 'help', '--agent'], {
+        encoding: 'utf8',
+        env: cleanEnv,
+      });
+      assert.equal(helpRes.status, 0, helpRes.stderr);
+      assert.match(helpRes.stdout, /moyu update auto/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

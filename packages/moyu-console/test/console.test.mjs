@@ -626,6 +626,9 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(settingsSlice, /GitHub 安装与 Agent 接入/);
     assert.match(settingsSlice, /id="tailnet-auth-hint"/);
     assert.match(settingsSlice, /id="settings-setup-card"/);
+    assert.match(settingsSlice, /id="settings-updater-section"/);
+    assert.match(settingsSlice, /自动更新/);
+    assert.match(settingsSlice, /id="settings-updater-card"/);
 
     // No topbar, no Home view, no focus UI anywhere in HTML
     assert.doesNotMatch(html, /class="topbar"|id="view-home"|id="home-recent-vaults"|id="home-plugin-grid"|id="home-playbook-strip"/);
@@ -678,6 +681,15 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(appJs, />复制 Prompt</);
     assert.match(appJs, />仅复制规则</);
     assert.match(appJs, /Playbook 由 <code>moyu playbook get<\/code> 按需自服务/);
+    assert.match(appJs, /\/api\/updater\/status/);
+    assert.match(appJs, /\/api\/updater\/check/);
+    assert.match(appJs, /\/api\/updater\/apply/);
+    assert.match(appJs, /\/api\/updater\/config/);
+    assert.match(appJs, /updater-auto-toggle/);
+    assert.match(appJs, /updater-interval-select/);
+    assert.match(appJs, /btn-updater-check/);
+    assert.match(appJs, /btn-updater-apply/);
+    assert.match(appJs, /moyu update auto enable/);
   });
 
   it("mounts the REAL interactive pstack Studio under /studio/pstack/ alongside pele and focus plugin APIs", async () => {
@@ -1263,6 +1275,13 @@ describe("packages/moyu-console local server & API", () => {
         body: JSON.stringify({ bot: "demo-bot" }),
       });
       assert.equal(unauthOrca.status, 401);
+
+      const unauthUpdater = await fetch(`${authServer.url}/api/updater/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: false }),
+      });
+      assert.equal(unauthUpdater.status, 401);
 
       // Valid Bearer token succeeds everywhere
       const authHeaders = {
@@ -1901,6 +1920,137 @@ describe("public/markdown.js renderEvidenceMarkdown & XSS safety", () => {
       sseAbort.abort();
       await multiServer.close();
       await rm(multiTmp, { recursive: true, force: true });
+    }
+  });
+
+  it("exposes /api/updater/{status,config,check,apply} with isolated MOYU_HOME and real bare-git repo", async () => {
+    const updTmp = await mkdtemp(path.join(os.tmpdir(), "moyu-console-updater-"));
+    const homeDir = path.join(updTmp, "home");
+    const moyuHome = path.join(updTmp, "moyu-home");
+    const svcDir = path.join(updTmp, "LaunchAgents");
+    const bareRemote = path.join(updTmp, "remote.git");
+    const clientRepo = path.join(updTmp, "client-repo");
+    const authorRepo = path.join(updTmp, "author-repo");
+    const updVaultRoot = path.join(updTmp, "vault");
+
+    await mkdir(homeDir, { recursive: true });
+    await mkdir(moyuHome, { recursive: true });
+    await mkdir(updVaultRoot, { recursive: true });
+
+    const runGit = async (args, cwd) => {
+      const r = await runAsync("git", args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+      assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr || r.stdout}`);
+      return r.stdout.trim();
+    };
+
+    await runGit(["init", "--bare", "-b", "main", bareRemote], updTmp);
+    await runGit(["clone", bareRemote, clientRepo], updTmp);
+    await runGit(["config", "user.name", "tester"], clientRepo);
+    await runGit(["config", "user.email", "tester@example.com"], clientRepo);
+    await mkdir(path.join(clientRepo, "scripts"), { recursive: true });
+    await writeFile(
+      path.join(clientRepo, "scripts", "agy-moyu.mjs"),
+      'if (process.argv[2] === "capabilities") console.log(JSON.stringify({ ok: true }));\n',
+      "utf8",
+    );
+    await runGit(["add", "-A"], clientRepo);
+    await runGit(["commit", "-m", "chore: init"], clientRepo);
+    await runGit(["push", "-u", "origin", "main"], clientRepo);
+
+    await runGit(["clone", bareRemote, authorRepo], updTmp);
+    await runGit(["config", "user.name", "author"], authorRepo);
+    await runGit(["config", "user.email", "author@example.com"], authorRepo);
+
+    const cfgPath = path.join(moyuHome, "config.json");
+    await writeFile(cfgPath, JSON.stringify({ remote: "https://keep.example", token: "keep-tok" }, null, 2), "utf8");
+
+    const updaterEnv = {
+      ...process.env,
+      HOME: homeDir,
+      MOYU_HOME: moyuHome,
+      MOYU_AUTO_UPDATE: "0",
+      MOYU_REMOTE: "",
+      MOYU_HUB_TOKEN: "",
+    };
+    delete updaterEnv.MOYU_CONFIG_FILE;
+
+    const updServer = await createConsoleServer({
+      vaultRoot: updVaultRoot,
+      repoRoot: REPO_ROOT,
+      updaterRepoRoot: clientRepo,
+      updaterEnv,
+      updaterServiceDir: svcDir,
+      port: 0,
+      host: "127.0.0.1",
+      watch: false,
+    });
+
+    try {
+      // 1. GET /api/updater/status
+      const st0Res = await fetch(`${updServer.url}/api/updater/status`);
+      assert.equal(st0Res.status, 200);
+      const st0 = await st0Res.json();
+      assert.equal(st0.ok, true);
+      assert.equal(st0.enabled, true);
+      assert.equal(st0.intervalSec, 3600);
+      assert.equal(st0.isGitRepo, true);
+      assert.equal(st0.branch, "main");
+      assert.equal(st0.daemonInstalled, false);
+
+      // 2. POST /api/updater/config persists changes while preserving existing keys
+      const cfgRes = await fetch(`${updServer.url}/api/updater/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: false, intervalSec: 21600 }),
+      });
+      assert.equal(cfgRes.status, 200);
+      const cfgJson = await cfgRes.json();
+      assert.equal(cfgJson.enabled, false);
+      assert.equal(cfgJson.intervalSec, 21600);
+
+      const savedCfg = JSON.parse(await readFile(cfgPath, "utf8"));
+      assert.equal(savedCfg.remote, "https://keep.example");
+      assert.equal(savedCfg.token, "keep-tok");
+      assert.deepEqual(savedCfg.autoUpdate, { enabled: false, intervalSec: 21600 });
+
+      // Invalid intervalSec rejected with 400
+      const badCfgRes = await fetch(`${updServer.url}/api/updater/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ intervalSec: 10 }),
+      });
+      assert.equal(badCfgRes.status, 400);
+
+      // 3. Push remote commit -> POST /api/updater/check detects behind -> POST /api/updater/apply updates cleanly
+      await writeFile(path.join(authorRepo, "README.md"), "# Updated\n", "utf8");
+      await runGit(["add", "-A"], authorRepo);
+      await runGit(["commit", "-m", "docs: add readme"], authorRepo);
+      await runGit(["push", "origin", "main"], authorRepo);
+
+      const chkRes = await fetch(`${updServer.url}/api/updater/check`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(chkRes.status, 200);
+      const chkJson = await chkRes.json();
+      assert.equal(chkJson.ok, true);
+      assert.equal(chkJson.lastStatus, "behind");
+      assert.equal(chkJson.checkResult.behind, 1);
+
+      const appRes = await fetch(`${updServer.url}/api/updater/apply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(appRes.status, 200);
+      const appJson = await appRes.json();
+      assert.equal(appJson.ok, true);
+      assert.equal(appJson.lastStatus, "updated");
+      assert.equal(appJson.applyResult.status, "updated");
+    } finally {
+      await updServer.close();
+      await rm(updTmp, { recursive: true, force: true });
     }
   });
 });

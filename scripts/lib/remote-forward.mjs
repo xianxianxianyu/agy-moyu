@@ -11,21 +11,26 @@ export const REMOTE_FORWARD_COMMANDS = new Set([
   'brief',
 ]);
 
-function expandHome(p) {
+function expandHome(p, env = process.env) {
   if (!p) return '';
-  if (p === '~') return os.homedir();
+  const home = (env && env.HOME) || os.homedir();
+  if (p === '~') return home;
   if (p.startsWith('~/') || p.startsWith(`~${path.sep}`)) {
-    return path.join(os.homedir(), p.slice(2));
+    return path.join(home, p.slice(2));
   }
   return p;
 }
 
 export function resolveConfigFilePath(env = process.env) {
-  const override = String(env.MOYU_CONFIG_FILE || '').trim();
+  const override = String(env?.MOYU_CONFIG_FILE || '').trim();
   if (override) {
-    return path.resolve(expandHome(override));
+    return path.resolve(expandHome(override, env));
   }
-  const home = env.HOME || os.homedir();
+  const moyuHome = String(env?.MOYU_HOME || '').trim();
+  if (moyuHome) {
+    return path.join(path.resolve(expandHome(moyuHome, env)), 'config.json');
+  }
+  const home = (env && env.HOME) || os.homedir();
   return path.join(home, '.moyu', 'config.json');
 }
 

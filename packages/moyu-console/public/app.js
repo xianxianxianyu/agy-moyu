@@ -67,6 +67,8 @@ const state = {
   systemInfo: null,
   providers: [],
   activeProviderId: null,
+  updaterStatus: null,
+  updaterBusy: false,
 
   // Plugin explorer cache & state
   pstackCatalog: null,
@@ -118,6 +120,7 @@ const el = {
   settingsProviderGrid: document.getElementById("settings-provider-grid"),
   tailnetAuthHint: document.getElementById("tailnet-auth-hint"),
   settingsSetupCard: document.getElementById("settings-setup-card"),
+  settingsUpdaterCard: document.getElementById("settings-updater-card"),
 
   // Vault workbench elements
   leftRail: document.getElementById("left-rail"),
@@ -382,6 +385,7 @@ async function applyRoute(route) {
     } else {
       renderSettingsView();
     }
+    void loadUpdaterStatus();
     return;
   }
 
@@ -484,6 +488,215 @@ async function loadSystemInfo() {
 function renderSettingsView() {
   renderSettingsProviders();
   renderSettingsSetupCard(state.systemInfo?.hub || {});
+  renderSettingsUpdaterCard();
+}
+
+const UPDATER_STATUS_META = {
+  "up-to-date": { label: "已是最新", tone: "ok" },
+  updated: { label: "已是最新", tone: "ok" },
+  behind: { label: "发现新版本", tone: "behind" },
+  "skipped-local-ahead": { label: "本地领先 · 已保护", tone: "protected" },
+  "skipped-dirty": { label: "工作区有改动 · 已跳过", tone: "warn" },
+  "skipped-non-main": { label: "非 main 分支 · 已保护", tone: "protected" },
+  "skipped-not-git": { label: "非 Git 安装", tone: "neutral" },
+  "rolled-back": { label: "已自动回滚", tone: "danger" },
+  locked: { label: "更新进行中", tone: "neutral" },
+  error: { label: "检查异常", tone: "danger" },
+  ready: { label: "自动更新已就绪", tone: "ok" },
+};
+
+function formatUpdaterCheckTime(iso) {
+  if (!iso) return "尚未检查";
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return String(iso);
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "刚刚";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  const d = new Date(ts);
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const min = String(d.getMinutes()).padStart(2, "0");
+  return `${mm}-${dd} ${hh}:${min}`;
+}
+
+async function loadUpdaterStatus() {
+  try {
+    state.updaterStatus = await apiJson("/api/updater/status");
+    renderSettingsUpdaterCard();
+  } catch {
+    renderSettingsUpdaterCard();
+  }
+}
+
+async function handleUpdaterConfigChange(patch) {
+  state.updaterBusy = true;
+  renderSettingsUpdaterCard();
+  try {
+    const next = await apiJson("/api/updater/config", {
+      method: "POST",
+      body: JSON.stringify(patch),
+    });
+    state.updaterStatus = next;
+    showToast("自动更新配置已保存");
+  } catch (err) {
+    showToast(`更新配置失败：${err.message}`);
+  } finally {
+    state.updaterBusy = false;
+    renderSettingsUpdaterCard();
+  }
+}
+
+async function handleUpdaterCheck() {
+  state.updaterBusy = true;
+  renderSettingsUpdaterCard();
+  try {
+    const res = await apiJson("/api/updater/check", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    state.updaterStatus = res;
+    if (res.lastStatus === "behind") {
+      const behindCount = res.checkResult?.behind ?? res.behind ?? 1;
+      showToast(`发现新版本（落后 ${behindCount} 个提交）`);
+    } else if (res.ok === false || res.lastStatus === "error") {
+      showToast(`检查更新失败：${res.error || res.lastError || "未知错误"}`);
+    } else {
+      const meta = UPDATER_STATUS_META[res.lastStatus];
+      showToast(meta ? `状态：${meta.label}` : "已完成检查");
+    }
+  } catch (err) {
+    showToast(`检查更新失败：${err.message}`);
+  } finally {
+    state.updaterBusy = false;
+    renderSettingsUpdaterCard();
+  }
+}
+
+async function handleUpdaterApply() {
+  state.updaterBusy = true;
+  renderSettingsUpdaterCard();
+  try {
+    const res = await apiJson("/api/updater/apply", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    state.updaterStatus = res;
+    if (res.ok && res.lastStatus === "updated") {
+      showToast(`已更新至 ${res.currentSha || "最新版本"}`);
+    } else if (res.lastStatus === "rolled-back") {
+      showToast(`更新未通过自检，已自动回滚：${res.error || res.lastError || ""}`);
+    } else if (res.ok === false) {
+      showToast(`更新失败：${res.error || res.lastError || "未知错误"}`);
+    } else {
+      const meta = UPDATER_STATUS_META[res.lastStatus];
+      showToast(meta ? `状态：${meta.label}` : "操作完成");
+    }
+  } catch (err) {
+    showToast(`应用更新失败：${err.message}`);
+  } finally {
+    state.updaterBusy = false;
+    renderSettingsUpdaterCard();
+  }
+}
+
+function renderSettingsUpdaterCard() {
+  if (!el.settingsUpdaterCard) return;
+  const u = state.updaterStatus;
+  if (!u) {
+    el.settingsUpdaterCard.innerHTML = `<div class="muted-text">正在读取本地仓库与更新状态…</div>`;
+    return;
+  }
+
+  const badge = UPDATER_STATUS_META[u.lastStatus] || UPDATER_STATUS_META.ready;
+  const sha = u.currentSha || "unknown";
+  const branch = u.branch || "main";
+  const enabled = u.autoEnabled !== undefined ? Boolean(u.autoEnabled) : Boolean(u.enabled);
+  const intervalSec = Number(u.intervalSec) || 3600;
+  const busy = Boolean(state.updaterBusy);
+  const showApply = u.lastStatus === "behind";
+
+  const presetIntervals = [
+    { sec: 3600, label: "1 小时" },
+    { sec: 21600, label: "6 小时" },
+    { sec: 86400, label: "24 小时" },
+  ];
+  const hasCustom = !presetIntervals.some((p) => p.sec === intervalSec);
+  const intervalOptions = hasCustom
+    ? [{ sec: intervalSec, label: `${Math.round(intervalSec / 60)} 分钟` }, ...presetIntervals]
+    : presetIntervals;
+
+  el.settingsUpdaterCard.innerHTML = `
+    <div class="updater-status-row">
+      <div class="updater-meta-left">
+        <code class="mono-pill" title="当前提交 SHA">${escapeHtml(sha)}</code>
+        <span class="updater-branch-pill mono">${escapeHtml(branch)}</span>
+        <span class="updater-status-badge ${escapeHtml(badge.tone)}">
+          <i class="updater-status-dot"></i>
+          <span>${escapeHtml(badge.label)}</span>
+        </span>
+        <span class="muted-text updater-check-time">上次检查：${escapeHtml(formatUpdaterCheckTime(u.lastCheckAt))}</span>
+      </div>
+      <div class="updater-actions">
+        <button id="btn-updater-check" class="btn sm quiet" type="button"${busy ? " disabled" : ""}>${busy ? "处理中…" : "检查更新"}</button>
+        ${showApply ? `<button id="btn-updater-apply" class="btn btn-primary sm" type="button"${busy ? " disabled" : ""}>立即更新</button>` : ""}
+      </div>
+    </div>
+
+    ${u.lastError ? `<div class="updater-error-note mono">${escapeHtml(u.lastError)}</div>` : ""}
+
+    <div class="updater-controls-row">
+      <label class="updater-toggle-label">
+        <input id="updater-auto-toggle" class="updater-switch-input" type="checkbox"${enabled ? " checked" : ""}${busy ? " disabled" : ""} />
+        <span class="updater-switch-track" aria-hidden="true"></span>
+        <span class="updater-toggle-text">CLI 后台自动检查</span>
+      </label>
+
+      <div class="updater-interval-wrap">
+        <label class="updater-interval-label" for="updater-interval-select">检查间隔</label>
+        <select id="updater-interval-select" class="updater-select"${busy ? " disabled" : ""}>
+          ${intervalOptions
+            .map(
+              (opt) =>
+                `<option value="${opt.sec}"${opt.sec === intervalSec ? " selected" : ""}>${escapeHtml(opt.label)}</option>`
+            )
+            .join("")}
+        </select>
+      </div>
+    </div>
+
+    <div class="updater-foot">
+      <p class="agent-rule-note">常驻主机可运行 <code>moyu update auto enable</code> 开启系统级定时更新</p>
+      ${u.daemonInstalled ? `<span class="badge-chip cobalt">${u.daemonRunning ? "系统定时服务运行中" : "系统定时服务已安装"}</span>` : ""}
+    </div>
+  `;
+
+  const toggleEl = document.getElementById("updater-auto-toggle");
+  const selectEl = document.getElementById("updater-interval-select");
+  const checkBtn = document.getElementById("btn-updater-check");
+  const applyBtn = document.getElementById("btn-updater-apply");
+
+  if (toggleEl) {
+    toggleEl.addEventListener("change", () => {
+      void handleUpdaterConfigChange({ enabled: toggleEl.checked });
+    });
+  }
+  if (selectEl) {
+    selectEl.addEventListener("change", () => {
+      void handleUpdaterConfigChange({ intervalSec: Number(selectEl.value) });
+    });
+  }
+  if (checkBtn) {
+    checkBtn.addEventListener("click", () => {
+      void handleUpdaterCheck();
+    });
+  }
+  if (applyBtn) {
+    applyBtn.addEventListener("click", () => {
+      void handleUpdaterApply();
+    });
+  }
 }
 
 function renderSettingsProviders() {
@@ -2579,7 +2792,7 @@ async function bootstrap() {
   connectSSE();
 
   try {
-    await Promise.all([loadVaultList(), loadSystemInfo()]);
+    await Promise.all([loadVaultList(), loadSystemInfo(), loadUpdaterStatus()]);
     const initialRoute = parseRouteFromHash(window.location.hash);
     await applyRoute(initialRoute);
   } catch (err) {

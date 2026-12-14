@@ -42,6 +42,7 @@ import { runConnectCli } from './lib/connect-cli.mjs';
 import { runPlaybookCli } from './lib/playbook-cli.mjs';
 import { runRecallCli } from './lib/recall-cli.mjs';
 import { runServiceCli } from './lib/service-cli.mjs';
+import { maybeTriggerBackgroundUpdate, runUpdaterCli } from './lib/updater-cli.mjs';
 import {
   extractRemoteArgs,
   REMOTE_FORWARD_COMMANDS,
@@ -78,8 +79,6 @@ const ROUTES = {
   pele: { script: path.join('lib', 'pele-cli.mjs'), extra: [] },
   brief: { script: path.join('lib', 'brief-cli.mjs'), extra: [] },
   orca: { script: path.join('lib', 'orca-cli.mjs'), extra: [] },
-  update: { script: 'update.mjs', extra: [] },
-  check: { script: 'update.mjs', extra: ['--check'] },
   keys: { script: 'setup-keys.mjs', extra: [] },
   doctor: { script: 'doctor.mjs', extra: [] },
   test: { script: 'doctor.mjs', extra: ['--test'] },
@@ -102,9 +101,10 @@ function printAgentHelp() {
 4. Causal question graph, Pele diagrams & HTML briefs:
    moyu qgraph <sync|plan|record|index|pivot|merge-pivot|check-report|vaults|focus|reuse-check>
    moyu pele <render|edit|get|list>  |  moyu brief render --input <report.md> --target orca-visual|standalone --out <out.html>
-5. Hub connection, 7x24 daemon & capabilities:
+5. Hub connection, 7x24 daemon, auto-update & capabilities:
    moyu connect <hub-url> [--token <secret>]  |  moyu disconnect  |  moyu status [--json]
-   moyu ui [--port 3847] [--open]  |  moyu service <install|status|restart|logs|uninstall>  |  moyu capabilities --json`);
+   moyu ui [--port 3847] [--open]  |  moyu service <install|status|restart|logs|uninstall>  |  moyu capabilities --json
+   moyu update [--check|--force|--json]  |  moyu update auto <enable|disable|status|logs>`);
 }
 
 function emitErrorHint(error, fix) {
@@ -134,7 +134,7 @@ Commands:
                                  Manage 7x24 OS daemon (launchd / systemd) & Tailscale Serve
   orca setup --bot <name> [...]  Legacy helper to link moyu skills into an Orca bot
   capabilities [--json]          Emit capabilities manifest, default vault root, and provider readiness
-  update [--check] [--force]     Check remote updates or apply safe ff-only pull
+  update [--check] [--force]     Check/apply rollback-safe ff-only update (\`moyu update auto <enable|disable|status|logs>\`)
   check                          Check whether new commits are available on GitHub
   keys [--status|--init]         Inspect or configure ~/.config/secrets/keys.env
   doctor [--test]                Audit plugin symlinks & bundles (add --test for full test suite)
@@ -152,11 +152,17 @@ async function main() {
     const exitCode = await runServiceCli(rawArgv.slice(1), { repoRoot });
     process.exit(exitCode);
   }
+  if (firstRaw === 'update' || firstRaw === 'check') {
+    const args = firstRaw === 'check' ? ['--check', ...rawArgv.slice(1)] : rawArgv.slice(1);
+    const exitCode = await runUpdaterCli(args, { repoRoot });
+    process.exit(exitCode);
+  }
   if (firstRaw === 'connect' || firstRaw === 'disconnect' || firstRaw === 'status') {
-    const exitCode = await runConnectCli(firstRaw, rawArgv.slice(1), { env: process.env });
+    const exitCode = await runConnectCli(firstRaw, rawArgv.slice(1), { env: process.env, repoRoot });
     process.exit(exitCode);
   }
   if (firstRaw === 'playbook') {
+    maybeTriggerBackgroundUpdate('playbook', repoRoot);
     const exitCode = await runPlaybookCli(rawArgv.slice(1), { repoRoot });
     process.exit(exitCode);
   }
@@ -202,6 +208,9 @@ async function main() {
     printHelp();
     process.exit(0);
   }
+
+  // Zero-latency (<1ms) background update check hook for foreground agent commands
+  maybeTriggerBackgroundUpdate(cmd, repoRoot);
 
   // Transparent remote Hub forwarding for Hub-supported commands
   if (REMOTE_FORWARD_COMMANDS.has(cmd)) {
@@ -278,6 +287,8 @@ async function main() {
       'ui',
       'service',
       'capabilities',
+      'update',
+      'check',
       ...Object.keys(ROUTES).filter((k) => !['pele', 'brief', 'orca'].includes(k)),
     ];
     emitErrorHint(
