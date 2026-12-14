@@ -2695,7 +2695,7 @@ a.evidence-title:hover .evidence-ext-icon {
   color: var(--primary);
 }
 
-/* Section 4: Agent Integration & GitHub/Tailnet Dual Column */
+/* Section 4: Agent Integration & GitHub/GEMINI.md Setup Dual Column */
 .home-dual-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2720,6 +2720,14 @@ a.evidence-title:hover .evidence-ext-icon {
   gap: 10px;
 }
 
+.home-card-head > div {
+  min-width: 0;
+}
+
+.home-card-head .btn {
+  flex-shrink: 0;
+}
+
 .home-card-head h3 {
   margin: 0 0 2px;
   font-size: 14px;
@@ -2739,6 +2747,7 @@ a.evidence-title:hover .evidence-ext-icon {
   justify-content: space-between;
   gap: 10px;
   flex: 1;
+  min-width: 0;
 }
 
 .agent-rule-pre {
@@ -2770,7 +2779,8 @@ a.evidence-title:hover .evidence-ext-icon {
   line-height: 1.5;
 }
 
-.agent-rule-note code {
+.agent-rule-note code,
+.gemini-prompt-title code {
   font-size: 11px;
   padding: 1px 5px;
   border-radius: 5px;
@@ -2779,15 +2789,22 @@ a.evidence-title:hover .evidence-ext-icon {
   color: var(--fg);
 }
 
+.hub-setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+}
+
+.hub-install-box,
 .hub-connect-card {
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   border-radius: 10px;
   overflow: hidden;
-  flex: 1;
   display: flex;
   flex-direction: column;
-  justify-content: center;
 }
 
 .hub-connect-row {
@@ -2816,10 +2833,32 @@ a.evidence-title:hover .evidence-ext-icon {
   min-width: 0;
 }
 
+.hub-connect-value-wrap .btn {
+  flex-shrink: 0;
+}
+
+.hub-repo-link {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--primary);
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.hub-repo-link:hover {
+  color: var(--primary-hover);
+  text-decoration: underline;
+}
+
 .hub-connect-code {
   font-size: 11.5px;
   color: var(--fg);
-  overflow-x: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   flex: 1;
   min-width: 0;
@@ -2828,8 +2867,42 @@ a.evidence-title:hover .evidence-ext-icon {
 .hub-connect-alt {
   font-size: 11px;
   color: var(--fg-muted);
-  overflow-x: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.gemini-prompt-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.gemini-prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.gemini-prompt-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.gemini-prompt-pre {
+  font-size: 11.5px;
+  line-height: 1.58;
+  max-height: 215px;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 /* ==========================================================================

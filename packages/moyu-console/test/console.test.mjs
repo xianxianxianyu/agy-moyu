@@ -568,7 +568,7 @@ describe("packages/moyu-console local server & API", () => {
     assert.equal(detail.evidence[0].reused_from, "kv-cache-serving");
   });
 
-  it("renders unified moyu Home page with 检索库 hero, real pstack Studio embed frame, provider modal, and Tailnet card", async () => {
+  it("renders unified moyu Home page with 检索库 hero, real pstack Studio embed frame, provider modal, and GitHub + GEMINI.md setup cards", async () => {
     const html = await (await fetch(`${instance.url}/`)).text();
     assert.match(html, /id="view-home" class="home-view active"/);
     assert.match(html, /id="btn-brand-home"/);
@@ -576,18 +576,37 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(html, /id="pstack-studio-frame"/);
     assert.doesNotMatch(html, /id="pstack-detail-stage"|id="pstack-filter"/);
     assert.match(html, /id="provider-modal"/);
+    assert.match(html, /Agent 接入与安装配置/);
     assert.match(html, /id="agent-rule-card"/);
     assert.match(html, /id="btn-copy-agent-rule"/);
-    assert.match(html, /Agent 通用接入/);
+    assert.match(html, /Agent 通用接入（GEMINI\.md 规则 · 零 Skill 搬运）/);
+    assert.match(html, />复制规则</);
     assert.match(html, /id="tailnet-hub-card"/);
-    assert.match(html, /GitHub 安装与 Tailnet 连接/);
+    assert.match(html, /GitHub 安装与 GEMINI\.md 配置/);
+    assert.doesNotMatch(html, /GitHub 安装与 Tailnet 连接/);
     assert.doesNotMatch(html, /Orca Bots 技能桥接/);
     assert.doesNotMatch(html, /插件与治理/);
     assert.doesNotMatch(html, /class="nav-tab"/);
     const homePos = html.indexOf('id="view-home"');
     const vaultsPos = html.indexOf('id="view-vaults"');
     const cardPos = html.indexOf('id="tailnet-hub-card"');
-    assert.ok(homePos > 0 && cardPos > homePos && cardPos < vaultsPos, "Tailnet card must live inside #view-home");
+    assert.ok(homePos > 0 && cardPos > homePos && cardPos < vaultsPos, "GitHub + GEMINI.md card must live inside #view-home");
+
+    const appJs = await (await fetch(`${instance.url}/app.js`)).text();
+    assert.match(appJs, /# Moyu CLI Self-Serving Routing/);
+    assert.match(appJs, /moyu recall/);
+    assert.match(appJs, /moyu search --objective/);
+    assert.match(appJs, /moyu playbook list/);
+    assert.match(appJs, /moyu pele render/);
+    assert.match(appJs, /https:\/\/github\.com\/xianxianxianyu\/agy-moyu/);
+    assert.match(appJs, /raw\.githubusercontent\.com\/xianxianxianyu\/agy-moyu\/main\/install\.sh/);
+    assert.match(appJs, /npm i -g github:xianxianxianyu\/agy-moyu/);
+    assert.match(appJs, /buildGeminiSetupPrompt/);
+    assert.match(appJs, /GEMINI\.md/);
+    assert.match(appJs, /moyu status/);
+    assert.match(appJs, /moyu help --agent/);
+    assert.match(appJs, /本机使用无需远程连接/);
+    assert.match(appJs, /moyu connect \$\{cleanOrigin\}/);
   });
 
   it("mounts the REAL interactive pstack Studio under /studio/pstack/ alongside pele and focus plugin APIs", async () => {

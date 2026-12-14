@@ -477,7 +477,7 @@ function renderHomeView() {
   renderHomePlugins();
   renderHomeProviders();
   renderAgentRuleCard();
-  renderTailnetHubCard(state.systemInfo?.hub || {});
+  renderGithubGeminiCard(state.systemInfo?.hub || {});
 }
 
 function renderHomeRecentVaults() {
@@ -615,11 +615,22 @@ function renderHomeProviders() {
   });
 }
 
+const MOYU_ROUTING_RULE_LINES = [
+  '- 查历史沉淀与已有结论：先运行 `moyu recall "<问题>"`（<100ms 读本地检索库，按返回里的 `next` 决定下钻或补搜）。',
+  '- 查外部资料、库选型或最新动态：运行 `moyu search --objective "<问题>" --queries "<en_q1>" "<en_q2>"`（自动复用本地检索库缓存）。',
+  '- 需要结构化调研或工程流程剧本：运行 `moyu playbook list` / `moyu playbook get <name>`（如 `question-graph`），不熟参数时先看 `moyu help --agent`。',
+  '- 绘制框架图与流程图：编写 Mermaid 源码并通过 `moyu pele render` 渲染导出 PNG，在 Orca 中内联展示该 PNG（避免手写原生 HTML/CSS 充当架构图）。',
+];
+
 const AGENT_ROUTING_RULE_SNIPPET = [
-  '- 查外部资料或技术选型前，先运行 `moyu recall "<问题>"` 复用检索库，不够再用 `moyu search`。',
-  '- 复杂调研或专项工程流程按需运行 `moyu playbook list` / `moyu playbook get <name>` 加载完整指令。',
-  '- 随时运行 `moyu help --agent` 查看命令速查（含 `qgraph` 因果问题图与 `pele` 流程图）。',
+  "# Moyu CLI Self-Serving Routing",
+  "",
+  ...MOYU_ROUTING_RULE_LINES,
 ].join("\n");
+
+const GITHUB_REPO_URL = "https://github.com/xianxianxianyu/agy-moyu";
+const GITHUB_INSTALL_CMD = "curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | sh";
+const NPM_INSTALL_CMD = "npm i -g github:xianxianxianyu/agy-moyu";
 
 let agentRuleCopyBound = false;
 
@@ -634,62 +645,90 @@ function renderAgentRuleCard() {
   if (el.btnCopyAgentRule && !agentRuleCopyBound) {
     agentRuleCopyBound = true;
     el.btnCopyAgentRule.addEventListener("click", () => {
-      void copyText(AGENT_ROUTING_RULE_SNIPPET, "已复制 3 行 Agent 接入规则");
+      void copyText(AGENT_ROUTING_RULE_SNIPPET, "已复制 GEMINI.md 路由规则");
     });
   }
 }
 
-function renderTailnetHubCard(hubInfo = {}) {
+function isLocalOrigin(origin) {
+  try {
+    const { hostname } = new URL(origin);
+    return ["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"].includes(hostname);
+  } catch {
+    return true;
+  }
+}
+
+function buildGeminiSetupPrompt(origin) {
+  const cleanOrigin = String(origin || "").replace(/\/+$/, "");
+  const connectLine =
+    cleanOrigin && !isLocalOrigin(cleanOrigin)
+      ? `2. 运行 \`moyu connect ${cleanOrigin}\` 连接检索库 Hub。`
+      : "2. 本机使用无需远程连接；如需跨机共享检索库再运行 `moyu connect https://<hub-host>:3847`。";
+
+  return [
+    "请帮我从 GitHub 安装 moyu CLI 并把调用规则配置进 `~/.gemini/config/GEMINI.md`：",
+    "",
+    `1. 运行安装命令：\`${GITHUB_INSTALL_CMD}\`（仓库：${GITHUB_REPO_URL}）。`,
+    connectLine,
+    "3. 在 `~/.gemini/config/GEMINI.md` 中新增或更新以下段落（保留文件里原有其他规则）：",
+    "",
+    "# Moyu CLI Self-Serving Routing",
+    ...MOYU_ROUTING_RULE_LINES,
+    "",
+    "4. 完成后运行 `moyu status` 和 `moyu help --agent` 确认可用。",
+  ].join("\n");
+}
+
+function renderGithubGeminiCard(hubInfo = {}) {
   if (!el.tailnetHubCard) return;
   const origin = window.location.origin.replace(/\/+$/, "");
-  const githubInstallCmd = "curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | sh";
-  const npmInstallCmd = "npm i -g github:xianxianxianyu/agy-moyu";
-  const connectCmd = `moyu connect ${origin}`;
-  const mcpUrl = `${origin}/mcp`;
+  const geminiPrompt = buildGeminiSetupPrompt(origin);
 
   if (el.tailnetAuthHint) {
     el.tailnetAuthHint.textContent = hubInfo.authRequired
       ? "Bearer Token 已启用 · API Keys 仅保留在本机 Hub"
-      : "Tailnet 免密模式 · API Keys 仅保留在本机 Hub";
+      : "API Keys 仅保留在本机 Hub · 支持本地或 Tailnet 接入";
   }
 
-  const rows = [
-    {
-      label: "1. 从 GitHub 独立安装",
-      value: githubInstallCmd,
-      alt: `或 ${npmInstallCmd}`,
-      copyMsg: "已复制 GitHub 安装命令",
-    },
-    {
-      label: "2. 连接本机检索库 Hub",
-      value: connectCmd,
-      copyMsg: "已复制 moyu connect 命令",
-    },
-    {
-      label: "3. 无 Shell 客户端远程 MCP",
-      value: mcpUrl,
-      copyMsg: "已复制远程 MCP 地址",
-    },
-  ];
-
-  el.tailnetHubCard.innerHTML = rows
-    .map(
-      (row, idx) => `
+  el.tailnetHubCard.innerHTML = `
+    <div class="hub-install-box">
       <div class="hub-connect-row">
-        <span class="hub-connect-label">${escapeHtml(row.label)}</span>
+        <span class="hub-connect-label">GitHub 仓库链接</span>
         <div class="hub-connect-value-wrap">
-          <code class="mono hub-connect-code">${escapeHtml(row.value)}</code>
-          <button class="btn sm quiet" type="button" data-hub-copy="${idx}">复制</button>
+          <a class="hub-repo-link mono" href="${escapeHtml(GITHUB_REPO_URL)}" target="_blank" rel="noopener noreferrer">${escapeHtml(GITHUB_REPO_URL)} ↗</a>
+          <button class="btn sm quiet" type="button" data-copy-kind="repo-url">复制链接</button>
         </div>
-        ${row.alt ? `<span class="hub-connect-alt mono">${escapeHtml(row.alt)}</span>` : ""}
-      </div>`,
-    )
-    .join("");
+      </div>
+      <div class="hub-connect-row">
+        <span class="hub-connect-label">一键安装命令</span>
+        <div class="hub-connect-value-wrap">
+          <code class="mono hub-connect-code">${escapeHtml(GITHUB_INSTALL_CMD)}</code>
+          <button class="btn sm quiet" type="button" data-copy-kind="install-cmd">复制命令</button>
+        </div>
+        <span class="hub-connect-alt mono">或 ${escapeHtml(NPM_INSTALL_CMD)}</span>
+      </div>
+    </div>
 
-  el.tailnetHubCard.querySelectorAll("[data-hub-copy]").forEach((btn) => {
+    <div class="gemini-prompt-block">
+      <div class="gemini-prompt-head">
+        <span class="gemini-prompt-title">配置进 <code>GEMINI.md</code> 的 Prompt</span>
+        <button id="btn-copy-gemini-prompt" class="btn btn-primary sm" type="button" data-copy-kind="gemini-prompt">复制 Prompt</button>
+      </div>
+      <pre class="agent-rule-pre gemini-prompt-pre"><code class="mono">${escapeHtml(geminiPrompt)}</code></pre>
+    </div>
+  `;
+
+  const copyMap = {
+    "repo-url": { value: GITHUB_REPO_URL, msg: "已复制 GitHub 仓库链接" },
+    "install-cmd": { value: GITHUB_INSTALL_CMD, msg: "已复制 GitHub 安装命令" },
+    "gemini-prompt": { value: geminiPrompt, msg: "已复制 GEMINI.md 配置 Prompt" },
+  };
+
+  el.tailnetHubCard.querySelectorAll("[data-copy-kind]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const item = rows[Number(btn.dataset.hubCopy)];
-      if (item) void copyText(item.value, item.copyMsg);
+      const entry = copyMap[btn.dataset.copyKind];
+      if (entry) void copyText(entry.value, entry.msg);
     });
   });
 }
