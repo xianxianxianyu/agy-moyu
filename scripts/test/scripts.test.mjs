@@ -3172,4 +3172,47 @@ describe('moyu ball multi-platform companion CLI', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('configures Moyu Ball v2 for true transparency, Accessory policy, fullscreen always-on-top, and 2-stage quick cascade', () => {
+    const tauriDir = path.join(repoRoot, 'packages', 'moyu-ball', 'src-tauri');
+    const infoPlist = readFileSync(path.join(tauriDir, 'Info.plist'), 'utf8');
+    assert.match(infoPlist, /<key>LSUIElement<\/key>\s*<true\/>/);
+
+    const tauriConf = JSON.parse(readFileSync(path.join(tauriDir, 'tauri.conf.json'), 'utf8'));
+    assert.deepEqual(tauriConf.app.windows, []);
+    assert.equal(tauriConf.app.macOSPrivateApi, true);
+    assert.equal(tauriConf.app.withGlobalTauri, true);
+    assert.equal(tauriConf.bundle?.macOS?.infoPlist, 'Info.plist');
+
+    const cargoToml = readFileSync(path.join(tauriDir, 'Cargo.toml'), 'utf8');
+    assert.match(cargoToml, /objc\s*=\s*"0\.2"/);
+
+    const capJson = JSON.parse(readFileSync(path.join(tauriDir, 'capabilities', 'default.json'), 'utf8'));
+    assert.ok(capJson.permissions.includes('core:window:allow-set-size'));
+
+    const macosRs = readFileSync(path.join(tauriDir, 'src', 'macos.rs'), 'utf8');
+    assert.match(macosRs, /#!\[allow\(unexpected_cfgs\)\]/);
+    assert.match(macosRs, /respondsToSelector:/);
+    assert.match(macosRs, /_setDrawsBackground:/);
+    assert.match(macosRs, /setDrawsBackground:/);
+    assert.match(macosRs, /setHidesOnDeactivate:\s*NO/);
+    assert.match(macosRs, /NS_WINDOW_COLLECTION_BEHAVIOR_FULL_SCREEN_AUXILIARY/);
+    assert.doesNotMatch(macosRs, /setValue:forKey:/);
+
+    const libRs = readFileSync(path.join(tauriDir, 'src', 'lib.rs'), 'utf8');
+    assert.match(libRs, /ActivationPolicy::Accessory/);
+    assert.doesNotMatch(libRs, /ActivationPolicy::Regular/);
+    assert.match(libRs, /ball_set_quick_stage/);
+    assert.match(libRs, /ball_get_quick_layout/);
+    assert.match(libRs, /ball_prepare_drag/);
+    assert.match(libRs, /BLUR_ORB_RACE_MS/);
+    assert.doesNotMatch(libRs, /app\.hide\s*\(/);
+
+    const ballHtml = readFileSync(path.join(repoRoot, 'packages', 'moyu-ball', 'ui', 'ball.html'), 'utf8');
+    assert.match(ballHtml, /width:\s*58px;\s*\n\s*height:\s*58px;/);
+    assert.match(ballHtml, /width:\s*38px;\s*\n\s*height:\s*38px;/);
+    assert.match(ballHtml, /ball:copied-pulse/);
+    assert.doesNotMatch(ballHtml, /backdrop-filter/i);
+    assert.doesNotMatch(ballHtml, /data-tauri-drag-region/);
+  });
 });

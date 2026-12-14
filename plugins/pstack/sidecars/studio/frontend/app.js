@@ -97,6 +97,8 @@ const isMoyuEmbed = urlParams.get('embed') === 'moyu';
 const isQuickMode = urlParams.get('mode') === 'quick';
 const isTauriShell = urlParams.get('shell') === 'tauri';
 const initialThemeParam = urlParams.get('theme');
+const initialExpandDirParam = urlParams.get('expandDir');
+const initialAnchorVParam = urlParams.get('anchorV');
 const initialPlaybookParam = urlParams.get('playbook');
 const initialSkillParam = urlParams.get('skill');
 const initialPrincipleParam = urlParams.get('principle');
@@ -106,6 +108,15 @@ if (isMoyuEmbed) {
 }
 if (isQuickMode) {
   document.documentElement.setAttribute('data-mode', 'quick');
+  document.documentElement.setAttribute('data-quick-stage', 'list');
+  document.documentElement.setAttribute(
+    'data-expand-dir',
+    initialExpandDirParam === 'right' ? 'right' : 'left'
+  );
+  document.documentElement.setAttribute(
+    'data-anchor-v',
+    initialAnchorVParam === 'above' ? 'above' : 'below'
+  );
 }
 if (isTauriShell) {
   document.documentElement.setAttribute('data-shell', 'tauri');
@@ -242,7 +253,13 @@ const state = {
   canvasZoom: 100, // 75..140
   modal: null, // { kind: 'source'|'flowchart', title?, relPath?, content?, loading?, graph? }
 
-  // Quick-copy floating ball mode (`?mode=quick`)
+  // Quick-copy floating ball mode (`?mode=quick`, 2-stage progressive cascade)
+  quickStage: 'list', // 'list' | 'detail'
+  quickActivePlaybookId: null,
+  quickExpandDir: initialExpandDirParam === 'right' ? 'right' : 'left',
+  quickAnchorV: initialAnchorVParam === 'above' ? 'above' : 'below',
+  quickFocusIndex: 0,
+  quickVisiblePlaybookIds: [],
   quickFilter: '',
   quickPinned: false,
   copiedNodeId: null,
@@ -308,6 +325,12 @@ function applyThemeAttr() {
     root.setAttribute('data-theme', 'dark');
   } else if (state.themeMode === 'light') {
     root.removeAttribute('data-theme');
+  } else if (isQuickMode) {
+    if (window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+      root.setAttribute('data-theme', 'dark');
+    } else {
+      root.removeAttribute('data-theme');
+    }
   } else {
     const bg = getComputedStyle(root).getPropertyValue('--background').trim();
     if (bg && isDarkCssColor(bg)) {
@@ -607,12 +630,149 @@ function renderSkillPillWithHoverCard(s) {
   `;
 }
 
+function invokeTauri(cmd, args) {
+  const fn = window.__TAURI__?.core?.invoke;
+  if (typeof fn !== 'function') return Promise.resolve(null);
+  try {
+    return Promise.resolve(fn(cmd, args)).catch(() => null);
+  } catch {
+    return Promise.resolve(null);
+  }
+}
+
+function syncQuickShellAttrs() {
+  if (!isQuickMode) return;
+  const root = document.documentElement;
+  const shell = document.getElementById('quick-shell');
+  const detailCard = document.getElementById('quick-detail-card');
+  const pinBtn = document.getElementById('quick-pin-btn');
+
+  root.setAttribute('data-quick-stage', state.quickStage);
+  root.setAttribute('data-expand-dir', state.quickExpandDir);
+  root.setAttribute('data-anchor-v', state.quickAnchorV);
+
+  if (shell) {
+    shell.setAttribute('data-quick-stage', state.quickStage);
+    shell.setAttribute('data-expand-dir', state.quickExpandDir);
+    shell.setAttribute('data-anchor-v', state.quickAnchorV);
+  }
+  if (detailCard) {
+    detailCard.setAttribute('aria-hidden', state.quickStage === 'detail' ? 'false' : 'true');
+  }
+  if (pinBtn) {
+    pinBtn.classList.toggle('active', Boolean(state.quickPinned));
+    pinBtn.setAttribute('aria-pressed', state.quickPinned ? 'true' : 'false');
+    pinBtn.title = state.quickPinned ? '已固定（复制后不自动收起）' : '固定面板（复制后不自动收起）';
+  }
+}
+
+function applyQuickLayoutPayload(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  if (payload.expandDir === 'left' || payload.expandDir === 'right') {
+    state.quickExpandDir = payload.expandDir;
+  }
+  if (payload.anchorV === 'below' || payload.anchorV === 'above') {
+    state.quickAnchorV = payload.anchorV;
+  }
+  syncQuickShellAttrs();
+}
+
+function openQuickDetail(playbookId) {
+  const pb = findPlaybook(playbookId);
+  if (!pb) return;
+  state.quickStage = 'detail';
+  state.quickActivePlaybookId = pb.id;
+  state.primary = { type: 'playbook', id: pb.id };
+  state.selectedNavKey = `playbook:${pb.id}`;
+  state.copiedNodeId = null;
+  state.copiedPlaybookFlash = false;
+
+  const idx = state.quickVisiblePlaybookIds.indexOf(pb.id);
+  if (idx >= 0) state.quickFocusIndex = idx;
+
+  syncQuickShellAttrs();
+  renderSidebarList();
+  renderStageRegion();
+  void invokeTauri('ball_set_quick_stage', { stage: 'detail' }).then((layout) => {
+    if (layout) applyQuickLayoutPayload(layout);
+  });
+}
+
+function collapseQuickDetail() {
+  state.quickStage = 'list';
+  state.quickActivePlaybookId = null;
+  state.copiedNodeId = null;
+  state.copiedPlaybookFlash = false;
+  syncQuickShellAttrs();
+  renderSidebarList();
+  renderStageRegion();
+  void invokeTauri('ball_set_quick_stage', { stage: 'list' }).then((layout) => {
+    if (layout) applyQuickLayoutPayload(layout);
+  });
+}
+
+function resetQuickToList() {
+  state.quickFilter = '';
+  state.quickStage = 'list';
+  state.quickActivePlaybookId = null;
+  state.quickFocusIndex = 0;
+  state.copiedNodeId = null;
+  state.copiedPlaybookFlash = false;
+  const inp = document.getElementById('quick-search-input');
+  const clr = document.getElementById('quick-search-clear');
+  if (inp) inp.value = '';
+  if (clr) clr.classList.add('hidden');
+  syncQuickShellAttrs();
+  renderSidebarList();
+  renderStageRegion();
+  requestAnimationFrame(() => {
+    const searchEl = document.getElementById('quick-search-input');
+    if (searchEl) searchEl.focus();
+  });
+}
+
 function mountShell() {
   const root = document.getElementById('studio-root');
   if (isQuickMode) {
     root.innerHTML = `
-      <div id="workspace-grid" class="workspace quick-workspace">
-        <aside class="sidebar quick-sidebar">
+      <div
+        id="quick-shell"
+        class="quick-shell"
+        data-quick-stage="${esc(state.quickStage)}"
+        data-expand-dir="${esc(state.quickExpandDir)}"
+        data-anchor-v="${esc(state.quickAnchorV)}"
+      >
+        <aside id="quick-sidebar-card" class="quick-card quick-sidebar-card" aria-label="Playbooks">
+          <header class="quick-sidebar-header">
+            <span class="quick-sidebar-title">Playbooks</span>
+            <div class="quick-sidebar-controls">
+              <button
+                id="quick-pin-btn"
+                type="button"
+                class="quick-icon-btn ${state.quickPinned ? 'active' : ''}"
+                data-action="toggle-quick-pin"
+                aria-pressed="${state.quickPinned ? 'true' : 'false'}"
+                title="固定面板（复制后不自动收起）"
+                aria-label="固定面板"
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <path d="M9.8 2.4 13.6 6.2 12 7.8l-.6-.6-2.8 2.8.5 2-.9.9-2.4-2.4-2.8 2.8-.6-.6 2.8-2.8-2.4-2.4.9-.9 2 .5L8.8 4.2l-.6-.6 1.6-1.2Z" stroke-linejoin="round"></path>
+                </svg>
+              </button>
+              <button
+                id="quick-close-btn"
+                type="button"
+                class="quick-icon-btn"
+                data-action="close-quick-window"
+                title="关闭 (Esc)"
+                aria-label="关闭"
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+                  <path d="M4 4l8 8M12 4l-8 8"></path>
+                </svg>
+              </button>
+            </div>
+          </header>
           <div class="quick-search-box">
             <div class="search-wrap quick-search-wrap">
               <svg class="search-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
@@ -637,15 +797,20 @@ function mountShell() {
               >×</button>
             </div>
           </div>
-          <div id="sidebar-list" class="nav-list quick-nav-list"></div>
+          <div id="sidebar-list" class="nav-list quick-nav-list" role="listbox" aria-label="Playbook 列表"></div>
         </aside>
 
-        <main id="stage-scroll" class="stage quick-stage">
-          <div id="stage-region" class="stage-inner quick-stage-inner"></div>
-        </main>
-      </div>
+        <section
+          id="quick-detail-card"
+          class="quick-card quick-detail-card"
+          aria-label="Playbook 流程图详情"
+          aria-hidden="${state.quickStage === 'detail' ? 'false' : 'true'}"
+        >
+          <div id="stage-region" class="quick-detail-inner"></div>
+        </section>
 
-      <div id="toast-el" class="toast hidden"></div>
+        <div id="toast-el" class="toast hidden"></div>
+      </div>
     `;
 
     const searchInput = document.getElementById('quick-search-input');
@@ -653,11 +818,13 @@ function mountShell() {
     if (searchInput) {
       searchInput.addEventListener('input', (ev) => {
         state.quickFilter = ev.target.value || '';
+        state.quickFocusIndex = 0;
         if (clearBtn) clearBtn.classList.toggle('hidden', !state.quickFilter.trim());
         renderSidebarList();
       });
     }
 
+    syncQuickShellAttrs();
     root.addEventListener('click', handleDelegatedClick);
     window.addEventListener('keydown', handleGlobalKeydown);
     return;
@@ -818,6 +985,29 @@ function matchesQuickFilter(pb, query) {
   return hay.includes(q);
 }
 
+function renderQuickNavRow(pb, idx) {
+  const isSelected = state.quickStage === 'detail' && state.quickActivePlaybookId === pb.id;
+  const isFocused = idx === state.quickFocusIndex;
+  const stepCount = pb.rawStepCount || (Array.isArray(pb.steps) ? pb.steps.length : 0);
+  return `
+    <button
+      type="button"
+      role="option"
+      aria-selected="${isSelected ? 'true' : 'false'}"
+      class="quick-nav-item ${isSelected ? 'active' : ''} ${isFocused ? 'focused' : ''}"
+      data-action="select-playbook"
+      data-id="${esc(pb.id)}"
+      data-quick-index="${idx}"
+    >
+      <span class="quick-nav-title">${esc(pb.titleZh)}</span>
+      <span class="quick-nav-right">
+        <span class="quick-step-pill">${stepCount} 步</span>
+        <span class="quick-nav-chevron" aria-hidden="true">›</span>
+      </span>
+    </button>
+  `;
+}
+
 function renderGroupedPlaybooks() {
   const cat = state.catalog;
   const order = ['debug', 'build', 'understand', 'design', 'verify', 'autopilot'];
@@ -828,10 +1018,20 @@ function renderGroupedPlaybooks() {
     : cat.playbooks;
 
   if (sourcePlaybooks.length === 0) {
+    if (isQuickMode) {
+      state.quickVisiblePlaybookIds = [];
+      state.quickFocusIndex = 0;
+    }
     return `<div class="empty-list">未找到匹配的 Playbook</div>`;
   }
 
+  const visibleIds = [];
   const renderPb = (pb) => {
+    if (isQuickMode) {
+      const idx = visibleIds.length;
+      visibleIds.push(pb.id);
+      return renderQuickNavRow(pb, idx);
+    }
     const navKey = `playbook:${pb.id}`;
     const isSelected =
       !state.viewingPrincipleId &&
@@ -892,6 +1092,18 @@ function renderGroupedPlaybooks() {
     chunks.push(`<div class="group-heading">${esc(findScenarioTitle(scId))}</div>`);
     for (const pb of items) chunks.push(renderPb(pb));
   }
+  if (isQuickMode) {
+    state.quickVisiblePlaybookIds = visibleIds;
+    if (state.quickStage === 'detail' && state.quickActivePlaybookId) {
+      const activeIdx = visibleIds.indexOf(state.quickActivePlaybookId);
+      if (activeIdx >= 0) {
+        state.quickFocusIndex = activeIdx;
+      }
+    }
+    if (state.quickFocusIndex >= visibleIds.length) {
+      state.quickFocusIndex = Math.max(0, visibleIds.length - 1);
+    }
+  }
   return chunks.join('');
 }
 
@@ -900,7 +1112,7 @@ function renderGroupedPlaybooks() {
 // ---------------------------------------------------------------------------
 
 function renderQuickPlaybookStage(pb) {
-  if (!pb) return `<div class="empty-list">暂无可用 Playbook</div>`;
+  if (state.quickStage !== 'detail' || !pb) return '';
   const hasGraph = Boolean(pb.graph && Array.isArray(pb.graph.rows));
   const svgHtml = hasGraph
     ? renderFlowchartSvg(pb.graph, {
@@ -912,33 +1124,30 @@ function renderQuickPlaybookStage(pb) {
     : '';
 
   return `
-    <header class="quick-stage-header">
-      <div class="quick-stage-title-group">
-        <button type="button" class="mobile-back-btn quick-mobile-back" data-action="mobile-back">← 列表</button>
-        <h1 class="quick-stage-title">${esc(pb.titleZh)}</h1>
-        <span class="quick-stage-slug">${esc(pb.id)}</span>
-        <span class="quick-stage-hint">点击节点直接复制</span>
+    <header class="quick-detail-header">
+      <div class="quick-detail-title-group">
+        <h1 class="quick-detail-title">${esc(pb.titleZh)}</h1>
+        <span class="quick-stage-hint">点击节点即复制</span>
       </div>
-      <div class="quick-stage-actions">
-        <button
-          type="button"
-          class="quick-head-btn ${state.quickPinned ? 'active' : ''}"
-          data-action="toggle-quick-pin"
-          aria-pressed="${state.quickPinned ? 'true' : 'false'}"
-          title="固定面板（复制后不自动收起）"
-        >
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-            <path d="M9.8 2.4 13.6 6.2 12 7.8l-.6-.6-2.8 2.8.5 2-.9.9-2.4-2.4-2.8 2.8-.6-.6 2.8-2.8-2.4-2.4.9-.9 2 .5L8.8 4.2l-.6-.6 1.6-1.2Z" stroke-linejoin="round"></path>
-          </svg>
-          <span>${state.quickPinned ? '已固定' : '固定'}</span>
-        </button>
+      <div class="quick-detail-actions">
         <button
           type="button"
           class="quick-head-btn quick-copy-all-btn ${state.copiedPlaybookFlash ? 'copied' : ''}"
           data-action="quick-copy-playbook"
           data-id="${esc(pb.id)}"
           title="复制整条 Playbook 的精简执行 Prompt"
-        >${state.copiedPlaybookFlash ? '✓ 已复制流程' : '复制整条流程'}</button>
+        >${state.copiedPlaybookFlash ? '✓ 已复制' : '复制全流程'}</button>
+        <button
+          type="button"
+          class="quick-icon-btn"
+          data-action="collapse-quick-detail"
+          title="收起详情 (Esc)"
+          aria-label="收起详情"
+        >
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8"></path>
+          </svg>
+        </button>
       </div>
     </header>
 
@@ -957,7 +1166,11 @@ function renderStageRegion() {
   if (!el || !state.catalog) return;
 
   if (isQuickMode) {
-    const pb = findPlaybook(state.primary.id) || state.catalog.playbooks[0];
+    if (state.quickStage !== 'detail') {
+      el.innerHTML = '';
+      return;
+    }
+    const pb = findPlaybook(state.quickActivePlaybookId);
     el.innerHTML = renderQuickPlaybookStage(pb);
     return;
   }
@@ -3045,16 +3258,16 @@ function notifyBallCopied({ playbookId, nodeId = null, text = '' }) {
   } catch {
     // Ignore
   }
-  if (!state.quickPinned && window.__TAURI__?.core?.invoke) {
+  if (window.__TAURI__?.core?.invoke) {
+    const delayMs = state.quickPinned ? 0 : 220;
     setTimeout(() => {
-      try {
-        Promise.resolve(
-          window.__TAURI__.core.invoke('ball_notify_copied', { playbookId, nodeId })
-        ).catch(() => {});
-      } catch {
-        // Ignore Tauri invoke failures
-      }
-    }, 260);
+      void invokeTauri('ball_notify_copied', {
+        text,
+        playbookId,
+        nodeId,
+        pinned: Boolean(state.quickPinned),
+      });
+    }, delayMs);
   }
 }
 
@@ -3252,7 +3465,16 @@ function handleDelegatedClick(e) {
       break;
     }
     case 'select-playbook': {
-      selectPlaybook(target.dataset.id);
+      const id = target.dataset.id;
+      if (isQuickMode) {
+        if (state.quickStage === 'detail' && state.quickActivePlaybookId === id) {
+          collapseQuickDetail();
+        } else {
+          openQuickDetail(id);
+        }
+        break;
+      }
+      selectPlaybook(id);
       break;
     }
     case 'select-skill': {
@@ -3405,6 +3627,7 @@ function handleDelegatedClick(e) {
     }
     case 'clear-quick-search': {
       state.quickFilter = '';
+      state.quickFocusIndex = 0;
       const inp = document.getElementById('quick-search-input');
       const clr = document.getElementById('quick-search-clear');
       if (inp) {
@@ -3417,17 +3640,17 @@ function handleDelegatedClick(e) {
     }
     case 'toggle-quick-pin': {
       state.quickPinned = !state.quickPinned;
-      renderStageRegion();
-      if (window.__TAURI__?.core?.invoke) {
-        try {
-          Promise.resolve(
-            window.__TAURI__.core.invoke('ball_set_pinned', { pinned: state.quickPinned })
-          ).catch(() => {});
-        } catch {
-          // Ignore Tauri invoke failure
-        }
-      }
+      syncQuickShellAttrs();
+      void invokeTauri('ball_set_pinned', { pinned: state.quickPinned });
       showToast(state.quickPinned ? '已固定面板（复制后不自动收起）' : '已取消固定（复制后自动收起）', 1800);
+      break;
+    }
+    case 'collapse-quick-detail': {
+      collapseQuickDetail();
+      break;
+    }
+    case 'close-quick-window': {
+      void invokeTauri('ball_hide_quick');
       break;
     }
     case 'quick-copy-playbook': {
@@ -3662,24 +3885,54 @@ function handleDelegatedClick(e) {
 }
 
 function handleGlobalKeydown(e) {
-  if (isQuickMode && e.key === 'Escape') {
-    if (state.quickFilter.trim()) {
-      state.quickFilter = '';
-      const inp = document.getElementById('quick-search-input');
-      const clr = document.getElementById('quick-search-clear');
-      if (inp) inp.value = '';
-      if (clr) clr.classList.add('hidden');
-      renderSidebarList();
+  if (isQuickMode) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const ids = state.quickVisiblePlaybookIds;
+      if (ids.length > 0) {
+        e.preventDefault();
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        state.quickFocusIndex = (state.quickFocusIndex + delta + ids.length) % ids.length;
+        renderSidebarList();
+        document.querySelector('#sidebar-list .quick-nav-item.focused')?.scrollIntoView({ block: 'nearest' });
+      }
       return;
     }
-    if (window.__TAURI__?.core?.invoke) {
-      try {
-        Promise.resolve(window.__TAURI__.core.invoke('ball_hide_quick')).catch(() => {});
-      } catch {
-        // Ignore
+    if (e.key === 'Enter') {
+      const ids = state.quickVisiblePlaybookIds;
+      const activeEl = document.activeElement;
+      if (
+        ids.length > 0 &&
+        (!activeEl ||
+          activeEl === document.body ||
+          activeEl.id === 'quick-search-input' ||
+          activeEl.classList.contains('quick-nav-item'))
+      ) {
+        e.preventDefault();
+        const targetId = ids[state.quickFocusIndex] || ids[0];
+        if (targetId) openQuickDetail(targetId);
       }
+      return;
     }
-    return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (state.quickStage === 'detail') {
+        collapseQuickDetail();
+        document.getElementById('quick-search-input')?.focus();
+        return;
+      }
+      if (state.quickFilter.trim()) {
+        state.quickFilter = '';
+        state.quickFocusIndex = 0;
+        const inp = document.getElementById('quick-search-input');
+        const clr = document.getElementById('quick-search-clear');
+        if (inp) inp.value = '';
+        if (clr) clr.classList.add('hidden');
+        renderSidebarList();
+        return;
+      }
+      void invokeTauri('ball_hide_quick');
+      return;
+    }
   }
   if (isMoyuEmbed && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
@@ -3809,16 +4062,44 @@ async function init() {
   mountShell();
   renderAll();
 
-  if (initialPlaybookParam && findPlaybook(initialPlaybookParam)) {
-    applyExternalSelection('playbook', initialPlaybookParam);
-  } else if (!isQuickMode && initialSkillParam && findSkill(initialSkillParam)) {
-    applyExternalSelection('skill', initialSkillParam);
-  } else if (!isQuickMode && initialPrincipleParam && findPrinciple(initialPrincipleParam)) {
-    applyExternalSelection('principle', initialPrincipleParam);
+  if (isQuickMode) {
+    if (initialPlaybookParam && findPlaybook(initialPlaybookParam)) {
+      openQuickDetail(initialPlaybookParam);
+    }
+
+    const mediaQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+    mediaQuery?.addEventListener?.('change', () => {
+      if (state.themeMode === 'auto') applyThemeAttr();
+    });
+
+    const tauriListen = window.__TAURI__?.event?.listen;
+    if (typeof tauriListen === 'function') {
+      void tauriListen('ball:quick-layout', (ev) => {
+        applyQuickLayoutPayload(ev?.payload);
+      }).catch(() => {});
+      void tauriListen('ball:quick-reset', () => {
+        resetQuickToList();
+      }).catch(() => {});
+    }
+
+    if (isTauriShell) {
+      void invokeTauri('ball_get_quick_layout').then((layout) => {
+        if (layout) applyQuickLayoutPayload(layout);
+      });
+    }
+
+    requestAnimationFrame(() => {
+      document.getElementById('quick-search-input')?.focus();
+    });
+    return;
   }
 
-  if (isQuickMode) {
-    return;
+  if (initialPlaybookParam && findPlaybook(initialPlaybookParam)) {
+    applyExternalSelection('playbook', initialPlaybookParam);
+  } else if (initialSkillParam && findSkill(initialSkillParam)) {
+    applyExternalSelection('skill', initialSkillParam);
+  } else if (initialPrincipleParam && findPrinciple(initialPrincipleParam)) {
+    applyExternalSelection('principle', initialPrincipleParam);
   }
 
   void resolveProjectId();

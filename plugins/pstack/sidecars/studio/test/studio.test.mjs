@@ -912,4 +912,27 @@ test('quick-copy mode (?mode=quick): concise node/playbook prompts, quickCopy SV
   const svgStd = renderFlowchartSvg(bugFix.graph, { activeNodeId: 'fix' });
   assert.doesNotMatch(svgStd, /fc-node-copied/);
   assert.match(svgStd, /data-action="toggle-graph-mount"/);
+
+  // 2-stage progressive cascade assets (index.html, app.js, styles.css)
+  const indexHtml = readFileSync(join(DEFAULT_PLUGIN_ROOT, 'sidecars/studio/frontend/index.html'), 'utf-8');
+  assert.match(indexHtml, /data-shell/);
+  assert.match(indexHtml, /data-quick-stage/);
+  assert.match(indexHtml, /prefers-color-scheme: dark/);
+
+  const appSource = readFileSync(join(DEFAULT_PLUGIN_ROOT, 'sidecars/studio/frontend/app.js'), 'utf-8');
+  assert.match(appSource, /quickStage:\s*'list'/);
+  assert.match(appSource, /ball_set_quick_stage/);
+  assert.match(appSource, /ball:quick-layout/);
+  assert.match(appSource, /ball:quick-reset/);
+  assert.match(appSource, /collapse-quick-detail/);
+  assert.match(appSource, /close-quick-window/);
+  assert.match(appSource, /type:\s*'moyu-ball-copied'/);
+
+  const cssSource = readFileSync(join(DEFAULT_PLUGIN_ROOT, 'sidecars/studio/frontend/styles.css'), 'utf-8');
+  const quickCssSlice = cssSource.slice(cssSource.indexOf('Moyu Ball Quick-Copy Mode'));
+  assert.match(quickCssSlice, /width:\s*248px;\s*\n\s*height:\s*420px;/);
+  assert.match(quickCssSlice, /width:\s*528px;\s*\n\s*height:\s*468px;/);
+  assert.match(quickCssSlice, /\.quick-shell\[data-expand-dir="left"\]\s*\{\s*\n\s*flex-direction:\s*row-reverse;/);
+  assert.match(quickCssSlice, /\.quick-shell\[data-expand-dir="right"\]\s*\{\s*\n\s*flex-direction:\s*row;/);
+  assert.doesNotMatch(quickCssSlice, /backdrop-filter/i);
 });

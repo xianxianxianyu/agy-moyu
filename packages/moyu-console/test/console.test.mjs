@@ -634,7 +634,8 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(settingsSlice, /桌面悬浮球/);
     assert.match(settingsSlice, /id="settings-ball-card"/);
 
-    // No topbar, no Home view, no focus UI anywhere in HTML
+    // No topbar, no Home view, no focus UI, and Moyu Ball is never a left-sidebar nav tab
+    assert.doesNotMatch(html, /id="nav-tab-ball"|data-nav="ball"/);
     assert.doesNotMatch(html, /class="topbar"|id="view-home"|id="home-recent-vaults"|id="home-plugin-grid"|id="home-playbook-strip"/);
     assert.doesNotMatch(html, /id="plugin-focus-pane"|id="focus-detail-stage"|data-nav="focus"|id="nav-tab-focus"/);
     assert.doesNotMatch(html, /id="pstack-detail-stage"|id="pstack-filter"|home-dual-grid|id="agent-rule-card"/);

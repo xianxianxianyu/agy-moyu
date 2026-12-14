@@ -4,6 +4,26 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>pstack Studio</title>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      if (params.get('mode') === 'quick') {
+        var root = document.documentElement;
+        root.setAttribute('data-mode', 'quick');
+        if (params.get('shell') === 'tauri') root.setAttribute('data-shell', 'tauri');
+        root.setAttribute('data-quick-stage', 'list');
+        root.setAttribute('data-expand-dir', params.get('expandDir') === 'right' ? 'right' : 'left');
+        root.setAttribute('data-anchor-v', params.get('anchorV') === 'above' ? 'above' : 'below');
+        var themeParam = params.get('theme');
+        if (
+          themeParam === 'dark' ||
+          (!themeParam && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+        ) {
+          root.setAttribute('data-theme', 'dark');
+        }
+      }
+    })();
+  </script>
   <script src="/preload.js"></script>
   <link rel="stylesheet" href="/styles.css" />
 </head>

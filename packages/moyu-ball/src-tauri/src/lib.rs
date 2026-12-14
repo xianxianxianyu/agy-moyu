@@ -1,13 +1,22 @@
+#[cfg(target_os = "macos")]
+mod macos;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
 use tauri::menu::{Menu, MenuBuilder, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::PageLoadEvent;
+use tauri::window::Color;
+#[cfg(not(target_os = "macos"))]
+use tauri::{LogicalPosition, LogicalSize};
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindow,
+    AppHandle, Emitter, Manager, Monitor, RunEvent, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -15,12 +24,89 @@ use url::Url;
 
 const DEFAULT_HUB_URL: &str = "http://127.0.0.1:3847";
 const DEFAULT_SHORTCUT: &str = "Alt+P";
-const BALL_SIZE_LOGICAL: f64 = 56.0;
-const QUICK_W_LOGICAL: f64 = 780.0;
-const QUICK_H_LOGICAL: f64 = 540.0;
+
+const BALL_WIN_SIZE: f64 = 58.0;
+const ORB_INSET: f64 = 10.0;
+const ORB_DIAMETER: f64 = 38.0;
+const ORB_SNAP_THRESHOLD: f64 = 44.0;
+
+const QUICK_BLEED: f64 = 12.0;
+const QUICK_GAP: f64 = 8.0;
+const QUICK_SIDEBAR_W: f64 = 248.0;
+const QUICK_SIDEBAR_H: f64 = 420.0;
+const QUICK_DETAIL_W: f64 = 528.0;
+const QUICK_DETAIL_H: f64 = 468.0;
+const QUICK_W1: f64 = QUICK_SIDEBAR_W + QUICK_BLEED * 2.0; // 272
+const QUICK_H1: f64 = QUICK_SIDEBAR_H + QUICK_BLEED * 2.0; // 444
+const QUICK_DELTA_W: f64 = QUICK_GAP + QUICK_DETAIL_W; // 536
+const QUICK_W2: f64 = QUICK_SIDEBAR_W + QUICK_GAP + QUICK_DETAIL_W + QUICK_BLEED * 2.0; // 808
+const QUICK_H2: f64 = QUICK_DETAIL_H + QUICK_BLEED * 2.0; // 492
+
 const MAIN_W_LOGICAL: f64 = 1280.0;
 const MAIN_H_LOGICAL: f64 = 840.0;
-const EDGE_MARGIN_LOGICAL: f64 = 12.0;
+
+const BLUR_SUPPRESS_RESIZE_MS: u64 = 180;
+const BLUR_SUPPRESS_SHOW_MS: u64 = 220;
+const BLUR_ORB_RACE_MS: u64 = 260;
+
+#[cfg(target_os = "macos")]
+const MACOS_BALL_LEVEL: isize = 1000;
+#[cfg(target_os = "macos")]
+const MACOS_QUICK_LEVEL: isize = 1001;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum QuickStage {
+    List,
+    Detail,
+}
+
+impl QuickStage {
+    fn as_str(self) -> &'static str {
+        match self {
+            QuickStage::List => "list",
+            QuickStage::Detail => "detail",
+        }
+    }
+
+    fn from_str(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("detail") {
+            QuickStage::Detail
+        } else {
+            QuickStage::List
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug)]
+struct LogicalRect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QuickLayoutPayload {
+    stage: String,
+    expand_dir: String,
+    anchor_v: String,
+}
+
+impl Default for QuickLayoutPayload {
+    fn default() -> Self {
+        Self {
+            stage: "list".to_string(),
+            expand_dir: "left".to_string(),
+            anchor_v: "below".to_string(),
+        }
+    }
+}
+
+struct QuickGeometry {
+    rect: LogicalRect,
+    layout: QuickLayoutPayload,
+}
 
 struct BallState {
     hub_url: String,
@@ -28,6 +114,12 @@ struct BallState {
     pid_file: PathBuf,
     pinned: AtomicBool,
     exiting: AtomicBool,
+    quick_stage: Mutex<QuickStage>,
+    quick_layout: Mutex<QuickLayoutPayload>,
+    blur_suppress_until: Mutex<Option<Instant>>,
+    last_blur_hide_at: Mutex<Option<Instant>>,
+    prev_app_pid: Mutex<Option<i32>>,
+    last_ball_pos: Mutex<Option<(f64, f64)>>,
 }
 
 #[derive(Serialize)]
@@ -161,104 +253,313 @@ fn cleanup_pid_file(pid_file: &PathBuf) {
     }
 }
 
-fn position_ball_initial(app: &AppHandle) {
+fn safe_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+fn clamp_range(val: f64, min: f64, max: f64) -> f64 {
+    val.clamp(min, max.max(min))
+}
+
+fn monitor_work_area_logical(mon: &Monitor) -> LogicalRect {
+    let scale = safe_scale(mon.scale_factor());
+    let wa = mon.work_area();
+    LogicalRect {
+        x: wa.position.x as f64 / scale,
+        y: wa.position.y as f64 / scale,
+        w: wa.size.width as f64 / scale,
+        h: wa.size.height as f64 / scale,
+    }
+}
+
+fn active_monitor_for_ball(app: &AppHandle) -> Option<Monitor> {
+    if let Some(ball) = app.get_webview_window("ball") {
+        if let Ok(Some(mon)) = ball.current_monitor() {
+            return Some(mon);
+        }
+    }
+    if let Some(quick) = app.get_webview_window("quick") {
+        if let Ok(Some(mon)) = quick.current_monitor() {
+            return Some(mon);
+        }
+    }
+    app.primary_monitor().ok().flatten()
+}
+
+fn ball_pos_logical(app: &AppHandle, mon: Option<&Monitor>) -> (f64, f64) {
+    let fallback_scale = mon.map(|m| safe_scale(m.scale_factor())).unwrap_or(1.0);
+    if let Some(ball) = app.get_webview_window("ball") {
+        if let Ok(pos) = ball.outer_position() {
+            let scale = ball
+                .scale_factor()
+                .map(safe_scale)
+                .unwrap_or(fallback_scale);
+            return (pos.x as f64 / scale, pos.y as f64 / scale);
+        }
+    }
+    if let Ok(guard) = app.state::<BallState>().last_ball_pos.lock() {
+        if let Some(pos) = *guard {
+            return pos;
+        }
+    }
+    if let Some(m) = mon {
+        let wa = monitor_work_area_logical(m);
+        return (
+            (wa.x + wa.w - BALL_WIN_SIZE).max(wa.x),
+            wa.y + ((wa.h - BALL_WIN_SIZE) * 0.28).max(0.0),
+        );
+    }
+    (100.0, 100.0)
+}
+
+fn apply_ball_position_logical(app: &AppHandle, ball: &WebviewWindow, x: f64, y: f64) {
+    if let Ok(mut guard) = app.state::<BallState>().last_ball_pos.lock() {
+        *guard = Some((x, y));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::set_macos_window_frame(ball, x, y, BALL_WIN_SIZE, BALL_WIN_SIZE);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = ball.set_position(LogicalPosition::new(x, y));
+    }
+}
+
+fn reassert_ball_overlay(app: &AppHandle) {
     let Some(ball) = app.get_webview_window("ball") else {
         return;
     };
-    let monitor = ball
+    #[cfg(target_os = "macos")]
+    {
+        macos::apply_macos_overlay(&ball, MACOS_BALL_LEVEL, true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = ball.set_always_on_top(true);
+    }
+}
+
+fn position_ball_initial(app: &AppHandle, ball: &WebviewWindow) {
+    let mon = ball
         .current_monitor()
         .ok()
         .flatten()
         .or_else(|| app.primary_monitor().ok().flatten());
-    let Some(mon) = monitor else {
+    let Some(mon) = mon else {
         return;
     };
-    let wa = mon.work_area();
-    let scale = ball.scale_factor().unwrap_or(1.0);
-    let ball_px = (BALL_SIZE_LOGICAL * scale).round() as i32;
-    let margin_px = (EDGE_MARGIN_LOGICAL * scale).round() as i32;
-
-    let x = wa.position.x + wa.size.width as i32 - ball_px - margin_px;
-    let y = wa.position.y + ((wa.size.height as i32 - ball_px) / 2).max(margin_px);
-    let _ = ball.set_position(PhysicalPosition::new(x, y));
+    let wa = monitor_work_area_logical(&mon);
+    let x = (wa.x + wa.w - BALL_WIN_SIZE).max(wa.x);
+    let y = clamp_range(
+        wa.y + (wa.h - BALL_WIN_SIZE) * 0.28,
+        wa.y,
+        wa.y + wa.h - BALL_WIN_SIZE,
+    );
+    apply_ball_position_logical(app, ball, x, y);
 }
 
 fn snap_ball_to_edge(app: &AppHandle) {
     let Some(ball) = app.get_webview_window("ball") else {
         return;
     };
-    let Ok(pos) = ball.outer_position() else {
-        return;
-    };
-    let monitor = ball
+    let mon = ball
         .current_monitor()
         .ok()
         .flatten()
         .or_else(|| app.primary_monitor().ok().flatten());
-    let Some(mon) = monitor else {
+    let Some(mon) = mon else {
         return;
     };
-    let wa = mon.work_area();
-    let scale = ball.scale_factor().unwrap_or(1.0);
-    let ball_px = (BALL_SIZE_LOGICAL * scale).round() as i32;
-    let margin_px = (EDGE_MARGIN_LOGICAL * scale).round() as i32;
+    let wa = monitor_work_area_logical(&mon);
+    let (ball_x, ball_y) = ball_pos_logical(app, Some(&mon));
 
-    let left_edge = wa.position.x + margin_px;
-    let right_edge = (wa.position.x + wa.size.width as i32 - ball_px - margin_px).max(left_edge);
-    let center_x = pos.x + ball_px / 2;
-    let wa_mid_x = wa.position.x + (wa.size.width as i32) / 2;
+    let orb_left = ball_x + ORB_INSET;
+    let orb_right = ball_x + ORB_INSET + ORB_DIAMETER;
+    let dist_left = orb_left - wa.x;
+    let dist_right = (wa.x + wa.w) - orb_right;
 
-    let target_x = if center_x < wa_mid_x { left_edge } else { right_edge };
-    let min_y = wa.position.y + margin_px;
-    let max_y = (wa.position.y + wa.size.height as i32 - ball_px - margin_px).max(min_y);
-    let target_y = pos.y.clamp(min_y, max_y);
+    let left_snap_x = wa.x;
+    let right_snap_x = (wa.x + wa.w - BALL_WIN_SIZE).max(wa.x);
 
-    let _ = ball.set_position(PhysicalPosition::new(target_x, target_y));
+    let target_x = if dist_left <= ORB_SNAP_THRESHOLD && dist_left <= dist_right {
+        left_snap_x
+    } else if dist_right <= ORB_SNAP_THRESHOLD {
+        right_snap_x
+    } else {
+        clamp_range(ball_x, left_snap_x, right_snap_x)
+    };
+    let target_y = clamp_range(ball_y, wa.y, wa.y + wa.h - BALL_WIN_SIZE);
+
+    apply_ball_position_logical(app, &ball, target_x, target_y);
+    reassert_ball_overlay(app);
 }
 
-fn position_quick_near_ball(app: &AppHandle, quick: &WebviewWindow) {
-    let monitor = app
-        .get_webview_window("ball")
-        .and_then(|b| b.current_monitor().ok().flatten())
-        .or_else(|| quick.current_monitor().ok().flatten())
-        .or_else(|| app.primary_monitor().ok().flatten());
-    let Some(mon) = monitor else {
-        return;
+fn compute_quick_geometry(
+    wa: LogicalRect,
+    ball_x: f64,
+    ball_y: f64,
+    stage: QuickStage,
+) -> QuickGeometry {
+    let orb_x = ball_x + ORB_INSET;
+    let orb_y = ball_y + ORB_INSET;
+    let orb_cx = orb_x + ORB_DIAMETER / 2.0;
+    let orb_top = orb_y;
+    let orb_bottom = orb_y + ORB_DIAMETER;
+
+    let sidebar_win_x = clamp_range(orb_cx - QUICK_W1 / 2.0, wa.x, wa.x + wa.w - QUICK_W1);
+
+    let below_top_y = orb_bottom + QUICK_GAP - QUICK_BLEED;
+    let fits_below = below_top_y + QUICK_H1 <= wa.y + wa.h;
+    let (anchor_v, stage1_y) = if fits_below {
+        (
+            "below",
+            clamp_range(below_top_y, wa.y, wa.y + wa.h - QUICK_H1),
+        )
+    } else {
+        let above_y = orb_top - QUICK_GAP + QUICK_BLEED - QUICK_H1;
+        ("above", clamp_range(above_y, wa.y, wa.y + wa.h - QUICK_H1))
     };
-    let wa = mon.work_area();
-    let scale = quick.scale_factor().unwrap_or(1.0);
-    let qw = (QUICK_W_LOGICAL * scale).round() as i32;
-    let qh = (QUICK_H_LOGICAL * scale).round() as i32;
-    let gap = (10.0 * scale).round() as i32;
-    let margin = (EDGE_MARGIN_LOGICAL * scale).round() as i32;
 
-    let min_x = wa.position.x + margin;
-    let max_x = (wa.position.x + wa.size.width as i32 - qw - margin).max(min_x);
-    let min_y = wa.position.y + margin;
-    let max_y = (wa.position.y + wa.size.height as i32 - qh - margin).max(min_y);
+    let right_room = (wa.x + wa.w) - (sidebar_win_x + QUICK_W1);
+    let (expand_dir, stage2_x) = if right_room < QUICK_DELTA_W || orb_cx >= wa.x + wa.w / 2.0 {
+        (
+            "left",
+            clamp_range(sidebar_win_x - QUICK_DELTA_W, wa.x, wa.x + wa.w - QUICK_W2),
+        )
+    } else {
+        (
+            "right",
+            clamp_range(sidebar_win_x, wa.x, wa.x + wa.w - QUICK_W2),
+        )
+    };
 
-    if let Some(ball) = app.get_webview_window("ball") {
-        if let Ok(bpos) = ball.outer_position() {
-            let bw = (BALL_SIZE_LOGICAL * scale).round() as i32;
-            let bh = bw;
-            let prefer_left = bpos.x - gap - qw >= min_x;
-            let raw_x = if prefer_left {
-                bpos.x - gap - qw
-            } else {
-                bpos.x + bw + gap
-            };
-            let raw_y = bpos.y + (bh / 2) - (qh / 2);
-            let _ = quick.set_position(PhysicalPosition::new(
-                raw_x.clamp(min_x, max_x),
-                raw_y.clamp(min_y, max_y),
-            ));
-            return;
-        }
+    let stage2_y = if anchor_v == "below" {
+        clamp_range(below_top_y, wa.y, wa.y + wa.h - QUICK_H2)
+    } else {
+        let above_y2 = orb_top - QUICK_GAP + QUICK_BLEED - QUICK_H2;
+        clamp_range(above_y2, wa.y, wa.y + wa.h - QUICK_H2)
+    };
+
+    let rect = match stage {
+        QuickStage::List => LogicalRect {
+            x: sidebar_win_x,
+            y: stage1_y,
+            w: QUICK_W1,
+            h: QUICK_H1,
+        },
+        QuickStage::Detail => LogicalRect {
+            x: stage2_x,
+            y: stage2_y,
+            w: QUICK_W2,
+            h: QUICK_H2,
+        },
+    };
+
+    QuickGeometry {
+        rect,
+        layout: QuickLayoutPayload {
+            stage: stage.as_str().to_string(),
+            expand_dir: expand_dir.to_string(),
+            anchor_v: anchor_v.to_string(),
+        },
     }
+}
 
-    let cx = wa.position.x + ((wa.size.width as i32 - qw) / 2);
-    let cy = wa.position.y + ((wa.size.height as i32 - qh) / 2);
-    let _ = quick.set_position(PhysicalPosition::new(cx.clamp(min_x, max_x), cy.clamp(min_y, max_y)));
+fn compute_quick_geometry_for_app(app: &AppHandle, stage: QuickStage) -> QuickGeometry {
+    let Some(mon) = active_monitor_for_ball(app) else {
+        let rect = match stage {
+            QuickStage::List => LogicalRect {
+                x: 80.0,
+                y: 80.0,
+                w: QUICK_W1,
+                h: QUICK_H1,
+            },
+            QuickStage::Detail => LogicalRect {
+                x: 80.0,
+                y: 80.0,
+                w: QUICK_W2,
+                h: QUICK_H2,
+            },
+        };
+        return QuickGeometry {
+            rect,
+            layout: QuickLayoutPayload {
+                stage: stage.as_str().to_string(),
+                ..QuickLayoutPayload::default()
+            },
+        };
+    };
+
+    let wa = monitor_work_area_logical(&mon);
+    let (ball_x, ball_y) = ball_pos_logical(app, Some(&mon));
+    compute_quick_geometry(wa, ball_x, ball_y, stage)
+}
+
+fn apply_quick_frame(quick: &WebviewWindow, rect: LogicalRect) {
+    #[cfg(target_os = "macos")]
+    {
+        macos::set_macos_window_frame(quick, rect.x, rect.y, rect.w, rect.h);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = quick.set_size(LogicalSize::new(rect.w, rect.h));
+        let _ = quick.set_position(LogicalPosition::new(rect.x, rect.y));
+    }
+}
+
+fn suppress_blur_for(app: &AppHandle, ms: u64) {
+    let state = app.state::<BallState>();
+    if let Ok(mut guard) = state.blur_suppress_until.lock() {
+        *guard = Some(Instant::now() + Duration::from_millis(ms));
+    }
+}
+
+fn is_blur_suppressed(app: &AppHandle) -> bool {
+    let state = app.state::<BallState>();
+    let Ok(guard) = state.blur_suppress_until.lock() else {
+        return false;
+    };
+    matches!(*guard, Some(until) if Instant::now() < until)
+}
+
+fn create_ball_window(app: &AppHandle) -> Option<WebviewWindow> {
+    if let Some(win) = app.get_webview_window("ball") {
+        return Some(win);
+    }
+    let win = WebviewWindowBuilder::new(app, "ball", WebviewUrl::App("ball.html".into()))
+        .title("Moyu Ball")
+        .inner_size(BALL_WIN_SIZE, BALL_WIN_SIZE)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        .accept_first_mouse(true)
+        .background_color(Color(0, 0, 0, 0))
+        .focused(false)
+        .visible(true)
+        .on_page_load(|webview_win, payload| {
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                #[cfg(target_os = "macos")]
+                macos::apply_macos_overlay(&webview_win, MACOS_BALL_LEVEL, true);
+                #[cfg(not(target_os = "macos"))]
+                let _ = webview_win.set_always_on_top(true);
+            }
+        })
+        .build()
+        .ok()?;
+
+    position_ball_initial(app, &win);
+    #[cfg(target_os = "macos")]
+    macos::apply_macos_overlay(&win, MACOS_BALL_LEVEL, true);
+    Some(win)
 }
 
 fn ensure_quick_window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -272,42 +573,138 @@ fn ensure_quick_window(app: &AppHandle) -> Option<WebviewWindow> {
     );
     let parsed_url = Url::parse(&target).ok()?;
 
-    WebviewWindowBuilder::new(app, "quick", WebviewUrl::External(parsed_url))
+    let win = WebviewWindowBuilder::new(app, "quick", WebviewUrl::External(parsed_url))
         .title("Moyu Quick Copy")
-        .inner_size(QUICK_W_LOGICAL, QUICK_H_LOGICAL)
-        .min_inner_size(640.0, 420.0)
-        .resizable(true)
+        .inner_size(QUICK_W1, QUICK_H1)
+        .resizable(false)
         .decorations(false)
-        .shadow(true)
+        .transparent(true)
+        .shadow(false)
         .always_on_top(true)
+        .visible_on_all_workspaces(true)
         .skip_taskbar(true)
+        .accept_first_mouse(true)
+        .background_color(Color(0, 0, 0, 0))
+        .focused(false)
         .visible(false)
+        .on_page_load(|webview_win, payload| {
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                #[cfg(target_os = "macos")]
+                macos::apply_macos_overlay(&webview_win, MACOS_QUICK_LEVEL, true);
+                #[cfg(not(target_os = "macos"))]
+                let _ = webview_win.set_always_on_top(true);
+
+                let app_handle = webview_win.app_handle();
+                if let Ok(layout) = app_handle.state::<BallState>().quick_layout.lock() {
+                    let _ = app_handle.emit_to("quick", "ball:quick-layout", layout.clone());
+                }
+            }
+        })
         .build()
-        .ok()
+        .ok()?;
+
+    #[cfg(target_os = "macos")]
+    macos::apply_macos_overlay(&win, MACOS_QUICK_LEVEL, true);
+    Some(win)
 }
 
 fn show_quick_window(app: &AppHandle) {
     let Some(quick) = ensure_quick_window(app) else {
         return;
     };
-    position_quick_near_ball(app, &quick);
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(pid) = macos::capture_frontmost_non_self_pid() {
+            if let Ok(mut guard) = app.state::<BallState>().prev_app_pid.lock() {
+                *guard = Some(pid);
+            }
+        }
+    }
+
+    let state = app.state::<BallState>();
+    if let Ok(mut stage) = state.quick_stage.lock() {
+        *stage = QuickStage::List;
+    }
+    if let Ok(mut blur_ts) = state.last_blur_hide_at.lock() {
+        *blur_ts = None;
+    }
+
+    let geom = compute_quick_geometry_for_app(app, QuickStage::List);
+    if let Ok(mut layout) = state.quick_layout.lock() {
+        *layout = geom.layout.clone();
+    }
+
+    suppress_blur_for(app, BLUR_SUPPRESS_SHOW_MS);
+    apply_quick_frame(&quick, geom.rect);
+
+    #[cfg(target_os = "macos")]
+    {
+        macos::apply_macos_overlay(&quick, MACOS_QUICK_LEVEL, true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = quick.set_always_on_top(true);
+    }
+    reassert_ball_overlay(app);
+
+    let _ = app.emit_to("quick", "ball:quick-reset", ());
+    let _ = app.emit_to("quick", "ball:quick-layout", geom.layout.clone());
+    let _ = app.emit_to("ball", "ball:quick-visibility", true);
+
     let _ = quick.show();
     let _ = quick.set_focus();
 }
 
-fn hide_quick_window(app: &AppHandle) {
+fn hide_quick_window(app: &AppHandle, restore_focus: bool) {
+    let state = app.state::<BallState>();
     if let Some(quick) = app.get_webview_window("quick") {
         let _ = quick.hide();
+        if let Ok(mut stage) = state.quick_stage.lock() {
+            *stage = QuickStage::List;
+        }
+        let geom = compute_quick_geometry_for_app(app, QuickStage::List);
+        if let Ok(mut layout) = state.quick_layout.lock() {
+            *layout = geom.layout.clone();
+        }
+        apply_quick_frame(&quick, geom.rect);
+        let _ = app.emit_to("quick", "ball:quick-reset", ());
+        let _ = app.emit_to("quick", "ball:quick-layout", geom.layout.clone());
     }
+
+    let _ = app.emit_to("ball", "ball:quick-visibility", false);
+
+    if restore_focus {
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(mut guard) = state.prev_app_pid.lock() {
+                if let Some(pid) = guard.take() {
+                    macos::activate_pid(app, pid);
+                }
+            }
+        }
+    }
+
+    reassert_ball_overlay(app);
 }
 
 fn toggle_quick_window(app: &AppHandle) {
     if let Some(quick) = app.get_webview_window("quick") {
         if quick.is_visible().unwrap_or(false) {
-            let _ = quick.hide();
+            hide_quick_window(app, true);
             return;
         }
     }
+
+    let state = app.state::<BallState>();
+    if let Ok(mut guard) = state.last_blur_hide_at.lock() {
+        if let Some(ts) = guard.take() {
+            if ts.elapsed() < Duration::from_millis(BLUR_ORB_RACE_MS) {
+                return;
+            }
+        }
+    }
+
     show_quick_window(app);
 }
 
@@ -349,9 +746,11 @@ fn open_main_window(app: &AppHandle, hash_route: Option<&str>) {
 fn toggle_ball_visibility(app: &AppHandle) {
     if let Some(ball) = app.get_webview_window("ball") {
         if ball.is_visible().unwrap_or(true) {
+            hide_quick_window(app, false);
             let _ = ball.hide();
         } else {
             let _ = ball.show();
+            reassert_ball_overlay(app);
         }
     }
 }
@@ -376,9 +775,15 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 
 fn handle_menu_action(app: &AppHandle, id: &str) {
     match id {
-        "open_main" => open_main_window(app, None),
+        "open_main" => {
+            hide_quick_window(app, false);
+            open_main_window(app, None);
+        }
         "quick_copy" => show_quick_window(app),
-        "open_settings" => open_main_window(app, Some("#/settings")),
+        "open_settings" => {
+            hide_quick_window(app, false);
+            open_main_window(app, Some("#/settings"));
+        }
         "toggle_ball" => toggle_ball_visibility(app),
         "quit" => {
             let state = app.state::<BallState>();
@@ -397,27 +802,87 @@ fn ball_toggle_quick(app: AppHandle) {
 
 #[tauri::command]
 fn ball_hide_quick(app: AppHandle) {
-    hide_quick_window(&app);
+    hide_quick_window(&app, true);
+}
+
+#[tauri::command]
+fn ball_prepare_drag(app: AppHandle) {
+    if let Some(quick) = app.get_webview_window("quick") {
+        if quick.is_visible().unwrap_or(false) {
+            hide_quick_window(&app, false);
+        }
+    }
+}
+
+#[tauri::command]
+fn ball_set_quick_stage(app: AppHandle, stage: String) -> QuickLayoutPayload {
+    let next_stage = QuickStage::from_str(&stage);
+    let state = app.state::<BallState>();
+    if let Ok(mut guard) = state.quick_stage.lock() {
+        *guard = next_stage;
+    }
+
+    suppress_blur_for(&app, BLUR_SUPPRESS_RESIZE_MS);
+
+    let geom = compute_quick_geometry_for_app(&app, next_stage);
+    if let Ok(mut layout) = state.quick_layout.lock() {
+        *layout = geom.layout.clone();
+    }
+
+    if let Some(quick) = app.get_webview_window("quick") {
+        apply_quick_frame(&quick, geom.rect);
+        #[cfg(target_os = "macos")]
+        macos::apply_macos_overlay(&quick, MACOS_QUICK_LEVEL, true);
+        #[cfg(not(target_os = "macos"))]
+        let _ = quick.set_always_on_top(true);
+
+        let _ = app.emit_to("quick", "ball:quick-layout", geom.layout.clone());
+    }
+
+    geom.layout
+}
+
+#[tauri::command]
+fn ball_get_quick_layout(app: AppHandle) -> QuickLayoutPayload {
+    let state = app.state::<BallState>();
+    let current_stage = state
+        .quick_stage
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(QuickStage::List);
+    let geom = compute_quick_geometry_for_app(&app, current_stage);
+    if let Ok(mut layout) = state.quick_layout.lock() {
+        *layout = geom.layout.clone();
+    }
+    geom.layout
 }
 
 #[tauri::command]
 fn ball_open_main(app: AppHandle) {
-    hide_quick_window(&app);
+    hide_quick_window(&app, false);
     open_main_window(&app, None);
 }
 
 #[tauri::command]
 fn ball_open_settings(app: AppHandle) {
-    hide_quick_window(&app);
+    hide_quick_window(&app, false);
     open_main_window(&app, Some("#/settings"));
 }
 
 #[tauri::command]
-fn ball_notify_copied(app: AppHandle) {
+fn ball_notify_copied(
+    app: AppHandle,
+    _text: Option<String>,
+    _playbook_id: Option<String>,
+    _node_id: Option<String>,
+    pinned: Option<bool>,
+) {
     let state = app.state::<BallState>();
+    let _ = app.emit_to("ball", "ball:copied-pulse", ());
     let _ = app.emit_to("ball", "ball:copied", ());
-    if !state.pinned.load(Ordering::SeqCst) {
-        hide_quick_window(&app);
+    let keep_open = pinned.unwrap_or_else(|| state.pinned.load(Ordering::SeqCst));
+    if !keep_open {
+        hide_quick_window(&app, true);
     }
 }
 
@@ -465,10 +930,19 @@ pub fn run() {
             pid_file,
             pinned: AtomicBool::new(false),
             exiting: AtomicBool::new(false),
+            quick_stage: Mutex::new(QuickStage::List),
+            quick_layout: Mutex::new(QuickLayoutPayload::default()),
+            blur_suppress_until: Mutex::new(None),
+            last_blur_hide_at: Mutex::new(None),
+            prev_app_pid: Mutex::new(None),
+            last_ball_pos: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             ball_toggle_quick,
             ball_hide_quick,
+            ball_prepare_drag,
+            ball_set_quick_stage,
+            ball_get_quick_layout,
             ball_open_main,
             ball_open_settings,
             ball_notify_copied,
@@ -482,9 +956,15 @@ pub fn run() {
             match event {
                 WindowEvent::Focused(false) if label == "quick" => {
                     let app = window.app_handle();
+                    if is_blur_suppressed(app) || !window.is_visible().unwrap_or(false) {
+                        return;
+                    }
                     let state = app.state::<BallState>();
                     if !state.pinned.load(Ordering::SeqCst) {
-                        let _ = window.hide();
+                        if let Ok(mut guard) = state.last_blur_hide_at.lock() {
+                            *guard = Some(Instant::now());
+                        }
+                        hide_quick_window(app, false);
                     }
                 }
                 WindowEvent::CloseRequested { api, .. } if label == "main" || label == "quick" => {
@@ -492,7 +972,11 @@ pub fn run() {
                     let state = app.state::<BallState>();
                     if !state.exiting.load(Ordering::SeqCst) {
                         api.prevent_close();
-                        let _ = window.hide();
+                        if label == "quick" {
+                            hide_quick_window(app, true);
+                        } else {
+                            let _ = window.hide();
+                        }
                     }
                 }
                 _ => {}
@@ -510,7 +994,8 @@ pub fn run() {
                 write_pid_file(&state.pid_file);
             }
 
-            position_ball_initial(handle);
+            let _ball = create_ball_window(handle);
+            let _quick = ensure_quick_window(handle);
 
             let tray_menu = build_app_menu(handle)?;
             let mut tray_builder = TrayIconBuilder::with_id("moyu-ball-tray")

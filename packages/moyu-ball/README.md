@@ -3,9 +3,12 @@
 Cross-platform floating-ball companion (`macOS`, `Windows`, `Linux`) for **agy-moyu**.
 
 ## Interaction Model
-- **Single-click orb** (or `Alt+P` / `⌥P`): opens compact quick-copy panel (`<hubUrl>/studio/pstack/?mode=quick&shell=tauri`). Clicking any Playbook flowchart node copies a concise paste-ready Prompt and auto-hides the panel, returning focus to your previous app.
+- **Zero-box transparent orb**: `38px` Obsidian Jewel orb centered in a `58×58` true-transparent canvas (no Dock / `Cmd+Tab` / taskbar entry; stays permanently above fullscreen Spaces on macOS via `LSUIElement`, `ActivationPolicy::Accessory`, `NSWindow` level `1000`, `CanJoinAllSpaces | Stationary | IgnoresCycle | FullScreenAuxiliary`, and `WKWebView` `_setDrawsBackground: NO`).
+- **2-Stage Progressive Cascade** (single-click orb or `Alt+P` / `⌥P`):
+  - **Stage 1**: opens only the compact Playbook Sidebar (`248×420` visual card inside `272×444` shadow-bleed canvas) directly below/above the orb.
+  - **Stage 2**: clicking a Playbook unfurls its Flowchart Detail Panel (`528×468` card, `808×492` total canvas) to the left or right depending on screen half. Clicking any flowchart node copies a concise paste-ready Prompt, pulses the orb emerald `✓`, and auto-hides while restoring focus to your previous app.
 - **Double-click orb** / **Right-click → 打开主界面**: opens full `moyu ui` (`<hubUrl>/`) inside a native desktop window (closing hides back to the orb).
-- **Drag orb**: moves smoothly across screen and snaps cleanly to the nearest left/right edge.
+- **Drag orb**: moves smoothly across screen and snaps magnetically to the nearest left/right `work_area` edge (`10px` visual margin).
 - **Tray & Context Menu**: `打开主界面`, `快速复制 Playbook`, `设置`, `显示/隐藏悬浮球`, `退出`.
 
 ## Hub URL & Shortcut Resolution

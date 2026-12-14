@@ -15,98 +15,123 @@
     body {
       margin: 0;
       padding: 0;
-      width: 56px;
-      height: 56px;
+      width: 58px;
+      height: 58px;
       overflow: hidden;
-      background: transparent;
+      background: transparent !important;
       display: flex;
       align-items: center;
       justify-content: center;
-    }
-
-    .orb-shell {
-      position: relative;
-      width: 52px;
-      height: 52px;
-      border-radius: 999px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .orb-drag-rim {
-      position: absolute;
-      inset: 0;
-      border-radius: 999px;
     }
 
     .orb-btn {
       position: relative;
-      width: 50px;
-      height: 50px;
+      width: 38px;
+      height: 38px;
       border-radius: 999px;
-      border: 1px solid rgba(255, 255, 255, 0.34);
+      border: 0;
       padding: 0;
       cursor: pointer;
       outline: none;
       display: flex;
       align-items: center;
       justify-content: center;
-      background: linear-gradient(145deg, rgba(37, 99, 235, 0.94), rgba(29, 78, 216, 0.96));
+      background: radial-gradient(120% 120% at 30% 22%, #2E3340 0%, #1A1D26 52%, #101218 100%);
       box-shadow:
-        0 2px 10px rgba(15, 23, 42, 0.28),
-        inset 0 1px 1px rgba(255, 255, 255, 0.36);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease, background 180ms ease;
+        0 3px 7px rgba(0, 0, 0, 0.28),
+        0 1px 2px rgba(0, 0, 0, 0.18),
+        inset 0 1px 0.75px rgba(255, 255, 255, 0.24),
+        inset 0 -1px 1px rgba(0, 0, 0, 0.45),
+        0 0 0 0.75px rgba(255, 255, 255, 0.14),
+        0 0 0 1.25px rgba(0, 0, 0, 0.42);
+      opacity: 1;
+      transform: scale(1);
+      transition:
+        opacity 300ms ease,
+        transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 180ms ease;
     }
 
-    .orb-btn:hover {
-      transform: scale(1.04);
+    .orb-btn.idle {
+      opacity: 0.64;
+      transform: scale(1);
+    }
+
+    .orb-btn:hover,
+    .orb-btn.idle:hover {
+      opacity: 1;
+      transform: scale(1.05);
       box-shadow:
-        0 4px 14px rgba(37, 99, 235, 0.42),
-        inset 0 1px 1.5px rgba(255, 255, 255, 0.45);
+        0 4px 8px rgba(0, 0, 0, 0.34),
+        0 1px 2px rgba(0, 0, 0, 0.2),
+        inset 0 1px 0.75px rgba(255, 255, 255, 0.28),
+        inset 0 -1px 1px rgba(0, 0, 0, 0.48),
+        0 0 0 0.75px rgba(255, 255, 255, 0.2),
+        0 0 0 1.25px rgba(0, 0, 0, 0.46);
     }
 
     .orb-btn:active {
-      transform: scale(0.95);
+      opacity: 1;
+      transform: scale(0.96);
     }
 
-    .orb-btn.copied {
-      background: linear-gradient(145deg, rgba(22, 163, 74, 0.96), rgba(21, 128, 61, 0.98));
-      animation: orb-copy-pulse 420ms ease-out;
+    .orb-btn.quick-open,
+    .orb-btn.quick-open.idle {
+      opacity: 1;
+      box-shadow:
+        0 3px 7px rgba(0, 0, 0, 0.3),
+        0 1px 2px rgba(0, 0, 0, 0.18),
+        inset 0 1px 0.75px rgba(255, 255, 255, 0.24),
+        inset 0 -1px 1px rgba(0, 0, 0, 0.45),
+        0 0 0 1.25px rgba(129, 140, 248, 0.85),
+        0 0 0 2.2px rgba(16, 18, 24, 0.45);
     }
 
-    @keyframes orb-copy-pulse {
+    .orb-btn.copied,
+    .orb-btn.copied.idle {
+      opacity: 1;
+      animation: orb-emerald-pulse 650ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @keyframes orb-emerald-pulse {
       0% {
-        transform: scale(0.94);
-        box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.55);
+        transform: scale(0.95);
+        box-shadow:
+          0 3px 7px rgba(0, 0, 0, 0.28),
+          inset 0 1px 0.75px rgba(255, 255, 255, 0.24),
+          0 0 0 0 rgba(52, 211, 153, 0.68);
       }
-      70% {
+      55% {
         transform: scale(1.06);
-        box-shadow: 0 0 0 6px rgba(34, 197, 94, 0);
+        box-shadow:
+          0 3px 7px rgba(0, 0, 0, 0.28),
+          inset 0 1px 0.75px rgba(255, 255, 255, 0.24),
+          0 0 0 5px rgba(52, 211, 153, 0);
       }
       100% {
         transform: scale(1);
-        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.28);
+        box-shadow:
+          0 3px 7px rgba(0, 0, 0, 0.28),
+          0 1px 2px rgba(0, 0, 0, 0.18),
+          inset 0 1px 0.75px rgba(255, 255, 255, 0.24),
+          inset 0 -1px 1px rgba(0, 0, 0, 0.45),
+          0 0 0 0.75px rgba(255, 255, 255, 0.14),
+          0 0 0 1.25px rgba(0, 0, 0, 0.42);
       }
     }
 
-    .orb-glyph {
-      width: 26px;
-      height: 26px;
+    .orb-glyph,
+    .orb-check {
+      width: 16px;
+      height: 16px;
       pointer-events: none;
       transition: opacity 120ms ease, transform 120ms ease;
     }
 
     .orb-check {
       position: absolute;
-      width: 22px;
-      height: 22px;
       opacity: 0;
       transform: scale(0.7);
-      pointer-events: none;
-      transition: opacity 120ms ease, transform 120ms ease;
     }
 
     .orb-btn.copied .orb-glyph {
@@ -121,26 +146,23 @@
   </style>
 </head>
 <body>
-  <div class="orb-shell">
-    <div class="orb-drag-rim" data-tauri-drag-region aria-hidden="true"></div>
-    <button
-      id="orb-btn"
-      class="orb-btn"
-      type="button"
-      title="单击：快速复制 Playbook (⌥P) · 双击：打开主界面 · 右键：菜单"
-      aria-label="Moyu Ball 悬浮球"
-    >
-      <svg class="orb-glyph" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-        <path d="M8.5 10.2L14 20.2M19.5 10.2L14 20.2" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round"/>
-        <circle cx="8.5" cy="9.5" r="2.9" fill="#ffffff"/>
-        <circle cx="19.5" cy="9.5" r="2.9" fill="#ffffff"/>
-        <circle cx="14" cy="20.2" r="3.3" fill="#ffffff"/>
-      </svg>
-      <svg class="orb-check" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M5 12.5l4.6 4.6L19 7.8"/>
-      </svg>
-    </button>
-  </div>
+  <button
+    id="orb-btn"
+    class="orb-btn"
+    type="button"
+    title="单击：打开 Playbooks · 双击：打开主界面 · 右键：菜单"
+    aria-label="Moyu Ball 悬浮球"
+  >
+    <svg class="orb-glyph" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M4.6 5.2L8 11.4M11.4 5.2L8 11.4" stroke="#ECEFF6" stroke-width="1.35" stroke-linecap="round"/>
+      <circle cx="4.6" cy="4.7" r="1.75" fill="#ECEFF6"/>
+      <circle cx="11.4" cy="4.7" r="1.75" fill="#ECEFF6"/>
+      <circle cx="8" cy="11.6" r="2.05" fill="#818CF8"/>
+    </svg>
+    <svg class="orb-check" viewBox="0 0 16 16" fill="none" stroke="#34D399" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M3.2 8.4l3.1 3.1L12.8 4.6"/>
+    </svg>
+  </button>
 
   <script>
     (function () {
@@ -161,17 +183,76 @@
         return invoke('plugin:window|start_dragging');
       };
 
-      const DRAG_THRESHOLD_PX = 5;
-      const SINGLE_CLICK_DELAY_MS = 230;
+      const DRAG_THRESHOLD_PX = 4;
+      const SINGLE_CLICK_DELAY_MS = 175;
+      const IDLE_DELAY_MS = 3200;
+
       let pointerDown = false;
       let didDrag = false;
+      let hovered = false;
+      let quickOpen = false;
       let startX = 0;
       let startY = 0;
       let clickTimer = null;
       let pulseTimer = null;
+      let idleTimer = null;
+
+      function wakeOrb() {
+        orb.classList.remove('idle');
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = null;
+        }
+      }
+
+      function scheduleIdle() {
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = null;
+        }
+        if (quickOpen || hovered || pointerDown) return;
+        idleTimer = setTimeout(() => {
+          if (!quickOpen && !hovered && !pointerDown) {
+            orb.classList.add('idle');
+          }
+        }, IDLE_DELAY_MS);
+      }
+
+      function triggerCopiedPulse() {
+        wakeOrb();
+        orb.classList.remove('copied');
+        void orb.offsetWidth;
+        orb.classList.add('copied');
+        clearTimeout(pulseTimer);
+        pulseTimer = setTimeout(() => {
+          orb.classList.remove('copied');
+          scheduleIdle();
+        }, 720);
+      }
+
+      function setQuickVisibility(visible) {
+        quickOpen = Boolean(visible);
+        orb.classList.toggle('quick-open', quickOpen);
+        if (quickOpen) {
+          wakeOrb();
+        } else {
+          scheduleIdle();
+        }
+      }
+
+      orb.addEventListener('pointerenter', () => {
+        hovered = true;
+        wakeOrb();
+      });
+
+      orb.addEventListener('pointerleave', () => {
+        hovered = false;
+        scheduleIdle();
+      });
 
       orb.addEventListener('pointerdown', (e) => {
         if (e.button !== 0) return;
+        wakeOrb();
         pointerDown = true;
         didDrag = false;
         startX = e.screenX;
@@ -188,20 +269,29 @@
             clearTimeout(clickTimer);
             clickTimer = null;
           }
+          if (quickOpen) {
+            void invoke('ball_prepare_drag');
+          }
           Promise.resolve(startWindowDrag())
             .catch(() => {})
             .finally(() => {
-              invoke('ball_snap_edge');
+              didDrag = false;
+              pointerDown = false;
+              void invoke('ball_snap_edge');
+              scheduleIdle();
             });
         }
       });
 
       window.addEventListener('pointerup', () => {
         pointerDown = false;
+        scheduleIdle();
       });
 
       window.addEventListener('pointercancel', () => {
         pointerDown = false;
+        didDrag = false;
+        scheduleIdle();
       });
 
       orb.addEventListener('click', (e) => {
@@ -213,7 +303,7 @@
         if (clickTimer) clearTimeout(clickTimer);
         clickTimer = setTimeout(() => {
           clickTimer = null;
-          invoke('ball_toggle_quick');
+          void invoke('ball_toggle_quick');
         }, SINGLE_CLICK_DELAY_MS);
       });
 
@@ -227,7 +317,7 @@
           didDrag = false;
           return;
         }
-        invoke('ball_open_main');
+        void invoke('ball_open_main');
       });
 
       orb.addEventListener('contextmenu', (e) => {
@@ -236,19 +326,23 @@
           clearTimeout(clickTimer);
           clickTimer = null;
         }
-        invoke('ball_show_menu');
+        void invoke('ball_show_menu');
       });
 
       const listen = window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen;
       if (typeof listen === 'function') {
-        listen('ball:copied', () => {
-          orb.classList.remove('copied');
-          void orb.offsetWidth;
-          orb.classList.add('copied');
-          clearTimeout(pulseTimer);
-          pulseTimer = setTimeout(() => orb.classList.remove('copied'), 1200);
-        }).catch(() => {});
+        listen('ball:copied-pulse', triggerCopiedPulse).catch(() => {});
+        listen('ball:copied', triggerCopiedPulse).catch(() => {});
+        listen('ball:quick-visibility', (ev) => setQuickVisibility(Boolean(ev && ev.payload))).catch(() => {});
       }
+
+      window.addEventListener('message', (ev) => {
+        if (!ev || !ev.data) return;
+        if (ev.data.type === 'ball:copied-pulse') triggerCopiedPulse();
+        else if (ev.data.type === 'ball:quick-visibility') setQuickVisibility(Boolean(ev.data.visible));
+      });
+
+      scheduleIdle();
     })();
   </script>
 </body>
