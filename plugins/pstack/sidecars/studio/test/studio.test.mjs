@@ -15,7 +15,12 @@ import {
 } from '../backend/plugin-updater.mjs';
 import { checkWorkspaceHealth } from '../backend/workspace-health.mjs';
 import { composePrompt, composeQuickNodePrompt, composeQuickPlaybookPrompt } from '../shared/prompt-composer.mjs';
-import { layoutFlowchart, renderFlowchartSvg, toMermaidCode } from '../shared/flowchart-svg.mjs';
+import {
+  computeFlowchartPlacement,
+  layoutFlowchart,
+  renderFlowchartSvg,
+  toMermaidCode,
+} from '../shared/flowchart-svg.mjs';
 import {
   extractUserGoalFromMarkdown,
   markdownToWysiwygHtml,
@@ -981,4 +986,55 @@ test('flowchart SVG scales typography & box geometry cleanly from 12px to 22px (
     const svg18 = renderFlowchartSvg(pb.graph, { fontSize: 18 });
     assert.match(svg18, new RegExp(`width="${l18.width}" height="${l18.height}"`));
   }
+});
+
+test('readable flowchart placement stays strictly 100% (1:1) and html-brief/bug-fix fit 600px Stage 2 card', () => {
+  const catalog = buildCatalog(DEFAULT_PLUGIN_ROOT);
+  const htmlBrief = catalog.playbooks.find((p) => p.id === 'html-brief');
+  const bugFix = catalog.playbooks.find((p) => p.id === 'bug-fix');
+  assert.ok(htmlBrief && bugFix);
+
+  const lHtml = layoutFlowchart(htmlBrief.graph, { fontSize: 14 });
+  const lBug = layoutFlowchart(bugFix.graph, { fontSize: 14 });
+  assert.ok(lHtml.width <= 600, `html-brief width ${lHtml.width} exceeds 600px Stage 2 detail card`);
+  assert.ok(lBug.width <= 600, `bug-fix width ${lBug.width} exceeds 600px Stage 2 detail card`);
+
+  const readableNarrow = computeFlowchartPlacement({
+    mode: 'readable',
+    viewportW: 540,
+    viewportH: 480,
+    svgW: 650,
+    svgH: 1200,
+  });
+  assert.equal(readableNarrow.zoom, 1);
+  assert.equal(readableNarrow.panX, Math.round((540 - 650) / 2));
+  assert.equal(readableNarrow.panY, 16);
+
+  const readableWide = computeFlowchartPlacement({
+    mode: 'readable',
+    viewportW: 590,
+    viewportH: 500,
+    svgW: lHtml.width,
+    svgH: lHtml.height,
+  });
+  assert.equal(readableWide.zoom, 1);
+  assert.equal(readableWide.panX, Math.round((590 - lHtml.width) / 2));
+  assert.equal(readableWide.panY, 16);
+
+  const fitPlacement = computeFlowchartPlacement({
+    mode: 'fit',
+    viewportW: 540,
+    viewportH: 480,
+    svgW: 650,
+    svgH: 1200,
+  });
+  assert.ok(fitPlacement.zoom < 1 && fitPlacement.zoom > 0.2);
+
+  const appSource = readFileSync(join(DEFAULT_PLUGIN_ROOT, 'sidecars/studio/frontend/app.js'), 'utf-8');
+  assert.match(appSource, /computeFlowchartPlacement/);
+  assert.match(appSource, /get_desktop_display/);
+  assert.match(appSource, /set_desktop_ui_scale/);
+  assert.match(appSource, /ball:display-changed/);
+  assert.match(appSource, /moyu:display-changed/);
+  assert.doesNotMatch(appSource, /[\u{1F300}-\u{1FAFF}]/u);
 });

@@ -24,6 +24,7 @@ const STARTUP_CHECK_DELAY_SECS: u64 = 20;
 const BACKGROUND_CHECK_INTERVAL_SECS: u64 = 30 * 60;
 
 static UPDATE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static HUB_SYNC_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 struct UpdateInFlightGuard;
 
@@ -161,6 +162,231 @@ pub fn should_apply_update(build_commit: &str, manifest_commit: &str, force_chec
         return false;
     }
     !bc.eq_ignore_ascii_case(mc)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HubHealthProbe {
+    Healthy { commit: Option<String> },
+    MissingEndpoint,
+    Unreachable,
+}
+
+pub fn is_local_hub_url(hub_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(hub_url.trim()) else {
+        return false;
+    };
+    matches!(
+        parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+        Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+    )
+}
+
+pub fn hub_needs_sync(build_commit: &str, health_commit: Option<&str>) -> bool {
+    let bc = build_commit.trim();
+    if bc.is_empty() || bc.eq_ignore_ascii_case("dev") {
+        return false;
+    }
+    let Some(raw_hc) = health_commit else {
+        return true;
+    };
+    let hc = raw_hc.trim();
+    if hc.is_empty() {
+        return true;
+    }
+    let bc_low = bc.to_ascii_lowercase();
+    let hc_low = hc.to_ascii_lowercase();
+    if bc_low == hc_low {
+        return false;
+    }
+    if bc_low.len() >= 7
+        && hc_low.len() >= 7
+        && (bc_low.starts_with(&hc_low) || hc_low.starts_with(&bc_low))
+    {
+        return false;
+    }
+    true
+}
+
+pub fn find_moyu_cli(home_dir: &Path) -> Option<PathBuf> {
+    if let Ok(raw) = std::env::var("MOYU_CLI_BIN") {
+        let p = PathBuf::from(raw.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    let bin_names: &[&str] = &["moyu.cmd", "moyu.exe", "moyu"];
+    #[cfg(not(target_os = "windows"))]
+    let bin_names: &[&str] = &["moyu"];
+
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            for name in bin_names {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    let mut fallbacks = vec![home_dir.join(".local").join("bin").join("moyu")];
+    #[cfg(not(target_os = "windows"))]
+    {
+        fallbacks.push(PathBuf::from("/usr/local/bin/moyu"));
+        fallbacks.push(PathBuf::from("/opt/homebrew/bin/moyu"));
+    }
+    fallbacks.into_iter().find(|p| p.is_file())
+}
+
+pub fn probe_local_hub_health(hub_url: &str, timeout: Duration) -> HubHealthProbe {
+    let clean = hub_url.trim().trim_end_matches('/');
+    if clean.is_empty() {
+        return HubHealthProbe::Unreachable;
+    }
+    let url = format!("{clean}/api/health");
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(timeout)
+        .timeout(timeout)
+        .build();
+    match agent
+        .get(&url)
+        .set("Accept", "application/json")
+        .set("User-Agent", "moyu-desktop-updater")
+        .call()
+    {
+        Ok(resp) => {
+            let commit = resp
+                .into_json::<serde_json::Value>()
+                .ok()
+                .and_then(|val| {
+                    val.get("commit")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| val.get("shortCommit").and_then(|v| v.as_str()))
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                });
+            HubHealthProbe::Healthy { commit }
+        }
+        Err(ureq::Error::Status(404, _)) => HubHealthProbe::MissingEndpoint,
+        Err(_) => HubHealthProbe::Unreachable,
+    }
+}
+
+fn check_hub_reachable(hub_url: &str) -> bool {
+    match probe_local_hub_health(hub_url, Duration::from_secs(1)) {
+        HubHealthProbe::Healthy { .. } => true,
+        HubHealthProbe::MissingEndpoint => {
+            let clean = hub_url.trim().trim_end_matches('/');
+            let agent = ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(1))
+                .timeout(Duration::from_secs(1))
+                .build();
+            agent.get(&format!("{clean}/api/vaults")).call().is_ok()
+        }
+        HubHealthProbe::Unreachable => false,
+    }
+}
+
+struct HubSyncGuard;
+
+impl HubSyncGuard {
+    fn try_acquire() -> Option<Self> {
+        if HUB_SYNC_IN_PROGRESS
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            Some(Self)
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for HubSyncGuard {
+    fn drop(&mut self) {
+        HUB_SYNC_IN_PROGRESS.store(false, Ordering::SeqCst);
+    }
+}
+
+pub(crate) fn sync_local_hub_if_needed(app: &AppHandle, hub_url: &str) {
+    if !is_local_hub_url(hub_url) {
+        return;
+    }
+    if BUILD_COMMIT.trim().is_empty() || BUILD_COMMIT.eq_ignore_ascii_case("dev") {
+        return;
+    }
+    let Some(_guard) = HubSyncGuard::try_acquire() else {
+        return;
+    };
+
+    let probe = probe_local_hub_health(hub_url, Duration::from_secs(2));
+    let needs_sync = match probe {
+        HubHealthProbe::Unreachable => false,
+        HubHealthProbe::MissingEndpoint => true,
+        HubHealthProbe::Healthy { commit } => hub_needs_sync(BUILD_COMMIT, commit.as_deref()),
+    };
+    if !needs_sync {
+        return;
+    }
+
+    let Some(cli_bin) = find_moyu_cli(&home_dir_path()) else {
+        eprintln!("[moyu] Hub sync needed, but local `moyu` CLI was not found on PATH.");
+        return;
+    };
+
+    eprintln!(
+        "[moyu] Local Hub at {hub_url} differs from desktop build {}; running `{} update --no-ball`...",
+        &BUILD_COMMIT[..BUILD_COMMIT.len().min(7)],
+        cli_bin.display()
+    );
+
+    let mut cmd = Command::new(&cli_bin);
+    cmd.args(["update", "--no-ball", "--force"])
+        .env("MOYU_HOME", resolve_moyu_home())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    match cmd.output() {
+        Ok(out) if !out.status.success() => {
+            let err_txt = String::from_utf8_lossy(&out.stderr);
+            eprintln!(
+                "[moyu] Local Hub sync exited with {}: {}",
+                out.status,
+                err_txt.trim()
+            );
+        }
+        Err(err) => {
+            eprintln!("[moyu] Failed to invoke local Hub sync: {err}");
+            return;
+        }
+        Ok(_) => {}
+    }
+
+    for _ in 0..20 {
+        if check_hub_reachable(hub_url) {
+            let app_main = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(quick) = app_main.get_webview_window("quick") {
+                    let _ = quick.eval("window.location.reload();");
+                }
+                if let Some(main_win) = app_main.get_webview_window("main") {
+                    let _ = main_win.eval("window.location.reload();");
+                }
+            });
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
 }
 
 fn fetch_manifest_from_url(url: &str, total_timeout: Duration) -> Result<DesktopManifest, String> {
@@ -713,6 +939,7 @@ fn run_update_once(app: &AppHandle, manual: bool) {
             if manual {
                 eprintln!("[moyu] Updater: already up to date ({commit})");
             }
+            sync_local_hub_if_needed(app, &hub_url);
         }
         Ok(UpdateOutcome::Installed {
             binary_path,
@@ -738,6 +965,7 @@ fn run_update_once(app: &AppHandle, manual: bool) {
         }
         Err(err) => {
             eprintln!("[moyu] Updater warning: {err}");
+            sync_local_hub_if_needed(app, &hub_url);
         }
     }
 }
@@ -746,7 +974,15 @@ pub(crate) fn start_background_updater(app: AppHandle) {
     std::thread::Builder::new()
         .name("moyu-bg-updater".to_string())
         .spawn(move || {
-            std::thread::sleep(Duration::from_secs(STARTUP_CHECK_DELAY_SECS));
+            std::thread::sleep(Duration::from_secs(2));
+            if is_auto_update_enabled() {
+                let hub_url = {
+                    let state = app.state::<BallState>();
+                    state.hub_url.clone()
+                };
+                sync_local_hub_if_needed(&app, &hub_url);
+            }
+            std::thread::sleep(Duration::from_secs(STARTUP_CHECK_DELAY_SECS.saturating_sub(2)));
             loop {
                 if is_auto_update_enabled() {
                     run_update_once(&app, false);
@@ -769,8 +1005,9 @@ pub(crate) fn trigger_manual_update_check(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_desktop_entry, is_auto_update_enabled_with, perform_update_to_dir,
-        platform_key_for, should_apply_update, UpdateOutcome,
+        format_desktop_entry, hub_needs_sync, is_auto_update_enabled_with, is_local_hub_url,
+        perform_update_to_dir, platform_key_for, probe_local_hub_health, should_apply_update,
+        HubHealthProbe, UpdateOutcome,
     };
     use flate2::write::GzEncoder;
     use flate2::Compression;
@@ -1113,5 +1350,64 @@ mod tests {
         assert_eq!(fs::read(&bin).expect("read bundle binary"), payload);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn local_hub_sync_detection_and_health_probe() {
+        assert!(is_local_hub_url("http://127.0.0.1:3847"));
+        assert!(is_local_hub_url("http://localhost:3847"));
+        assert!(!is_local_hub_url("https://mac-mini.tail8ad092.ts.net:3847"));
+        assert!(!is_local_hub_url("http://192.168.1.50:3847"));
+
+        assert!(!hub_needs_sync("dev", None));
+        assert!(!hub_needs_sync("abcdef0123456789", Some("abcdef0123456789")));
+        assert!(!hub_needs_sync("abcdef0123456789", Some("abcdef0")));
+        assert!(hub_needs_sync("abcdef0123456789", None));
+        assert!(hub_needs_sync("abcdef0123456789", Some("1111111")));
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock health listener");
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            for idx in 0..3 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut req_buf = [0u8; 512];
+                    let _ = stream.read(&mut req_buf);
+                    let body = match idx {
+                        0 => r#"{"ok":true,"commit":"abc12"}"#,
+                        1 => r#"{"ok":true}"#,
+                        _ => "Not Found",
+                    };
+                    let resp = if idx == 2 {
+                        format!(
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        )
+                    };
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let base = format!("http://127.0.0.1:{port}");
+        assert_eq!(
+            probe_local_hub_health(&base, Duration::from_secs(2)),
+            HubHealthProbe::Healthy {
+                commit: Some("abc12".to_string())
+            }
+        );
+        assert_eq!(
+            probe_local_hub_health(&base, Duration::from_secs(2)),
+            HubHealthProbe::Healthy { commit: None }
+        );
+        assert_eq!(
+            probe_local_hub_health(&base, Duration::from_secs(2)),
+            HubHealthProbe::MissingEndpoint
+        );
+        let _ = handle.join();
     }
 }

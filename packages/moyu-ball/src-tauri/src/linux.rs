@@ -8,10 +8,10 @@ use gtk::prelude::*;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, WebviewWindow};
 
 use crate::{
-    clamp_stage2_size, emit_quick_layout, emit_quick_reset, handle_menu_action,
-    resolve_stage2_size, store_last_quick_rect, suppress_blur_for, BallState, QuickLayoutPayload,
-    QuickStage, BALL_WIN_SIZE, BLUR_SUPPRESS_RESIZE_MS, ORB_DIAMETER, ORB_INSET,
-    ORB_SNAP_THRESHOLD, QUICK_BLEED, QUICK_GAP, QUICK_H1, QUICK_W1,
+    current_effective_ui_scale, emit_quick_layout, emit_quick_reset, handle_menu_action,
+    resolve_stage2_size_scaled, store_last_quick_rect, suppress_blur_for, BallState,
+    QuickLayoutPayload, QuickStage, BALL_WIN_SIZE, BLUR_SUPPRESS_RESIZE_MS, ORB_DIAMETER,
+    ORB_INSET, ORB_SNAP_THRESHOLD, QUICK_BLEED, QUICK_GAP,
 };
 
 const BALL_SIZE_I32: i32 = BALL_WIN_SIZE as i32; // 58
@@ -19,10 +19,6 @@ const ORB_INSET_I32: i32 = ORB_INSET as i32; // 10
 const ORB_DIAMETER_I32: i32 = ORB_DIAMETER as i32; // 38
 const ORB_CENTER_OFFSET: i32 = BALL_SIZE_I32 / 2; // 29
 const ORB_SNAP_THRESHOLD_I32: i32 = ORB_SNAP_THRESHOLD as i32; // 44
-const QUICK_BLEED_I32: i32 = QUICK_BLEED as i32; // 12
-const QUICK_GAP_I32: i32 = QUICK_GAP as i32; // 8
-const QUICK_W1_I32: i32 = QUICK_W1 as i32; // 272
-const QUICK_H1_I32: i32 = QUICK_H1 as i32; // 444
 const EDGE_MARGIN_I32: i32 = 4;
 
 static DRAG_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -92,6 +88,29 @@ fn default_workarea() -> gdk::Rectangle {
     monitor
         .map(|m| m.workarea())
         .unwrap_or_else(fallback_workarea)
+}
+
+pub(crate) fn detect_recommended_linux_ui_scale(app: &AppHandle) -> f64 {
+    let app_handle = app.clone();
+    run_on_gtk_main_sync(app, move || {
+        let xft_dpi_raw = gtk::Settings::default().map(|settings| settings.gtk_xft_dpi());
+        let ball_pos = read_cached_ball_pos(&app_handle);
+        let (scale_factor, wa_width) = if let Some(display) = gdk::Display::default() {
+            let monitor = ball_pos
+                .and_then(|(bx, by)| display.monitor_at_point(bx + ORB_CENTER_OFFSET, by + ORB_CENTER_OFFSET))
+                .or_else(|| display.primary_monitor())
+                .or_else(|| display.monitor(0));
+            if let Some(m) = monitor {
+                (m.scale_factor(), m.workarea().width())
+            } else {
+                (1, 1440)
+            }
+        } else {
+            (1, 1440)
+        };
+        crate::display::compute_recommended_linux_ui_scale(xft_dpi_raw, scale_factor, wa_width)
+    })
+    .unwrap_or(1.0)
 }
 
 fn default_ball_coords(wa: gdk::Rectangle) -> (i32, i32) {
@@ -425,6 +444,13 @@ fn compute_linux_quick_geom(app: &AppHandle, stage: QuickStage) -> LinuxQuickGeo
         .and_then(|b| b.gtk_window().ok());
     let (ball_x, ball_y) = read_ball_pos_logical(app, ball_gtk.as_ref());
     let wa = workarea_for_point(ball_x + ORB_CENTER_OFFSET, ball_y + ORB_CENTER_OFFSET);
+    let scale = current_effective_ui_scale(app);
+    let (w1_f, h1_f) =
+        crate::display::scaled_stage1_size(scale, wa.width() as f64, wa.height() as f64);
+    let w1 = w1_f.round() as i32;
+    let h1 = h1_f.round() as i32;
+    let bleed = (QUICK_BLEED * scale).round() as i32;
+    let gap = (QUICK_GAP * scale).round() as i32;
 
     let side = if ball_x + ORB_CENTER_OFFSET > wa.x() + wa.width() / 2 {
         "left"
@@ -433,14 +459,14 @@ fn compute_linux_quick_geom(app: &AppHandle, stage: QuickStage) -> LinuxQuickGeo
     };
 
     let raw_x1 = if side == "left" {
-        ball_x + ORB_INSET_I32 + ORB_DIAMETER_I32 - (QUICK_W1_I32 - QUICK_BLEED_I32)
+        ball_x + ORB_INSET_I32 + ORB_DIAMETER_I32 - (w1 - bleed)
     } else {
-        ball_x + ORB_INSET_I32 - QUICK_BLEED_I32
+        ball_x + ORB_INSET_I32 - bleed
     };
     let stage1_x = clamp_i32(
         raw_x1,
         wa.x() + EDGE_MARGIN_I32,
-        wa.x() + wa.width() - QUICK_W1_I32 - EDGE_MARGIN_I32,
+        wa.x() + wa.width() - w1 - EDGE_MARGIN_I32,
     );
 
     let state = app.state::<BallState>();
@@ -459,13 +485,14 @@ fn compute_linux_quick_geom(app: &AppHandle, stage: QuickStage) -> LinuxQuickGeo
     };
 
     let (w, h, x) = match stage {
-        QuickStage::List => (QUICK_W1_I32, QUICK_H1_I32, stage1_x),
+        QuickStage::List => (w1, h1, stage1_x),
         QuickStage::Detail => {
-            let (w2_f, h2_f) = resolve_stage2_size(wa.width() as f64, wa.height() as f64);
+            let (w2_f, h2_f) =
+                resolve_stage2_size_scaled(wa.width() as f64, wa.height() as f64, scale);
             let w2 = w2_f.round() as i32;
             let h2 = h2_f.round() as i32;
             let raw_x2 = if side == "left" {
-                anchor_stage1_x + QUICK_W1_I32 - w2
+                anchor_stage1_x + w1 - w2
             } else {
                 anchor_stage1_x
             };
@@ -478,11 +505,11 @@ fn compute_linux_quick_geom(app: &AppHandle, stage: QuickStage) -> LinuxQuickGeo
         }
     };
 
-    let below_y = ball_y + ORB_INSET_I32 + ORB_DIAMETER_I32 + QUICK_GAP_I32 - QUICK_BLEED_I32;
+    let below_y = ball_y + ORB_INSET_I32 + ORB_DIAMETER_I32 + gap - bleed;
     let (anchor_v, raw_y) = if below_y + h <= wa.y() + wa.height() - EDGE_MARGIN_I32 {
         ("below", below_y)
     } else {
-        let above_y = ball_y + ORB_INSET_I32 - QUICK_GAP_I32 - (h - QUICK_BLEED_I32);
+        let above_y = ball_y + ORB_INSET_I32 - gap - (h - bleed);
         ("above", above_y)
     };
     let y = clamp_i32(
@@ -573,6 +600,8 @@ pub(crate) fn show_and_position_quick_linux(app: &AppHandle, quick: &WebviewWind
     let quick_win = quick.clone();
     run_on_gtk_main(app, move || {
         let gen = QUICK_GEOM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let scale = current_effective_ui_scale(&app_handle);
+        let _ = quick_win.set_zoom(scale);
         let geom = compute_linux_quick_geom(&app_handle, QuickStage::List);
         store_last_quick_rect(
             &app_handle,
@@ -781,8 +810,14 @@ pub(crate) fn resize_quick_window_linux(
         };
         let (cur_x, cur_y, cur_w, _cur_h) = current_linux_quick_rect(&app_handle, &quick_gtk);
         let wa = workarea_for_point(cur_x + cur_w / 2, cur_y + 20);
-        let (w_f, h_f) =
-            clamp_stage2_size(width, height, wa.width() as f64, wa.height() as f64);
+        let scale = current_effective_ui_scale(&app_handle);
+        let (w_f, h_f) = crate::display::scaled_stage2_size(
+            width,
+            height,
+            scale,
+            wa.width() as f64,
+            wa.height() as f64,
+        );
         let new_w = w_f.round() as i32;
         let new_h = h_f.round() as i32;
         let raw_x = if anchor_right {
@@ -855,6 +890,57 @@ pub(crate) fn popup_ball_context_menu(app: &AppHandle) {
             handle_menu_action(&app_settings, "open_settings");
         });
         menu.append(&item_settings);
+
+        let disp = crate::current_display_status(&app_handle);
+        let eff_pct = (disp.effective_scale * 100.0).round() as i32;
+        let auto_pct = (disp.auto_detected_scale * 100.0).round() as i32;
+        let scale_parent = gtk::MenuItem::with_label(&format!("界面缩放 ({eff_pct}%)"));
+        let scale_submenu = gtk::Menu::new();
+
+        let auto_prefix = if disp.is_auto { "✓ " } else { "" };
+        let item_scale_auto =
+            gtk::MenuItem::with_label(&format!("{auto_prefix}自动推荐 ({auto_pct}%)"));
+        let app_sauto = app_handle.clone();
+        item_scale_auto.connect_activate(move |_| {
+            handle_menu_action(&app_sauto, "scale_auto");
+        });
+        scale_submenu.append(&item_scale_auto);
+        scale_submenu.append(&gtk::SeparatorMenuItem::new());
+
+        let item_scale_up = gtk::MenuItem::with_label("界面放大 (+10%)");
+        let app_sup = app_handle.clone();
+        item_scale_up.connect_activate(move |_| {
+            handle_menu_action(&app_sup, "scale_up");
+        });
+        scale_submenu.append(&item_scale_up);
+
+        let item_scale_down = gtk::MenuItem::with_label("界面缩小 (-10%)");
+        let app_sdown = app_handle.clone();
+        item_scale_down.connect_activate(move |_| {
+            handle_menu_action(&app_sdown, "scale_down");
+        });
+        scale_submenu.append(&item_scale_down);
+        scale_submenu.append(&gtk::SeparatorMenuItem::new());
+
+        for (action_id, preset_val, label) in [
+            ("scale_100", 1.0_f64, "100%"),
+            ("scale_115", 1.15_f64, "115%"),
+            ("scale_125", 1.25_f64, "125%"),
+            ("scale_150", 1.5_f64, "150%"),
+            ("scale_175", 1.75_f64, "175%"),
+        ] {
+            let checked = !disp.is_auto && (disp.effective_scale - preset_val).abs() < 0.01;
+            let item =
+                gtk::MenuItem::with_label(&format!("{}{}", if checked { "✓ " } else { "" }, label));
+            let app_preset = app_handle.clone();
+            item.connect_activate(move |_| {
+                handle_menu_action(&app_preset, action_id);
+            });
+            scale_submenu.append(&item);
+        }
+
+        scale_parent.set_submenu(Some(&scale_submenu));
+        menu.append(&scale_parent);
 
         let item_update = gtk::MenuItem::with_label("检查更新");
         let app_update = app_handle.clone();

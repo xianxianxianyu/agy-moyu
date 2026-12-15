@@ -249,7 +249,30 @@ cat >"$BALL_DIR/installed-build.json.tmp" <<EOF
 EOF
 mv -f "$BALL_DIR/installed-build.json.tmp" "$BALL_DIR/installed-build.json"
 
+sync_local_cli_hub() {
+  _moyu_cli="${MOYU_CLI_BIN:-}"
+  if [ -n "$_moyu_cli" ] && [ -x "$_moyu_cli" ]; then
+    :
+  elif command -v moyu >/dev/null 2>&1; then
+    _moyu_cli="$(command -v moyu)"
+  elif [ -x "$HOME/.local/bin/moyu" ]; then
+    _moyu_cli="$HOME/.local/bin/moyu"
+  elif [ -x "/usr/local/bin/moyu" ]; then
+    _moyu_cli="/usr/local/bin/moyu"
+  else
+    _moyu_cli=""
+  fi
+
+  if [ -n "$_moyu_cli" ]; then
+    log "Syncing local moyu CLI & Hub via $_moyu_cli update --no-ball..."
+    if ! MOYU_HOME="$MOYU_HOME_DIR" "$_moyu_cli" update --no-ball >/dev/null 2>&1; then
+      warn "Local moyu CLI/Hub sync skipped or failed; continuing desktop launch."
+    fi
+  fi
+}
+
 if [ "$NO_START" != "1" ]; then
+  sync_local_cli_hub
   mkdir -p "$MOYU_HOME_DIR/logs"
   if [ "$OS_KEY" = "linux" ]; then
     if [ -n "${DISPLAY:-}" ] && [ -z "${MOYU_FORCE_WAYLAND:-}" ]; then
@@ -262,6 +285,8 @@ if [ "$NO_START" != "1" ]; then
   else
     MOYU_HOME="$MOYU_HOME_DIR" nohup "$FINAL_BIN" >"$MOYU_HOME_DIR/logs/ball.log" 2>&1 &
   fi
+elif [ "${MOYU_DESKTOP_FORCE_HUB_SYNC:-0}" = "1" ]; then
+  sync_local_cli_hub
 fi
 
 log "Installed moyu v${MANIFEST_VERSION} (${SHORT_COMMIT}) -> $FINAL_BIN"

@@ -3,7 +3,7 @@
  * Safe auto-update kernel, OS periodic updater daemon & zero-latency CLI background hook (`moyu update`).
  *
  * Subcommands:
- *   moyu update [--check] [--force] [--background] [--no-restart] [--json]
+ *   moyu update [--check] [--force] [--background] [--no-restart] [--no-ball] [--json]
  *   moyu update auto enable [--interval 1h|6h|24h|<seconds>] [--service-dir <dir>] [--dry-run] [--json]
  *   moyu update auto disable [--service-dir <dir>] [--dry-run] [--json]
  *   moyu update auto config [--enabled true|false] [--interval 1h|6h|24h|<seconds>] [--json]
@@ -687,6 +687,7 @@ export async function runSafeUpdate({
   background = false,
   checkOnly = false,
   noRestart = false,
+  noBall = false,
   env = process.env,
   platform = process.platform,
   homeDir = '',
@@ -770,16 +771,18 @@ export async function runSafeUpdate({
             env,
             fetchImpl,
           });
-          const desktopUpdate = await syncDesktopBallOnUpdate({
-            checkOnly: true,
-            force,
-            noRestart: true,
-            env,
-            platform,
-            repoRoot: resolvedRepoRoot,
-            fetchImpl,
-            logPath: paths.logPath,
-          });
+          const desktopUpdate = noBall
+            ? null
+            : await syncDesktopBallOnUpdate({
+                checkOnly: true,
+                force,
+                noRestart: true,
+                env,
+                platform,
+                repoRoot: resolvedRepoRoot,
+                fetchImpl,
+                logPath: paths.logPath,
+              });
           if (gh.ok) {
             const state = persist({
               lastCheckAt: nowIso,
@@ -1038,16 +1041,18 @@ export async function runSafeUpdate({
         serviceRestarted: false,
       });
       appendUpdaterLog(paths.logPath, 'INFO', `up-to-date: ${branch}@${currentSha}`);
-      const desktopUpdate = await syncDesktopBallOnUpdate({
-        checkOnly,
-        force,
-        noRestart,
-        env,
-        platform,
-        repoRoot: resolvedRepoRoot,
-        fetchImpl,
-        logPath: paths.logPath,
-      });
+      const desktopUpdate = noBall
+        ? null
+        : await syncDesktopBallOnUpdate({
+            checkOnly,
+            force,
+            noRestart,
+            env,
+            platform,
+            repoRoot: resolvedRepoRoot,
+            fetchImpl,
+            logPath: paths.logPath,
+          });
       return {
         ok: true,
         status: 'up-to-date',
@@ -1092,16 +1097,18 @@ export async function runSafeUpdate({
         'INFO',
         `behind: ${currentSha} -> ${remoteSha} (${behind} commit(s) behind)`
       );
-      const desktopUpdate = await syncDesktopBallOnUpdate({
-        checkOnly: true,
-        force,
-        noRestart: true,
-        env,
-        platform,
-        repoRoot: resolvedRepoRoot,
-        fetchImpl,
-        logPath: paths.logPath,
-      });
+      const desktopUpdate = noBall
+        ? null
+        : await syncDesktopBallOnUpdate({
+            checkOnly: true,
+            force,
+            noRestart: true,
+            env,
+            platform,
+            repoRoot: resolvedRepoRoot,
+            fetchImpl,
+            logPath: paths.logPath,
+          });
       return {
         ok: true,
         status: 'behind',
@@ -1245,16 +1252,18 @@ export async function runSafeUpdate({
       'INFO',
       `updated: ${prevSha} -> ${newSha} (${behind} commit(s), serviceRestarted=${serviceRestarted})`
     );
-    const desktopUpdate = await syncDesktopBallOnUpdate({
-      checkOnly: false,
-      force,
-      noRestart,
-      env,
-      platform,
-      repoRoot: resolvedRepoRoot,
-      fetchImpl,
-      logPath: paths.logPath,
-    });
+    const desktopUpdate = noBall
+      ? null
+      : await syncDesktopBallOnUpdate({
+          checkOnly: false,
+          force,
+          noRestart,
+          env,
+          platform,
+          repoRoot: resolvedRepoRoot,
+          fetchImpl,
+          logPath: paths.logPath,
+        });
     return {
       ok: true,
       status: 'updated',
@@ -1737,6 +1746,7 @@ function parseUpdaterFlags(argv) {
     force: false,
     background: false,
     noRestart: false,
+    noBall: false,
     dryRun: false,
     json: false,
     help: false,
@@ -1761,6 +1771,8 @@ function parseUpdaterFlags(argv) {
       opts.background = true;
     } else if (arg === '--no-restart') {
       opts.noRestart = true;
+    } else if (arg === '--no-ball') {
+      opts.noBall = true;
     } else if (arg === '--dry-run') {
       opts.dryRun = true;
     } else if (arg === '--json') {
@@ -1800,7 +1812,7 @@ function printUpdaterHelp() {
   console.log(`moyu update — Safe auto-update kernel & OS periodic daemon
 
 Usage:
-  moyu update [--check] [--force] [--no-restart] [--json]
+  moyu update [--check] [--force] [--no-restart] [--no-ball] [--json]
   moyu update auto enable [--interval 1h|6h|24h|<seconds>] [--service-dir <dir>] [--dry-run] [--json]
   moyu update auto disable [--service-dir <dir>] [--dry-run] [--json]
   moyu update auto config [--enabled true|false] [--interval 1h|6h|24h|<seconds>] [--json]
@@ -2178,6 +2190,7 @@ export async function runUpdaterCli(
     background: opts.background,
     checkOnly: opts.check,
     noRestart: opts.noRestart,
+    noBall: opts.noBall,
     env,
     platform,
     homeDir,

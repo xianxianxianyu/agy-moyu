@@ -3094,6 +3094,7 @@ a.evidence-title:hover .evidence-ext-icon {
 .ui-segmented {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 3px;
   padding: 3px;
   border-radius: 9px;
@@ -3117,7 +3118,7 @@ a.evidence-title:hover .evidence-ext-icon {
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
-.ui-seg-btn:hover {
+.ui-seg-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--fg);
 }
@@ -3127,6 +3128,11 @@ a.evidence-title:hover .evidence-ext-icon {
   border-color: color-mix(in srgb, var(--primary) 30%, transparent);
   color: var(--primary);
   font-weight: 600;
+}
+
+.ui-seg-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .ui-stage2-controls {

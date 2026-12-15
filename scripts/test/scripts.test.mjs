@@ -32,14 +32,19 @@ import {
   LEGACY_BALL_LINUX_DESKTOP_FILE,
   LEGACY_BALL_WINDOWS_STARTUP_FILE,
   parseDesktopProcessPids,
+  parseDesktopScaleArg,
   parseLegacyBallProcessPids,
   readBallConfig,
+  readDesktopDisplayConfig,
   readInstalledBuildMeta,
   resolveBallHubUrl,
+  resolveDesktopDisplayPath,
+  runBallCli,
   setBallAutoUpdate,
   startBall,
   stopBall,
   updateBall,
+  updateDesktopDisplayConfig,
 } from '../lib/ball-cli.mjs';
 import {
   buildLaunchAgentPlist,
@@ -68,6 +73,7 @@ import {
   parseIntervalSeconds,
   readRuntimeMeta,
   runSafeUpdate,
+  runUpdaterCli,
   setAutoUpdateConfig,
   shouldTriggerBackgroundUpdate,
   UPDATER_LAUNCHD_LABEL,
@@ -3977,6 +3983,87 @@ describe('moyu ball multi-platform companion CLI', () => {
       assert.equal(updApply.desktopUpdate.status, 'updated');
       assert.equal(updApply.desktopUpdate.commit, commitV2);
 
+      // 8b. `--no-ball` skips desktop ball update loop cleanly (for install-desktop.sh / updater.rs)
+      setManifestVersion('v1');
+      await installBall({ force: true, noStart: true, env: updEnv, repoRoot });
+      setManifestVersion('v2');
+      const updNoBall = await runSafeUpdate({
+        repoRoot: gitWork,
+        force: true,
+        noRestart: true,
+        noBall: true,
+        env: updEnv,
+        homeDir: updHome,
+        serviceDir: updSvc,
+      });
+      assert.equal(updNoBall.ok, true);
+      assert.equal(updNoBall.desktopUpdate, undefined);
+      assert.equal(readInstalledBuildMeta(updEnv)?.commit, commitV1);
+
+      const cliNoBallExit = await runUpdaterCli(['--no-ball', '--check', '--json'], {
+        repoRoot: gitWork,
+        env: updEnv,
+        homeDir: updHome,
+      });
+      assert.equal(cliNoBallExit, 0);
+
+      // 8c. install-desktop.sh invokes local MOYU_CLI_BIN update --no-ball before launch
+      const mockCliHome = path.join(tmp, 'sh-sync-home');
+      const mockCliMoyu = path.join(tmp, 'sh-sync-moyu');
+      const mockCliLog = path.join(tmp, 'mock-cli-args.log');
+      const mockCliBin = path.join(tmp, 'mock-moyu-cli.sh');
+      mkdirSync(mockCliHome, { recursive: true });
+      writeFileSync(
+        mockCliBin,
+        `#!/bin/sh\nprintf '%s|%s\\n' "$MOYU_HOME" "$*" >> ${JSON.stringify(mockCliLog)}\nexit 0\n`,
+        { mode: 0o755 }
+      );
+      const shSyncRun = await execAsync('sh', [installDesktopSh], {
+        env: {
+          ...process.env,
+          HOME: mockCliHome,
+          MOYU_HOME: mockCliMoyu,
+          MOYU_DESKTOP_RELEASE_BASE: baseUrl,
+          MOYU_DESKTOP_NO_START: '1',
+          MOYU_DESKTOP_FORCE_HUB_SYNC: '1',
+          MOYU_DESKTOP_FORCE_OS: 'Darwin',
+          MOYU_DESKTOP_FORCE_ARCH: 'arm64',
+          MOYU_CLI_BIN: mockCliBin,
+        },
+      });
+      assert.equal(shSyncRun.status, 0, shSyncRun.stderr || shSyncRun.stdout);
+      assert.equal(readFileSync(mockCliLog, 'utf8').trim(), `${mockCliMoyu}|update --no-ball`);
+
+      // 8d. `moyu ball scale` persists desktop-display.json separately from config.json
+      const scaleMoyuHome = path.join(tmp, 'scale-moyu-home');
+      mkdirSync(scaleMoyuHome, { recursive: true });
+      const scaleConfigPath = path.join(scaleMoyuHome, 'config.json');
+      const seedConfig = JSON.stringify({ remote: { url: 'https://example.ts.net:3847' } }, null, 2);
+      writeFileSync(scaleConfigPath, seedConfig, 'utf8');
+      const scaleEnv = { ...env, MOYU_HOME: scaleMoyuHome };
+
+      assert.equal(await runBallCli(['scale', '--json'], { env: scaleEnv, repoRoot }), 0);
+      assert.equal(readDesktopDisplayConfig({ env: scaleEnv }).effectiveScale, 1);
+
+      assert.equal(await runBallCli(['scale', '125%', '--json'], { env: scaleEnv, repoRoot }), 0);
+      assert.equal(readDesktopDisplayConfig({ env: scaleEnv }).uiScale, 1.25);
+      assert.equal(readDesktopDisplayConfig({ env: scaleEnv }).effectiveScale, 1.25);
+      assert.equal(readDesktopDisplayConfig({ env: scaleEnv }).isAuto, false);
+      assert.equal(
+        existsSync(resolveDesktopDisplayPath(scaleEnv)),
+        true
+      );
+      assert.equal(readFileSync(scaleConfigPath, 'utf8'), seedConfig);
+
+      assert.equal(await runBallCli(['scale', '1.5', '--json'], { env: scaleEnv, repoRoot }), 0);
+      assert.equal(readDesktopDisplayConfig({ env: scaleEnv }).uiScale, 1.5);
+
+      assert.equal(await runBallCli(['scale', 'auto', '--json'], { env: scaleEnv, repoRoot }), 0);
+      assert.equal(readDesktopDisplayConfig({ env: scaleEnv }).uiScale, null);
+      assert.equal(readDesktopDisplayConfig({ env: scaleEnv }).isAuto, true);
+
+      assert.equal(await runBallCli(['scale', '300%'], { env: scaleEnv, repoRoot }), 1);
+
       const updOffline = await runSafeUpdate({
         repoRoot: gitWork,
         force: true,
@@ -3993,7 +4080,7 @@ describe('moyu ball multi-platform companion CLI', () => {
     }
   });
 
-  it('wires native build stamp, Linux exec handoff, updater module, menu check-update, and rolling desktop-latest CI', () => {
+  it('wires native build stamp, Linux exec handoff, updater module, menu check-update, display scaling, and rolling desktop-latest CI', () => {
     const tauriDir = path.join(repoRoot, 'packages', 'moyu-ball', 'src-tauri');
     const buildRs = readFileSync(path.join(tauriDir, 'build.rs'), 'utf8');
     assert.match(buildRs, /MOYU_BUILD_COMMIT/);
@@ -4017,18 +4104,43 @@ describe('moyu ball multi-platform companion CLI', () => {
     assert.match(updaterRs, /\/api\/ball\/release-manifest/);
     assert.match(updaterRs, /MOYU_DESKTOP_MANIFEST_URL/);
     assert.match(updaterRs, /installed-build\.json/);
+    assert.match(updaterRs, /sync_local_hub_if_needed/);
+    assert.match(updaterRs, /\/api\/health/);
+    assert.match(updaterRs, /--no-ball/);
     assert.doesNotMatch(updaterRs, /Moyu\s*Ball|moyu-ball/i);
+
+    const displayRs = readFileSync(path.join(tauriDir, 'src', 'display.rs'), 'utf8');
+    assert.match(displayRs, /compute_recommended_linux_ui_scale/);
+    assert.match(displayRs, /desktop-display\.json/);
+    assert.match(displayRs, /scaled_stage1_size/);
+    assert.match(displayRs, /scaled_stage2_size/);
+
+    const permsToml = readFileSync(path.join(tauriDir, 'permissions', 'ball-commands.toml'), 'utf8');
+    assert.match(permsToml, /get_desktop_display/);
+    assert.match(permsToml, /set_desktop_ui_scale/);
 
     const libRs = readFileSync(path.join(tauriDir, 'src', 'lib.rs'), 'utf8');
     assert.match(libRs, /mod updater;/);
+    assert.match(libRs, /mod display;/);
     assert.match(libRs, /"check_update"/);
     assert.match(libRs, /检查更新/);
     assert.match(libRs, /maybe_apply_pending_restart/);
     assert.match(libRs, /start_background_updater/);
+    assert.match(libRs, /set_zoom/);
+    assert.match(libRs, /build_quick_url/);
+    assert.match(libRs, /build_main_url/);
+    assert.match(libRs, /get_desktop_display/);
+    assert.match(libRs, /set_desktop_ui_scale/);
+    assert.match(libRs, /界面缩放/);
 
     const linuxRs = readFileSync(path.join(tauriDir, 'src', 'linux.rs'), 'utf8');
     assert.match(linuxRs, /检查更新/);
     assert.match(linuxRs, /maybe_apply_pending_restart/);
+    assert.match(linuxRs, /detect_recommended_linux_ui_scale/);
+    assert.match(linuxRs, /gtk_xft_dpi/);
+    assert.match(linuxRs, /scale_factor/);
+    assert.match(linuxRs, /set_zoom/);
+    assert.match(linuxRs, /界面缩放/);
 
     const ballHtml = readFileSync(path.join(repoRoot, 'packages', 'moyu-ball', 'ui', 'ball.html'), 'utf8');
     assert.match(ballHtml, /ball:update-pulse/);

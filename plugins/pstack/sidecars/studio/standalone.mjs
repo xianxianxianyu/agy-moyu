@@ -211,7 +211,7 @@ export function createStudioRequestHandler({
       if (pathname === '/preload.js') {
         res.writeHead(200, {
           'Content-Type': 'application/javascript; charset=utf-8',
-          'Cache-Control': 'no-store',
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
         });
         res.end(buildStandalonePreloadJs(defaultWsUri, cleanBase));
         return true;

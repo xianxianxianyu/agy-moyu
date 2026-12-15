@@ -2535,4 +2535,143 @@ describe("public/markdown.js renderEvidenceMarkdown & XSS safety", () => {
       await rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it("serves no-cache headers, exposes /api/health & commit stamps, and persists /api/ball/display separately from config.json", async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "moyu-health-display-test-"));
+    const homeDir = path.join(tmp, "home");
+    const vaultRoot = path.join(tmp, "vault");
+    const moyuHome = path.join(homeDir, ".moyu");
+    const uiEnv = { ...process.env, HOME: homeDir, MOYU_HOME: moyuHome };
+    delete uiEnv.MOYU_CONFIG_FILE;
+
+    await mkdir(vaultRoot, { recursive: true });
+    await mkdir(moyuHome, { recursive: true });
+    const cfgPath = path.join(moyuHome, "config.json");
+    const initialConfig = JSON.stringify(
+      {
+        remote: { url: "https://mac-mini.tail999.ts.net:3847" },
+        ball: { shortcut: "Alt+M", autoStart: false },
+      },
+      null,
+      2,
+    );
+    await writeFile(cfgPath, initialConfig, "utf8");
+
+    const headSha = spawnSync("git", ["rev-parse", "HEAD"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    }).stdout.trim();
+
+    const secret = "tailnet-health-display-secret";
+    const srv = await createConsoleServer({
+      vaultRoot,
+      repoRoot: REPO_ROOT,
+      ballEnv: uiEnv,
+      uiEnv,
+      token: secret,
+      port: 0,
+      host: "127.0.0.1",
+      watch: false,
+    });
+
+    try {
+      // 1. No-cache headers on Console HTML/JS/CSS and Studio assets
+      for (const route of ["/", "/app.js", "/styles.css"]) {
+        const res = await fetch(`${srv.url}${route}`);
+        assert.equal(res.status, 200, route);
+        assert.equal(res.headers.get("cache-control"), "no-cache, must-revalidate", route);
+      }
+      for (const route of [
+        "/studio/pstack/",
+        "/studio/pstack/app.js",
+        "/studio/pstack/styles.css",
+        "/studio/pstack/preload.js",
+      ]) {
+        const res = await fetch(`${srv.url}${route}`);
+        assert.equal(res.status, 200, route);
+        const cc = res.headers.get("cache-control") || "";
+        assert.match(cc, /no-cache/, route);
+        assert.match(cc, /must-revalidate/, route);
+      }
+
+      // 2. /api/health stays open without auth and returns Hub git HEAD commit
+      const healthRes = await fetch(`${srv.url}/api/health`);
+      assert.equal(healthRes.status, 200);
+      const health = await healthRes.json();
+      assert.equal(health.ok, true);
+      assert.equal(health.service, "moyu-console");
+      assert.equal(health.commit, headSha);
+      assert.equal(health.shortCommit, headSha.slice(0, 7));
+
+      // 3. /api/ball/status includes commit/shortCommit/hubCommit/hubShortCommit and display
+      const statusRes = await fetch(`${srv.url}/api/ball/status`);
+      assert.equal(statusRes.status, 200);
+      const ballStatus = await statusRes.json();
+      assert.equal(ballStatus.commit, headSha);
+      assert.equal(ballStatus.hubCommit, headSha);
+      assert.equal(ballStatus.hubShortCommit, headSha.slice(0, 7));
+      assert.equal(ballStatus.shortCommit, headSha.slice(0, 7));
+      assert.equal(ballStatus.display.effectiveScale, 1);
+      assert.equal(ballStatus.display.isAuto, true);
+
+      // 4. GET /api/ball/display works open; POST enforces Bearer auth when token is enabled
+      const unauthPost = await fetch(`${srv.url}/api/ball/display`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uiScale: 1.25 }),
+      });
+      assert.equal(unauthPost.status, 401);
+
+      const authHeaders = {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${secret}`,
+      };
+      const disp0 = await (await fetch(`${srv.url}/api/ball/display`)).json();
+      assert.equal(disp0.ok, true);
+      assert.equal(disp0.uiScale, null);
+      assert.equal(disp0.effectiveScale, 1);
+
+      // Valid preset updates desktop-display.json without touching config.json
+      const dispPost1 = await fetch(`${srv.url}/api/ball/display`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ uiScale: 1.25 }),
+      });
+      assert.equal(dispPost1.status, 200);
+      const d1 = await dispPost1.json();
+      assert.equal(d1.uiScale, 1.25);
+      assert.equal(d1.effectiveScale, 1.25);
+      assert.equal(d1.isAuto, false);
+
+      const displayFile = JSON.parse(
+        await readFile(path.join(moyuHome, "desktop-display.json"), "utf8"),
+      );
+      assert.deepEqual(displayFile, { uiScale: 1.25, autoDetectedScale: 1 });
+      assert.equal(await readFile(cfgPath, "utf8"), initialConfig);
+
+      // Reset via "auto" and null
+      const dispPostAuto = await fetch(`${srv.url}/api/ball/display`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ uiScale: "auto" }),
+      });
+      assert.equal(dispPostAuto.status, 200);
+      const dAuto = await dispPostAuto.json();
+      assert.equal(dAuto.uiScale, null);
+      assert.equal(dAuto.isAuto, true);
+
+      // Invalid values reject with 400
+      for (const badBody of [{}, { uiScale: 3.0 }, { uiScale: 0.2 }, { uiScale: "huge" }]) {
+        const badRes = await fetch(`${srv.url}/api/ball/display`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify(badBody),
+        });
+        assert.equal(badRes.status, 400);
+      }
+    } finally {
+      await srv.close();
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

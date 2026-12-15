@@ -11,7 +11,11 @@ import {
   composeQuickNodePrompt,
   composeQuickPlaybookPrompt,
 } from '/shared/prompt-composer.mjs';
-import { renderFlowchartSvg, toMermaidCode } from '/shared/flowchart-svg.mjs';
+import {
+  computeFlowchartPlacement,
+  renderFlowchartSvg,
+  toMermaidCode,
+} from '/shared/flowchart-svg.mjs';
 import {
   extractUserGoalFromMarkdown,
   markdownToWysiwygHtml,
@@ -329,6 +333,12 @@ const state = {
   quickPinned: false,
   copiedNodeId: null,
   copiedPlaybookFlash: false,
+  desktopDisplay: {
+    effectiveScale: 1.0,
+    autoDetectedScale: 1.0,
+    uiScale: null,
+    isAuto: true,
+  },
 };
 
 function esc(val) {
@@ -717,7 +727,12 @@ function invokeTauri(cmd, args) {
   if (typeof fn !== 'function') return Promise.resolve(null);
   try {
     return Promise.resolve(fn(cmd, args)).catch(() => {
-      if (typeof cmd === 'string' && cmd.startsWith('ball_')) {
+      if (
+        typeof cmd === 'string' &&
+        (cmd.startsWith('ball_') ||
+          cmd === 'get_desktop_display' ||
+          cmd === 'set_desktop_ui_scale')
+      ) {
         window.__MOYU_QUICK_BRIDGE__?.send?.(cmd, args || {});
       }
       return null;
@@ -1253,11 +1268,52 @@ function getFlowchartElements() {
   return { viewportEl, transformEl, svgEl, svgW, svgH, vw, vh };
 }
 
+function applyDesktopDisplayPayload(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  const eff = Number(payload.effectiveScale);
+  const auto = Number(payload.autoDetectedScale);
+  const ui =
+    payload.uiScale === null || payload.uiScale === undefined ? null : Number(payload.uiScale);
+  state.desktopDisplay = {
+    effectiveScale: Number.isFinite(eff) && eff > 0 ? eff : 1.0,
+    autoDetectedScale: Number.isFinite(auto) && auto >= 1.0 ? auto : 1.0,
+    uiScale: ui !== null && Number.isFinite(ui) && ui > 0 ? ui : null,
+    isAuto: ui === null || Boolean(payload.isAuto),
+  };
+  updateFlowchartHudDom();
+}
+
+async function adjustDesktopUiScale({ uiScale, delta } = {}) {
+  if (!hasTauriBridge()) return;
+  const payload = {};
+  if (delta !== undefined) {
+    payload.delta = delta;
+  } else {
+    payload.uiScale = uiScale === undefined ? null : uiScale;
+  }
+  const res = await invokeTauri('set_desktop_ui_scale', payload);
+  if (res && typeof res === 'object') {
+    applyDesktopDisplayPayload(res);
+  }
+}
+
 function updateFlowchartHudDom() {
   const fontValEl = document.getElementById('fc-hud-font-val');
   if (fontValEl) fontValEl.textContent = `${state.fontSize}px`;
   const zoomValEl = document.getElementById('fc-hud-zoom-val');
   if (zoomValEl) zoomValEl.textContent = `${Math.round(fcView.zoom * 100)}%`;
+
+  const scaleValEl = document.getElementById('fc-hud-scale-val');
+  if (scaleValEl) {
+    const eff = state.desktopDisplay?.effectiveScale || 1.0;
+    const pct = Math.round(eff * 100);
+    const autoPct = Math.round((state.desktopDisplay?.autoDetectedScale || 1.0) * 100);
+    scaleValEl.textContent = state.desktopDisplay?.isAuto ? `${pct}%` : `${pct}%`;
+    scaleValEl.classList.toggle('active', !state.desktopDisplay?.isAuto);
+    scaleValEl.title = state.desktopDisplay?.isAuto
+      ? `界面倍率：自动推荐 ${autoPct}% (点击重置)`
+      : `界面倍率：手动 ${pct}% · 点击重置为自动 (${autoPct}%)`;
+  }
 
   const decBtn = document.querySelector('.flowchart-hud [data-action="step-font-size"][data-delta="-1"]');
   const incBtn = document.querySelector('.flowchart-hud [data-action="step-font-size"][data-delta="1"]');
@@ -1283,17 +1339,16 @@ function applyFlowchartPlacement(requestedMode) {
   const els = getFlowchartElements();
   if (!els || els.vw <= 0 || els.vh <= 0) return false;
   const { vw, vh, svgW, svgH } = els;
-  if (mode === 'fit') {
-    const z = Math.min(1.2, Math.max(0.35, Math.min((vw - 32) / svgW, (vh - 32) / svgH)));
-    fcView.zoom = z;
-    fcView.panX = Math.round((vw - svgW * z) / 2);
-    fcView.panY = Math.max(12, Math.round((vh - svgH * z) / 2));
-  } else {
-    const z = Math.min(1.0, Math.max(0.88, (vw - 32) / svgW));
-    fcView.zoom = z;
-    fcView.panX = Math.round((vw - svgW * z) / 2);
-    fcView.panY = 18;
-  }
+  const placement = computeFlowchartPlacement({
+    mode,
+    viewportW: vw,
+    viewportH: vh,
+    svgW,
+    svgH,
+  });
+  fcView.zoom = placement.zoom;
+  fcView.panX = placement.panX;
+  fcView.panY = placement.panY;
   fcView.lastW = vw;
   fcView.lastH = vh;
   applyFcTransform();
@@ -1329,6 +1384,13 @@ function zoomFlowchartAt(factor, clientX = null, clientY = null) {
 }
 
 function renderFlowchartHudHtml() {
+  const showDesktopScale = isQuickMode && hasTauriBridge();
+  const scalePct = Math.round((state.desktopDisplay?.effectiveScale || 1.0) * 100);
+  const autoPct = Math.round((state.desktopDisplay?.autoDetectedScale || 1.0) * 100);
+  const scaleTitle = state.desktopDisplay?.isAuto
+    ? `界面倍率：自动推荐 ${autoPct}% (点击重置)`
+    : `界面倍率：手动 ${scalePct}% · 点击重置为自动 (${autoPct}%)`;
+
   return `
     <div class="flowchart-hud" role="toolbar" aria-label="流程图字体与缩放控制">
       <div class="fc-hud-group" aria-label="字体大小">
@@ -1352,12 +1414,22 @@ function renderFlowchartHudHtml() {
       </div>
       <div class="fc-hud-sep" aria-hidden="true"></div>
       <div class="fc-hud-group" aria-label="画布缩放">
-        <button type="button" class="fc-hud-btn" data-action="fc-zoom-step" data-factor="0.85" title="缩小画布 (Ctrl/⌘ -)">−</button>
+        <button type="button" class="fc-hud-btn" data-action="fc-zoom-step" data-factor="0.85" title="缩小画布">−</button>
         <span id="fc-hud-zoom-val" class="fc-hud-val" title="当前画布缩放">${Math.round(fcView.zoom * 100)}%</span>
-        <button type="button" class="fc-hud-btn" data-action="fc-zoom-step" data-factor="1.18" title="放大画布 (Ctrl/⌘ +)">+</button>
-        <button type="button" class="fc-hud-btn ${fcView.mode === 'readable' ? 'active' : ''}" data-action="fc-view-readable" title="1:1 清晰可读视图 (Ctrl/⌘ 0)">1:1</button>
+        <button type="button" class="fc-hud-btn" data-action="fc-zoom-step" data-factor="1.18" title="放大画布">+</button>
+        <button type="button" class="fc-hud-btn ${fcView.mode === 'readable' ? 'active' : ''}" data-action="fc-view-readable" title="1:1 清晰可读视图">1:1</button>
         <button type="button" class="fc-hud-btn ${fcView.mode === 'fit' ? 'active' : ''}" data-action="fc-view-fit" title="全图适应窗口">全览</button>
       </div>
+      ${
+        showDesktopScale
+          ? `<div class="fc-hud-sep" aria-hidden="true"></div>
+             <div class="fc-hud-group" aria-label="桌面端界面倍率">
+               <button type="button" class="fc-hud-btn" data-action="desktop-scale-step" data-delta="-0.1" title="界面缩小 10% (Ctrl/⌘ -)">−</button>
+               <button type="button" id="fc-hud-scale-val" class="fc-hud-btn fc-hud-scale-btn ${state.desktopDisplay?.isAuto ? '' : 'active'}" data-action="desktop-scale-reset" title="${esc(scaleTitle)}">${scalePct}%</button>
+               <button type="button" class="fc-hud-btn" data-action="desktop-scale-step" data-delta="0.1" title="界面放大 10% (Ctrl/⌘ +)">+</button>
+             </div>`
+          : ''
+      }
     </div>
   `;
 }
@@ -1600,8 +1672,9 @@ function bindQuickWindowDragAndResize() {
     }
 
     if (mode === 'resize') {
-      const dx = ev.screenX - startScreenX;
-      const dy = ev.screenY - startScreenY;
+      const uiScale = state.desktopDisplay?.effectiveScale || 1.0;
+      const dx = (ev.screenX - startScreenX) / uiScale;
+      const dy = (ev.screenY - startScreenY) / uiScale;
       if (!didDrag && Math.hypot(dx, dy) > 2) {
         didDrag = true;
       }
@@ -4527,6 +4600,17 @@ function handleDelegatedClick(e) {
       applyFlowchartPlacement('fit');
       break;
     }
+    case 'desktop-scale-step': {
+      const delta = Number(target.dataset.delta);
+      if (Number.isFinite(delta) && delta !== 0) {
+        void adjustDesktopUiScale({ delta });
+      }
+      break;
+    }
+    case 'desktop-scale-reset': {
+      void adjustDesktopUiScale({ uiScale: null });
+      break;
+    }
     case 'zoom-canvas': {
       if (target.dataset.reset) {
         fcView.userInteracted = false;
@@ -4643,6 +4727,24 @@ function handleGlobalKeydown(e) {
   const inEditable =
     activeEl &&
     (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName) || activeEl.isContentEditable);
+
+  if (!inEditable && isQuickMode && hasTauriBridge() && (e.metaKey || e.ctrlKey)) {
+    if (e.key === '=' || e.key === '+') {
+      e.preventDefault();
+      void adjustDesktopUiScale({ delta: 0.1 });
+      return;
+    }
+    if (e.key === '-') {
+      e.preventDefault();
+      void adjustDesktopUiScale({ delta: -0.1 });
+      return;
+    }
+    if (e.key === '0') {
+      e.preventDefault();
+      void adjustDesktopUiScale({ uiScale: null });
+      return;
+    }
+  }
 
   if (!inEditable && (e.metaKey || e.ctrlKey) && document.getElementById('flowchart-viewport')) {
     if (e.key === '=' || e.key === '+') {
@@ -4907,16 +5009,25 @@ async function init() {
         applyQuickLayoutPayload(ev?.payload);
       }).catch(() => {});
       void tauriListen('ball:quick-reset', handleQuickReset).catch(() => {});
+      void tauriListen('ball:display-changed', (ev) => {
+        applyDesktopDisplayPayload(ev?.payload);
+      }).catch(() => {});
     }
 
     window.addEventListener('moyu:quick-layout', (ev) => {
       applyQuickLayoutPayload(ev?.detail);
     });
     window.addEventListener('moyu:quick-reset', handleQuickReset);
+    window.addEventListener('moyu:display-changed', (ev) => {
+      applyDesktopDisplayPayload(ev?.detail);
+    });
 
     if (isTauriShell || hasTauriBridge()) {
       void invokeTauri('ball_get_quick_layout').then((layout) => {
         if (layout) applyQuickLayoutPayload(layout);
+      });
+      void invokeTauri('get_desktop_display').then((disp) => {
+        if (disp) applyDesktopDisplayPayload(disp);
       });
     }
 

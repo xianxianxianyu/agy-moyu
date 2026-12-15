@@ -2,6 +2,7 @@
 mod macos;
 #[cfg(target_os = "linux")]
 mod linux;
+mod display;
 mod updater;
 
 use std::fs;
@@ -12,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
-use tauri::menu::{Menu, MenuBuilder, MenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuBuilder, MenuItem, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::PageLoadEvent;
 use tauri::window::Color;
@@ -45,8 +46,6 @@ pub(crate) const QUICK_DETAIL_W: f64 = 600.0;
 pub(crate) const QUICK_DETAIL_H: f64 = 540.0;
 pub(crate) const QUICK_W1: f64 = QUICK_SIDEBAR_W + QUICK_BLEED * 2.0; // 272
 pub(crate) const QUICK_H1: f64 = QUICK_SIDEBAR_H + QUICK_BLEED * 2.0; // 444
-#[cfg(not(target_os = "linux"))]
-pub(crate) const QUICK_DELTA_W: f64 = QUICK_GAP + QUICK_DETAIL_W; // 608
 pub(crate) const QUICK_W2: f64 = QUICK_SIDEBAR_W + QUICK_GAP + QUICK_DETAIL_W + QUICK_BLEED * 2.0; // 880
 pub(crate) const QUICK_H2: f64 = QUICK_DETAIL_H + QUICK_BLEED * 2.0; // 564
 pub(crate) const QUICK_MIN_W2: f64 = 680.0;
@@ -153,24 +152,33 @@ const QUICK_BRIDGE_INIT_SCRIPT: &str = r#"
     return rawInvoke;
   }
 
+  function isBridgeCmd(cmd) {
+    return (
+      typeof cmd === 'string' &&
+      (cmd.indexOf('ball_') === 0 ||
+        cmd === 'get_desktop_display' ||
+        cmd === 'set_desktop_ui_scale')
+    );
+  }
+
   function bridgeInvoke(cmd, args) {
     var nativeFn = captureRawInvoke();
     if (typeof nativeFn === 'function') {
       try {
         return Promise.resolve(nativeFn(cmd, args)).catch(function () {
-          if (typeof cmd === 'string' && cmd.indexOf('ball_') === 0) {
+          if (isBridgeCmd(cmd)) {
             sendNative(cmd, args || {});
           }
           return null;
         });
       } catch (_err) {
-        if (typeof cmd === 'string' && cmd.indexOf('ball_') === 0) {
+        if (isBridgeCmd(cmd)) {
           sendNative(cmd, args || {});
         }
         return Promise.resolve(null);
       }
     }
-    if (typeof cmd === 'string' && cmd.indexOf('ball_') === 0) {
+    if (isBridgeCmd(cmd)) {
       sendNative(cmd, args || {});
     }
     return Promise.resolve(null);
@@ -286,6 +294,7 @@ pub(crate) struct BallState {
     pub(crate) quick_anchor_stage1_x: Mutex<Option<i32>>,
     pub(crate) last_ball_pos: Mutex<Option<(f64, f64)>>,
     pub(crate) last_quick_rect: Mutex<Option<(f64, f64, f64, f64)>>,
+    pub(crate) display: Mutex<display::DesktopDisplayConfig>,
 }
 
 #[derive(Serialize)]
@@ -359,37 +368,220 @@ fn read_saved_stage2_size() -> Option<(f64, f64)> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn clamp_stage2_size(
     desired_w: f64,
     desired_h: f64,
     wa_w: f64,
     wa_h: f64,
 ) -> (f64, f64) {
-    let max_w = if wa_w.is_finite() && wa_w > 0.0 {
-        (wa_w - QUICK_WORKAREA_MARGIN)
-            .min(QUICK_MAX_W2)
-            .max(QUICK_MIN_W2.min(wa_w))
-    } else {
-        QUICK_MAX_W2
-    };
-    let max_h = if wa_h.is_finite() && wa_h > 0.0 {
-        (wa_h - QUICK_WORKAREA_MARGIN)
-            .min(QUICK_MAX_H2)
-            .max(QUICK_MIN_H2.min(wa_h))
-    } else {
-        QUICK_MAX_H2
-    };
-    let min_w = QUICK_MIN_W2.min(max_w);
-    let min_h = QUICK_MIN_H2.min(max_h);
-    (
-        desired_w.round().clamp(min_w, max_w),
-        desired_h.round().clamp(min_h, max_h),
+    display::scaled_stage2_size(desired_w, desired_h, 1.0, wa_w, wa_h)
+}
+
+pub(crate) fn resolve_stage2_size_scaled(wa_w: f64, wa_h: f64, scale: f64) -> (f64, f64) {
+    let (desired_w, desired_h) = read_saved_stage2_size().unwrap_or((QUICK_W2, QUICK_H2));
+    display::scaled_stage2_size(desired_w, desired_h, scale, wa_w, wa_h)
+}
+
+pub(crate) fn short_build_commit(raw_commit: &str) -> String {
+    let trimmed = raw_commit.trim();
+    if trimmed.is_empty() {
+        return "dev".to_string();
+    }
+    trimmed.chars().take(7).collect()
+}
+
+pub(crate) fn build_quick_url(hub_url: &str, build_commit: &str) -> String {
+    let short = short_build_commit(build_commit);
+    format!(
+        "{}/studio/pstack/?mode=quick&shell=tauri&_v={}",
+        hub_url.trim_end_matches('/'),
+        short
     )
 }
 
-pub(crate) fn resolve_stage2_size(wa_w: f64, wa_h: f64) -> (f64, f64) {
-    let (desired_w, desired_h) = read_saved_stage2_size().unwrap_or((QUICK_W2, QUICK_H2));
-    clamp_stage2_size(desired_w, desired_h, wa_w, wa_h)
+pub(crate) fn build_main_url(
+    hub_url: &str,
+    hash_route: Option<&str>,
+    build_commit: &str,
+) -> String {
+    let short = short_build_commit(build_commit);
+    let base = hub_url.trim_end_matches('/');
+    let hash = match hash_route {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                "#/vault".to_string()
+            } else if trimmed.starts_with('#') {
+                trimmed.to_string()
+            } else {
+                format!("#/{}", trimmed.trim_start_matches('/'))
+            }
+        }
+        None => "#/vault".to_string(),
+    };
+    format!("{base}/?_v={short}{hash}")
+}
+
+pub(crate) fn current_effective_ui_scale(app: &AppHandle) -> f64 {
+    let state = app.state::<BallState>();
+    state
+        .display
+        .lock()
+        .map(|g| g.effective_scale())
+        .unwrap_or(1.0)
+}
+
+pub(crate) fn current_display_status(app: &AppHandle) -> display::DesktopDisplayStatus {
+    let moyu_home = resolve_moyu_home();
+    let state = app.state::<BallState>();
+    state
+        .display
+        .lock()
+        .map(|g| g.to_status(&moyu_home))
+        .unwrap_or_else(|_| display::DesktopDisplayConfig::default().to_status(&moyu_home))
+}
+
+fn reload_display_config_from_disk(app: &AppHandle) -> f64 {
+    let moyu_home = resolve_moyu_home();
+    if let Some(disk_cfg) = display::read_display_config(&moyu_home) {
+        let state = app.state::<BallState>();
+        let update = if let Ok(mut guard) = state.display.lock() {
+            let prev_ui_scale = guard.ui_scale;
+            let prev_effective = guard.effective_scale();
+            guard.ui_scale = disk_cfg.ui_scale;
+            if disk_cfg.auto_detected_scale > 1.0 {
+                guard.auto_detected_scale = disk_cfg.auto_detected_scale;
+            }
+            let next_effective = guard.effective_scale();
+            let changed = prev_ui_scale != guard.ui_scale
+                || (prev_effective - next_effective).abs() > 0.001;
+            let status = if changed {
+                Some(guard.to_status(&moyu_home))
+            } else {
+                None
+            };
+            Some((next_effective, status))
+        } else {
+            None
+        };
+        if let Some((next_effective, changed_status)) = update {
+            if let Some(status) = changed_status {
+                emit_display_changed(app, &status);
+                refresh_tray_menu_async(app);
+            }
+            return next_effective;
+        }
+    }
+    current_effective_ui_scale(app)
+}
+
+pub(crate) fn apply_webview_zoom(win: &WebviewWindow, scale: f64) {
+    let s = display::sanitize_effective_scale(scale);
+    let _ = win.set_zoom(s);
+}
+
+pub(crate) fn emit_display_changed(app: &AppHandle, status: &display::DesktopDisplayStatus) {
+    let payload_json = serde_json::to_string(status).ok();
+    for label in ["quick", "main"] {
+        let _ = app.emit_to(label, "ball:display-changed", status.clone());
+        if let (Some(win), Some(json)) = (app.get_webview_window(label), payload_json.as_ref()) {
+            let js = format!(
+                "window.__MOYU_QUICK_BRIDGE__?.emitFromNative?.('moyu:display-changed', {json});"
+            );
+            let _ = win.eval(js);
+        }
+    }
+}
+
+fn refresh_tray_menu_async(app: &AppHandle) {
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let (Some(tray), Ok(menu)) = (
+            app_handle.tray_by_id("moyu-tray"),
+            build_app_menu(&app_handle),
+        ) {
+            let _ = tray.set_menu(Some(menu));
+        }
+    });
+}
+
+fn init_desktop_display(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    let detected_auto = display::normalize_auto_scale(linux::detect_recommended_linux_ui_scale(app));
+    #[cfg(not(target_os = "linux"))]
+    let detected_auto = 1.0_f64;
+
+    let moyu_home = resolve_moyu_home();
+    let disk_cfg = display::read_display_config(&moyu_home);
+    let needs_write = match &disk_cfg {
+        None => true,
+        Some(existing) => (existing.auto_detected_scale - detected_auto).abs() > 0.001,
+    };
+
+    let next_cfg = display::DesktopDisplayConfig {
+        ui_scale: disk_cfg.and_then(|c| c.ui_scale),
+        auto_detected_scale: detected_auto,
+    };
+
+    {
+        let state = app.state::<BallState>();
+        if let Ok(mut guard) = state.display.lock() {
+            *guard = next_cfg.clone();
+        };
+    }
+
+    if needs_write {
+        let _ = display::write_display_config(&moyu_home, &next_cfg);
+    }
+}
+
+pub(crate) fn set_desktop_ui_scale_impl(
+    app: &AppHandle,
+    ui_scale: Option<f64>,
+) -> display::DesktopDisplayStatus {
+    let normalized = ui_scale.and_then(display::normalize_ui_scale);
+    let moyu_home = resolve_moyu_home();
+    let (cfg_snapshot, status) = {
+        let state = app.state::<BallState>();
+        let mut guard = state.display.lock().unwrap_or_else(|e| e.into_inner());
+        guard.ui_scale = normalized;
+        (guard.clone(), guard.to_status(&moyu_home))
+    };
+    let _ = display::write_display_config(&moyu_home, &cfg_snapshot);
+
+    let effective = status.effective_scale;
+    if let Some(quick) = app.get_webview_window("quick") {
+        apply_webview_zoom(&quick, effective);
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        apply_webview_zoom(&main_win, effective);
+    }
+
+    let current_stage = app
+        .state::<BallState>()
+        .quick_stage
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(QuickStage::List);
+    #[cfg(target_os = "linux")]
+    if let Ok(mut g) = app.state::<BallState>().quick_anchor_stage1_x.lock() {
+        *g = None;
+    };
+    let _ = set_quick_stage_impl(app, current_stage.as_str());
+
+    emit_display_changed(app, &status);
+    refresh_tray_menu_async(app);
+    status
+}
+
+pub(crate) fn step_desktop_ui_scale_impl(
+    app: &AppHandle,
+    delta: f64,
+) -> display::DesktopDisplayStatus {
+    let base = current_effective_ui_scale(app);
+    let target = display::normalize_ui_scale(base + delta).unwrap_or(base);
+    set_desktop_ui_scale_impl(app, Some(target))
 }
 
 fn clean_url(raw: &str) -> Option<String> {
@@ -633,37 +825,45 @@ fn snap_ball_to_edge(app: &AppHandle) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn compute_quick_geometry_with_size(
+fn compute_quick_geometry_with_size_scaled(
     wa: LogicalRect,
     ball_x: f64,
     ball_y: f64,
     stage: QuickStage,
-    stage2_size: (f64, f64),
+    stage2_css_size: (f64, f64),
+    scale: f64,
 ) -> QuickGeometry {
-    let (w2, h2) = clamp_stage2_size(stage2_size.0, stage2_size.1, wa.w, wa.h);
+    let s = display::sanitize_effective_scale(scale);
+    let (w1, h1) = display::scaled_stage1_size(s, wa.w, wa.h);
+    let (w2, h2) =
+        display::scaled_stage2_size(stage2_css_size.0, stage2_css_size.1, s, wa.w, wa.h);
+    let bleed = (QUICK_BLEED * s).round();
+    let gap = (QUICK_GAP * s).round();
+
     let orb_x = ball_x + ORB_INSET;
     let orb_y = ball_y + ORB_INSET;
     let orb_cx = orb_x + ORB_DIAMETER / 2.0;
     let orb_top = orb_y;
     let orb_bottom = orb_y + ORB_DIAMETER;
 
-    let sidebar_win_x = clamp_range(orb_cx - QUICK_W1 / 2.0, wa.x, wa.x + wa.w - QUICK_W1);
+    let sidebar_win_x = clamp_range(orb_cx - w1 / 2.0, wa.x, wa.x + wa.w - w1);
 
-    let below_top_y = orb_bottom + QUICK_GAP - QUICK_BLEED;
-    let fits_below = below_top_y + QUICK_H1 <= wa.y + wa.h;
+    let below_top_y = orb_bottom + gap - bleed;
+    let fits_below = below_top_y + h1 <= wa.y + wa.h;
     let (anchor_v, stage1_y) = if fits_below {
         (
             "below",
-            clamp_range(below_top_y, wa.y, wa.y + wa.h - QUICK_H1),
+            clamp_range(below_top_y, wa.y, wa.y + wa.h - h1),
         )
     } else {
-        let above_y = orb_top - QUICK_GAP + QUICK_BLEED - QUICK_H1;
-        ("above", clamp_range(above_y, wa.y, wa.y + wa.h - QUICK_H1))
+        let above_y = orb_top - gap + bleed - h1;
+        ("above", clamp_range(above_y, wa.y, wa.y + wa.h - h1))
     };
 
-    let right_room = (wa.x + wa.w) - (sidebar_win_x + QUICK_W1);
-    let (expand_dir, stage2_x) = if right_room < QUICK_DELTA_W || orb_cx >= wa.x + wa.w / 2.0 {
-        let right_edge = sidebar_win_x + QUICK_W1;
+    let right_room = (wa.x + wa.w) - (sidebar_win_x + w1);
+    let delta_w = w2 - w1;
+    let (expand_dir, stage2_x) = if right_room < delta_w || orb_cx >= wa.x + wa.w / 2.0 {
+        let right_edge = sidebar_win_x + w1;
         (
             "left",
             clamp_range(right_edge - w2, wa.x, wa.x + wa.w - w2),
@@ -678,7 +878,7 @@ fn compute_quick_geometry_with_size(
     let stage2_y = if anchor_v == "below" {
         clamp_range(below_top_y, wa.y, wa.y + wa.h - h2)
     } else {
-        let above_y2 = orb_top - QUICK_GAP + QUICK_BLEED - h2;
+        let above_y2 = orb_top - gap + bleed - h2;
         clamp_range(above_y2, wa.y, wa.y + wa.h - h2)
     };
 
@@ -686,8 +886,8 @@ fn compute_quick_geometry_with_size(
         QuickStage::List => LogicalRect {
             x: sidebar_win_x,
             y: stage1_y,
-            w: QUICK_W1,
-            h: QUICK_H1,
+            w: w1,
+            h: h1,
         },
         QuickStage::Detail => LogicalRect {
             x: stage2_x,
@@ -707,16 +907,29 @@ fn compute_quick_geometry_with_size(
     }
 }
 
+#[cfg(all(test, not(target_os = "linux")))]
+fn compute_quick_geometry_with_size(
+    wa: LogicalRect,
+    ball_x: f64,
+    ball_y: f64,
+    stage: QuickStage,
+    stage2_size: (f64, f64),
+) -> QuickGeometry {
+    compute_quick_geometry_with_size_scaled(wa, ball_x, ball_y, stage, stage2_size, 1.0)
+}
+
 #[cfg(not(target_os = "linux"))]
 fn compute_quick_geometry_for_app(app: &AppHandle, stage: QuickStage) -> QuickGeometry {
+    let scale = current_effective_ui_scale(app);
     let Some(mon) = active_monitor_for_ball(app) else {
-        let (w2, h2) = resolve_stage2_size(1440.0, 900.0);
+        let (w1, h1) = display::scaled_stage1_size(scale, 1440.0, 900.0);
+        let (w2, h2) = resolve_stage2_size_scaled(1440.0, 900.0, scale);
         let rect = match stage {
             QuickStage::List => LogicalRect {
                 x: 80.0,
                 y: 80.0,
-                w: QUICK_W1,
-                h: QUICK_H1,
+                w: w1,
+                h: h1,
             },
             QuickStage::Detail => LogicalRect {
                 x: 80.0,
@@ -735,9 +948,9 @@ fn compute_quick_geometry_for_app(app: &AppHandle, stage: QuickStage) -> QuickGe
     };
 
     let wa = monitor_work_area_logical(&mon);
-    let stage2_size = resolve_stage2_size(wa.w, wa.h);
+    let stage2_css = read_saved_stage2_size().unwrap_or((QUICK_W2, QUICK_H2));
     let (ball_x, ball_y) = ball_pos_logical(app, Some(&mon));
-    compute_quick_geometry_with_size(wa, ball_x, ball_y, stage, stage2_size)
+    compute_quick_geometry_with_size_scaled(wa, ball_x, ball_y, stage, stage2_css, scale)
 }
 
 pub(crate) fn store_last_quick_rect(app: &AppHandle, x: f64, y: f64, w: f64, h: f64) {
@@ -948,7 +1161,8 @@ fn resize_quick_window_impl(app: &AppHandle, width: f64, height: f64, anchor_rig
         };
         let cur = current_quick_rect_non_linux(app, &quick);
         let wa = quick_work_area_non_linux(app, &quick);
-        let (new_w, new_h) = clamp_stage2_size(width, height, wa.w, wa.h);
+        let scale = current_effective_ui_scale(app);
+        let (new_w, new_h) = display::scaled_stage2_size(width, height, scale, wa.w, wa.h);
         let raw_x = if anchor_right {
             cur.x + cur.w - new_w
         } else {
@@ -1026,6 +1240,21 @@ fn handle_quick_bridge_title(webview_win: &WebviewWindow, title: &str) {
                 resize_quick_window_impl(app, width, height, anchor_right);
             }
         }
+        "get_desktop_display" => {
+            let status = current_display_status(app);
+            emit_display_changed(app, &status);
+        }
+        "set_desktop_ui_scale" => {
+            if let Some(delta) = args.get("delta").and_then(|v| v.as_f64()) {
+                let _ = step_desktop_ui_scale_impl(app, delta);
+            } else {
+                let ui_scale = args
+                    .get("uiScale")
+                    .or_else(|| args.get("ui_scale"))
+                    .and_then(|v| v.as_f64());
+                let _ = set_desktop_ui_scale_impl(app, ui_scale);
+            }
+        }
         _ => {}
     }
 }
@@ -1095,15 +1324,14 @@ fn ensure_quick_window(app: &AppHandle) -> Option<WebviewWindow> {
         return Some(win);
     }
     let state = app.state::<BallState>();
-    let target = format!(
-        "{}/studio/pstack/?mode=quick&shell=tauri",
-        state.hub_url.trim_end_matches('/')
-    );
+    let target = build_quick_url(&state.hub_url, updater::BUILD_COMMIT);
     let parsed_url = Url::parse(&target).ok()?;
+    let scale = current_effective_ui_scale(app);
+    let (init_w, init_h) = display::scaled_stage1_size(scale, 0.0, 0.0);
 
     let win = WebviewWindowBuilder::new(app, "quick", WebviewUrl::External(parsed_url))
         .title("moyu")
-        .inner_size(QUICK_W1, QUICK_H1)
+        .inner_size(init_w, init_h)
         .resizable(false)
         .decorations(false)
         .transparent(true)
@@ -1129,14 +1357,18 @@ fn ensure_quick_window(app: &AppHandle) -> Option<WebviewWindow> {
                 let _ = webview_win.set_always_on_top(true);
 
                 let app_handle = webview_win.app_handle();
+                let current_scale = current_effective_ui_scale(app_handle);
+                apply_webview_zoom(&webview_win, current_scale);
                 if let Ok(layout) = app_handle.state::<BallState>().quick_layout.lock() {
                     emit_quick_layout(app_handle, &layout);
                 };
+                emit_display_changed(app_handle, &current_display_status(app_handle));
             }
         })
         .build()
         .ok()?;
 
+    apply_webview_zoom(&win, scale);
     #[cfg(target_os = "macos")]
     macos::apply_macos_overlay(&win, MACOS_QUICK_LEVEL, true);
     #[cfg(target_os = "linux")]
@@ -1148,6 +1380,8 @@ fn show_quick_window(app: &AppHandle) {
     let Some(quick) = ensure_quick_window(app) else {
         return;
     };
+    let effective_scale = reload_display_config_from_disk(app);
+    apply_webview_zoom(&quick, effective_scale);
 
     #[cfg(target_os = "macos")]
     {
@@ -1265,19 +1499,17 @@ fn toggle_quick_window(app: &AppHandle) {
 
 fn open_main_window(app: &AppHandle, hash_route: Option<&str>) {
     let state = app.state::<BallState>();
-    let base = state.hub_url.trim_end_matches('/');
-    let target = match hash_route {
-        Some(route) => format!("{}/{}", base, route.trim_start_matches('/')),
-        None => format!("{}/", base),
-    };
+    let target = build_main_url(&state.hub_url, hash_route, updater::BUILD_COMMIT);
     let Ok(parsed_url) = Url::parse(&target) else {
         return;
     };
+    let scale = reload_display_config_from_disk(app);
 
     if let Some(win) = app.get_webview_window("main") {
         if hash_route.is_some() {
             let _ = win.navigate(parsed_url);
         }
+        apply_webview_zoom(&win, scale);
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
@@ -1292,8 +1524,21 @@ fn open_main_window(app: &AppHandle, hash_route: Option<&str>) {
         .decorations(true)
         .resizable(true)
         .center()
+        .initialization_script(QUICK_BRIDGE_INIT_SCRIPT)
+        .on_document_title_changed(|webview_win, title| {
+            handle_quick_bridge_title(&webview_win, &title);
+        })
+        .on_page_load(|webview_win, payload| {
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                let app_handle = webview_win.app_handle();
+                let current_scale = current_effective_ui_scale(app_handle);
+                apply_webview_zoom(&webview_win, current_scale);
+                emit_display_changed(app_handle, &current_display_status(app_handle));
+            }
+        })
         .build()
     {
+        apply_webview_zoom(&win, scale);
         let _ = win.show();
         let _ = win.set_focus();
         reassert_ball_overlay(app);
@@ -1318,9 +1563,77 @@ fn toggle_ball_visibility(app: &AppHandle) {
 }
 
 fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let disp = current_display_status(app);
+    let eff_pct = (disp.effective_scale * 100.0).round() as i32;
+    let auto_pct = (disp.auto_detected_scale * 100.0).round() as i32;
+
     let open_main = MenuItem::with_id(app, "open_main", "打开主界面", true, None::<&str>)?;
     let quick_copy = MenuItem::with_id(app, "quick_copy", "快速复制 Playbook", true, None::<&str>)?;
     let open_settings = MenuItem::with_id(app, "open_settings", "设置", true, None::<&str>)?;
+
+    let scale_auto = CheckMenuItem::with_id(
+        app,
+        "scale_auto",
+        format!("自动推荐 ({auto_pct}%)"),
+        true,
+        disp.is_auto,
+        None::<&str>,
+    )?;
+    let scale_up = MenuItem::with_id(app, "scale_up", "界面放大 (+10%)", true, None::<&str>)?;
+    let scale_down = MenuItem::with_id(app, "scale_down", "界面缩小 (-10%)", true, None::<&str>)?;
+    let scale_100 = CheckMenuItem::with_id(
+        app,
+        "scale_100",
+        "100%",
+        true,
+        !disp.is_auto && (disp.effective_scale - 1.0).abs() < 0.01,
+        None::<&str>,
+    )?;
+    let scale_115 = CheckMenuItem::with_id(
+        app,
+        "scale_115",
+        "115%",
+        true,
+        !disp.is_auto && (disp.effective_scale - 1.15).abs() < 0.01,
+        None::<&str>,
+    )?;
+    let scale_125 = CheckMenuItem::with_id(
+        app,
+        "scale_125",
+        "125%",
+        true,
+        !disp.is_auto && (disp.effective_scale - 1.25).abs() < 0.01,
+        None::<&str>,
+    )?;
+    let scale_150 = CheckMenuItem::with_id(
+        app,
+        "scale_150",
+        "150%",
+        true,
+        !disp.is_auto && (disp.effective_scale - 1.5).abs() < 0.01,
+        None::<&str>,
+    )?;
+    let scale_175 = CheckMenuItem::with_id(
+        app,
+        "scale_175",
+        "175%",
+        true,
+        !disp.is_auto && (disp.effective_scale - 1.75).abs() < 0.01,
+        None::<&str>,
+    )?;
+    let scale_submenu = SubmenuBuilder::new(app, format!("界面缩放 ({eff_pct}%)"))
+        .item(&scale_auto)
+        .separator()
+        .item(&scale_up)
+        .item(&scale_down)
+        .separator()
+        .item(&scale_100)
+        .item(&scale_115)
+        .item(&scale_125)
+        .item(&scale_150)
+        .item(&scale_175)
+        .build()?;
+
     let check_update = MenuItem::with_id(app, "check_update", "检查更新", true, None::<&str>)?;
     let toggle_ball = MenuItem::with_id(app, "toggle_ball", "显示/隐藏悬浮球", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
@@ -1329,6 +1642,7 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .item(&open_main)
         .item(&quick_copy)
         .item(&open_settings)
+        .item(&scale_submenu)
         .item(&check_update)
         .separator()
         .item(&toggle_ball)
@@ -1347,6 +1661,30 @@ pub(crate) fn handle_menu_action(app: &AppHandle, id: &str) {
         "open_settings" => {
             hide_quick_window(app, false);
             open_main_window(app, Some("#/settings"));
+        }
+        "scale_auto" => {
+            let _ = set_desktop_ui_scale_impl(app, None);
+        }
+        "scale_up" => {
+            let _ = step_desktop_ui_scale_impl(app, display::UI_SCALE_STEP);
+        }
+        "scale_down" => {
+            let _ = step_desktop_ui_scale_impl(app, -display::UI_SCALE_STEP);
+        }
+        "scale_100" => {
+            let _ = set_desktop_ui_scale_impl(app, Some(1.0));
+        }
+        "scale_115" => {
+            let _ = set_desktop_ui_scale_impl(app, Some(1.15));
+        }
+        "scale_125" => {
+            let _ = set_desktop_ui_scale_impl(app, Some(1.25));
+        }
+        "scale_150" => {
+            let _ = set_desktop_ui_scale_impl(app, Some(1.5));
+        }
+        "scale_175" => {
+            let _ = set_desktop_ui_scale_impl(app, Some(1.75));
         }
         "check_update" => {
             updater::trigger_manual_update_check(app.clone());
@@ -1482,10 +1820,29 @@ fn ball_get_config(app: AppHandle) -> BallRuntimeConfig {
     }
 }
 
+#[tauri::command]
+fn get_desktop_display(app: AppHandle) -> display::DesktopDisplayStatus {
+    current_display_status(&app)
+}
+
+#[tauri::command]
+fn set_desktop_ui_scale(
+    app: AppHandle,
+    ui_scale: Option<f64>,
+    delta: Option<f64>,
+) -> display::DesktopDisplayStatus {
+    if let Some(step) = delta.filter(|d| d.is_finite() && *d != 0.0) {
+        step_desktop_ui_scale_impl(&app, step)
+    } else {
+        set_desktop_ui_scale_impl(&app, ui_scale)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let (hub_url, shortcut, pid_file) = resolve_runtime_settings();
     let pid_file_for_run = pid_file.clone();
+    let initial_display = display::read_display_config(&resolve_moyu_home()).unwrap_or_default();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
@@ -1509,6 +1866,7 @@ pub fn run() {
             quick_anchor_stage1_x: Mutex::new(None),
             last_ball_pos: Mutex::new(None),
             last_quick_rect: Mutex::new(None),
+            display: Mutex::new(initial_display),
         })
         .invoke_handler(tauri::generate_handler![
             ball_toggle_quick,
@@ -1526,6 +1884,8 @@ pub fn run() {
             ball_snap_edge,
             ball_show_menu,
             ball_get_config,
+            get_desktop_display,
+            set_desktop_ui_scale,
         ])
         .on_window_event(|window, event| {
             let label = window.label();
@@ -1572,6 +1932,7 @@ pub fn run() {
             }
 
             let _ball = create_ball_window(handle);
+            init_desktop_display(handle);
             let _quick = ensure_quick_window(handle);
 
             let tray_menu = build_app_menu(handle)?;
@@ -1634,11 +1995,33 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_stage2_size, parse_quick_bridge_title, QUICK_H2, QUICK_W2};
+    use super::{
+        build_main_url, build_quick_url, clamp_stage2_size, parse_quick_bridge_title, QUICK_H2,
+        QUICK_W2,
+    };
     #[cfg(not(target_os = "linux"))]
-    use super::{compute_quick_geometry_with_size, LogicalRect, QuickStage};
+    use super::{
+        compute_quick_geometry_with_size, compute_quick_geometry_with_size_scaled, LogicalRect,
+        QuickStage,
+    };
     use serde_json::Value;
     use tauri::utils::url::UrlPattern;
+
+    #[test]
+    fn builds_cache_busted_quick_and_main_urls() {
+        assert_eq!(
+            build_quick_url("http://127.0.0.1:3847/", "abcdef0123456789"),
+            "http://127.0.0.1:3847/studio/pstack/?mode=quick&shell=tauri&_v=abcdef0"
+        );
+        assert_eq!(
+            build_main_url("http://127.0.0.1:3847/", None, "abcdef0123456789"),
+            "http://127.0.0.1:3847/?_v=abcdef0#/vault"
+        );
+        assert_eq!(
+            build_main_url("https://mac-mini.ts.net:3847", Some("#/settings"), "dev"),
+            "https://mac-mini.ts.net:3847/?_v=dev#/settings"
+        );
+    }
 
     #[test]
     fn parses_quick_bridge_title_and_ignores_regular_titles() {
@@ -1712,6 +2095,41 @@ mod tests {
         assert_eq!(
             (wide_detail.rect.x + wide_detail.rect.w).round(),
             (list_geom.rect.x + list_geom.rect.w).round()
+        );
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn compute_quick_geometry_scales_stage1_and_stage2_proportionally_and_preserves_right_edge() {
+        let wa = LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            w: 2560.0,
+            h: 1440.0,
+        };
+        let list_125 = compute_quick_geometry_with_size_scaled(
+            wa,
+            2480.0,
+            300.0,
+            QuickStage::List,
+            (QUICK_W2, QUICK_H2),
+            1.25,
+        );
+        let detail_125 = compute_quick_geometry_with_size_scaled(
+            wa,
+            2480.0,
+            300.0,
+            QuickStage::Detail,
+            (QUICK_W2, QUICK_H2),
+            1.25,
+        );
+        assert_eq!(list_125.rect.w, 340.0);
+        assert_eq!(list_125.rect.h, 555.0);
+        assert_eq!(detail_125.rect.w, 1100.0);
+        assert_eq!(detail_125.rect.h, 705.0);
+        assert_eq!(
+            (detail_125.rect.x + detail_125.rect.w).round(),
+            (list_125.rect.x + list_125.rect.w).round()
         );
     }
 

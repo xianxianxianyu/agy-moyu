@@ -82,6 +82,8 @@ const state = {
   theme: localStorage.getItem("moyu.theme") === "dark" ? "dark" : "paper",
   uiPrefs: loadLocalUiPrefs(),
   uiPrefsBusy: false,
+  desktopDisplay: null,
+  desktopDisplayBusy: false,
 
   // Vaults
   vaults: [],
@@ -428,6 +430,7 @@ async function applyRoute(route) {
       renderSettingsView();
     }
     void loadUiPreferences();
+    void loadDesktopDisplay();
     void loadUpdaterStatus();
     void loadBallStatus();
     return;
@@ -550,6 +553,121 @@ function applyUiPrefs(prefs, { broadcast = true } = {}) {
   }
 }
 
+function hasDesktopTauriBridge() {
+  return (
+    typeof window.__MOYU_QUICK_BRIDGE__?.invoke === "function" ||
+    typeof window.__TAURI__?.core?.invoke === "function"
+  );
+}
+
+function invokeDesktopTauri(cmd, args) {
+  const bridgeFn = window.__MOYU_QUICK_BRIDGE__?.invoke;
+  if (typeof bridgeFn === "function") {
+    return Promise.resolve(bridgeFn(cmd, args));
+  }
+  const nativeFn = window.__TAURI__?.core?.invoke;
+  if (typeof nativeFn === "function") {
+    return Promise.resolve(nativeFn(cmd, args));
+  }
+  return Promise.resolve(null);
+}
+
+function normalizeDesktopDisplayPayload(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const eff = Number(raw.effectiveScale);
+  const auto = Number(raw.autoDetectedScale);
+  const ui = raw.uiScale === null || raw.uiScale === undefined ? null : Number(raw.uiScale);
+  return {
+    uiScale: ui !== null && Number.isFinite(ui) && ui > 0 ? ui : null,
+    autoDetectedScale: Number.isFinite(auto) && auto >= 1 ? auto : 1.0,
+    effectiveScale: Number.isFinite(eff) && eff > 0 ? eff : 1.0,
+    isAuto: ui === null || Boolean(raw.isAuto),
+    presets: Array.isArray(raw.presets) && raw.presets.length > 0 ? raw.presets : [1.0, 1.15, 1.25, 1.5, 1.75],
+    configPath: typeof raw.configPath === "string" ? raw.configPath : "",
+    remoteBrowserHint: Boolean(raw.remoteBrowserHint),
+  };
+}
+
+async function loadDesktopDisplay() {
+  try {
+    if (hasDesktopTauriBridge()) {
+      const res = await invokeDesktopTauri("get_desktop_display");
+      const norm = normalizeDesktopDisplayPayload(res);
+      if (norm) {
+        state.desktopDisplay = norm;
+        renderSettingsUiCard();
+        return;
+      }
+    }
+    if (isLocalOrigin(window.location.origin)) {
+      const res = await apiJson("/api/ball/display");
+      const norm = normalizeDesktopDisplayPayload(res);
+      if (norm) {
+        state.desktopDisplay = norm;
+        renderSettingsUiCard();
+        return;
+      }
+    }
+    state.desktopDisplay = {
+      uiScale: null,
+      autoDetectedScale: 1.0,
+      effectiveScale: 1.0,
+      isAuto: true,
+      presets: [1.0, 1.15, 1.25, 1.5, 1.75],
+      configPath: "",
+      remoteBrowserHint: !isLocalOrigin(window.location.origin),
+    };
+  } catch {
+    // keep existing desktopDisplay fallback
+  }
+  renderSettingsUiCard();
+}
+
+async function setDesktopDisplayScale({ uiScale, delta } = {}) {
+  state.desktopDisplayBusy = true;
+  renderSettingsUiCard();
+  try {
+    if (hasDesktopTauriBridge()) {
+      const payload = {};
+      if (delta !== undefined) {
+        payload.delta = delta;
+      } else {
+        payload.uiScale = uiScale === undefined ? null : uiScale;
+      }
+      const res = await invokeDesktopTauri("set_desktop_ui_scale", payload);
+      const norm = normalizeDesktopDisplayPayload(res);
+      if (norm) {
+        state.desktopDisplay = norm;
+        const pct = Math.round(norm.effectiveScale * 100);
+        showToast(
+          norm.isAuto
+            ? `已恢复当前设备自动推荐倍率 (${pct}%)`
+            : `当前设备界面倍率已调整为 ${pct}%`,
+        );
+      }
+      return;
+    }
+
+    if (isLocalOrigin(window.location.origin)) {
+      const res = await apiJson("/api/ball/display", {
+        method: "POST",
+        body: JSON.stringify({ uiScale: uiScale === undefined ? null : uiScale }),
+      });
+      const norm = normalizeDesktopDisplayPayload(res);
+      if (norm) {
+        state.desktopDisplay = norm;
+        const pct = Math.round(norm.effectiveScale * 100);
+        showToast(`已保存当前设备倍率 ${pct}%（将在桌面端生效）`);
+      }
+    }
+  } catch (err) {
+    showToast(`更新设备倍率失败：${err.message}`);
+  } finally {
+    state.desktopDisplayBusy = false;
+    renderSettingsUiCard();
+  }
+}
+
 async function loadUiPreferences() {
   try {
     const res = await apiJson("/api/ui/preferences");
@@ -598,7 +716,46 @@ function renderSettingsUiCard() {
     ? `${prefs.quickStage2Size.width} × ${prefs.quickStage2Size.height}px`
     : "默认 880 × 564px";
 
+  const disp = state.desktopDisplay || {
+    uiScale: null,
+    autoDetectedScale: 1.0,
+    effectiveScale: 1.0,
+    isAuto: true,
+    presets: [1.0, 1.15, 1.25, 1.5, 1.75],
+    remoteBrowserHint: !hasDesktopTauriBridge() && !isLocalOrigin(window.location.origin),
+  };
+  const effPct = Math.round((disp.effectiveScale || 1.0) * 100);
+  const autoPct = Math.round((disp.autoDetectedScale || 1.0) * 100);
+  const dispModeText = disp.remoteBrowserHint
+    ? "在当前设备的 moyu 桌面端设置中调整，或终端运行 <code>moyu ball scale 125%</code>"
+    : disp.isAuto
+      ? `自动推荐 ${autoPct}% · 仅保存在本机 <code>desktop-display.json</code>，多端独立互不覆盖`
+      : `手动 ${effPct}%（本机推荐 ${autoPct}%）· 仅保存在本机 <code>desktop-display.json</code>`;
+  const dispDisabled = Boolean(disp.remoteBrowserHint || state.desktopDisplayBusy);
+  const scalePresets = [1.0, 1.15, 1.25, 1.5, 1.75];
+
   el.settingsUiCard.innerHTML = `
+    <div class="ui-prefs-row">
+      <div class="ui-prefs-label-col">
+        <span class="ui-prefs-label">当前设备界面倍率</span>
+        <span class="ui-prefs-desc">${dispModeText}</span>
+      </div>
+      <div class="ui-segmented" role="group" aria-label="当前设备界面倍率">
+        <button
+          type="button"
+          class="ui-seg-btn${disp.isAuto ? " active" : ""}"
+          data-desktop-scale="auto"${dispDisabled ? " disabled" : ""}
+        >自动 (${autoPct}%)</button>
+        ${scalePresets
+          .map((preset) => {
+            const pct = Math.round(preset * 100);
+            const active = !disp.isAuto && disp.uiScale !== null && Math.abs(disp.uiScale - preset) < 0.01;
+            return `<button type="button" class="ui-seg-btn${active ? " active" : ""}" data-desktop-scale="${preset}"${dispDisabled ? " disabled" : ""}>${pct}%</button>`;
+          })
+          .join("")}
+      </div>
+    </div>
+
     <div class="ui-prefs-row">
       <div class="ui-prefs-label-col">
         <span class="ui-prefs-label">字体大小</span>
@@ -685,6 +842,13 @@ function renderSettingsUiCard() {
     btn.addEventListener("click", () => {
       const view = btn.dataset.flowchartView === "fit" ? "fit" : "readable";
       void saveUiPreferences({ flowchartView: view });
+    });
+  });
+  el.settingsUiCard.querySelectorAll("[data-desktop-scale]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const raw = btn.dataset.desktopScale;
+      const uiScale = raw === "auto" ? null : Number(raw);
+      void setDesktopDisplayScale({ uiScale });
     });
   });
   if (resetSizeBtn) {
@@ -3248,6 +3412,26 @@ function setupEvents() {
     }
   });
 
+  window.addEventListener("moyu:display-changed", (ev) => {
+    const norm = normalizeDesktopDisplayPayload(ev?.detail);
+    if (norm) {
+      state.desktopDisplay = norm;
+      renderSettingsUiCard();
+    }
+  });
+
+  if (window.__TAURI__?.event?.listen) {
+    window.__TAURI__.event
+      .listen("ball:display-changed", (ev) => {
+        const norm = normalizeDesktopDisplayPayload(ev?.payload);
+        if (norm) {
+          state.desktopDisplay = norm;
+          renderSettingsUiCard();
+        }
+      })
+      .catch(() => {});
+  }
+
   // Global keyboard shortcuts
   window.addEventListener("keydown", (ev) => {
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
@@ -3264,7 +3448,26 @@ function setupEvents() {
       return;
     }
     const inEditable =
-      document.activeElement && ["INPUT", "TEXTAREA"].includes(document.activeElement.tagName);
+      document.activeElement &&
+      (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName) ||
+        document.activeElement.isContentEditable);
+    if (!inEditable && hasDesktopTauriBridge() && (ev.metaKey || ev.ctrlKey)) {
+      if (ev.key === "=" || ev.key === "+") {
+        ev.preventDefault();
+        void setDesktopDisplayScale({ delta: 0.1 });
+        return;
+      }
+      if (ev.key === "-") {
+        ev.preventDefault();
+        void setDesktopDisplayScale({ delta: -0.1 });
+        return;
+      }
+      if (ev.key === "0") {
+        ev.preventDefault();
+        void setDesktopDisplayScale({ uiScale: null });
+        return;
+      }
+    }
     if (!inEditable && (ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "z" && !ev.shiftKey) {
       if (state.route.view === "vaults" && state.activeVault?.canUndo) {
         ev.preventDefault();
@@ -3299,7 +3502,13 @@ async function bootstrap() {
   connectSSE();
 
   try {
-    await Promise.all([loadVaultList(), loadSystemInfo(), loadUpdaterStatus(), loadUiPreferences()]);
+    await Promise.all([
+      loadVaultList(),
+      loadSystemInfo(),
+      loadUpdaterStatus(),
+      loadUiPreferences(),
+      loadDesktopDisplay(),
+    ]);
     const initialRoute = parseRouteFromHash(window.location.hash);
     await applyRoute(initialRoute);
   } catch (err) {

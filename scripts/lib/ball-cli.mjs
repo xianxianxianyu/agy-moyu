@@ -11,6 +11,7 @@
  *   moyu ball install [--force] [--no-start] [--json]
  *   moyu ball update [--check] [--force] [--no-restart] [--json]
  *   moyu ball auto-update <on|off> [--json]
+ *   moyu ball scale [auto|100%|115%|125%|150%|175%|<0.85..2.0>] [--json]
  *   moyu ball build [--dry-run] [--json]
  */
 
@@ -46,6 +47,10 @@ export const BALL_WINDOWS_STARTUP_FILE = 'moyu.cmd';
 export const LEGACY_BALL_WINDOWS_STARTUP_FILE = 'MoyuBall.cmd';
 export const DEFAULT_BALL_SHORTCUT = 'Alt+P';
 export const DEFAULT_LOCAL_HUB_URL = 'http://127.0.0.1:3847';
+export const DESKTOP_DISPLAY_FILE = 'desktop-display.json';
+export const MIN_DESKTOP_UI_SCALE = 0.85;
+export const MAX_DESKTOP_UI_SCALE = 2.0;
+export const DESKTOP_UI_SCALE_PRESETS = Object.freeze([1.0, 1.15, 1.25, 1.5, 1.75]);
 export const BALL_RELEASE_URL = 'https://github.com/xianxianxianyu/agy-moyu/releases';
 export const BALL_DESKTOP_LATEST_BASE_URL =
   'https://github.com/xianxianxianyu/agy-moyu/releases/download/desktop-latest';
@@ -118,9 +123,123 @@ export function resolveBallPaths(env = process.env, explicitHomeDir = '') {
     moyuHome,
     configPath,
     ballDir: path.join(moyuHome, 'ball'),
+    displayPath: path.join(moyuHome, DESKTOP_DISPLAY_FILE),
     pidFile: path.join(moyuHome, 'ball.pid'),
     logFile: path.join(moyuHome, 'logs', 'ball.log'),
   };
+}
+
+export function resolveDesktopDisplayPath(env = process.env) {
+  return resolveBallPaths(env).displayPath;
+}
+
+export function normalizeDesktopScaleNumber(raw) {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const clamped = Math.max(MIN_DESKTOP_UI_SCALE, Math.min(MAX_DESKTOP_UI_SCALE, num));
+  return Number((Math.round(clamped * 20) / 20).toFixed(2));
+}
+
+export function parseDesktopScaleArg(raw) {
+  if (raw === null || raw === undefined) {
+    return { ok: true, uiScale: null };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < MIN_DESKTOP_UI_SCALE || raw > MAX_DESKTOP_UI_SCALE) {
+      return {
+        ok: false,
+        error: `Scale ${raw} is out of range (${MIN_DESKTOP_UI_SCALE}..${MAX_DESKTOP_UI_SCALE}).`,
+        fix: 'moyu ball scale auto|100%|115%|125%|150%|175%',
+      };
+    }
+    return { ok: true, uiScale: normalizeDesktopScaleNumber(raw) };
+  }
+
+  const trimmed = String(raw).trim().toLowerCase();
+  if (!trimmed || trimmed === 'auto' || trimmed === 'default' || trimmed === 'reset') {
+    return { ok: true, uiScale: null };
+  }
+
+  let parsed = NaN;
+  if (trimmed.endsWith('%')) {
+    const pctRaw = trimmed.slice(0, -1).trim();
+    if (/^\d+(?:\.\d+)?$/.test(pctRaw)) {
+      parsed = Number(pctRaw) / 100;
+    }
+  } else if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    parsed = Number(trimmed);
+  }
+
+  if (!Number.isFinite(parsed) || parsed < MIN_DESKTOP_UI_SCALE || parsed > MAX_DESKTOP_UI_SCALE) {
+    return {
+      ok: false,
+      error: `Invalid desktop display scale "${raw}". Expected auto, percentage (85%..200%), or decimal (0.85..2.0).`,
+      fix: 'moyu ball scale auto|100%|115%|125%|150%|175%',
+    };
+  }
+
+  return { ok: true, uiScale: normalizeDesktopScaleNumber(parsed) };
+}
+
+export function readDesktopDisplayConfig({ env = process.env } = {}) {
+  const configPath = resolveDesktopDisplayPath(env);
+  const raw = readJsonObjectSafe(configPath) || {};
+  const autoRaw = Number(raw.autoDetectedScale);
+  const autoDetectedScale =
+    Number.isFinite(autoRaw) && autoRaw >= 1.0 && autoRaw <= MAX_DESKTOP_UI_SCALE
+      ? Number((Math.round(autoRaw * 20) / 20).toFixed(2))
+      : 1.0;
+
+  let uiScale = null;
+  if (raw.uiScale !== null && raw.uiScale !== undefined) {
+    const num = Number(raw.uiScale);
+    if (Number.isFinite(num) && num >= MIN_DESKTOP_UI_SCALE && num <= MAX_DESKTOP_UI_SCALE) {
+      uiScale = normalizeDesktopScaleNumber(num);
+    }
+  }
+
+  const effectiveScale = uiScale ?? autoDetectedScale;
+  return {
+    uiScale,
+    autoDetectedScale,
+    effectiveScale,
+    isAuto: uiScale === null,
+    presets: [...DESKTOP_UI_SCALE_PRESETS],
+    configPath,
+  };
+}
+
+export function updateDesktopDisplayConfig(patch = {}, { env = process.env } = {}) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    throw new Error('Expected display configuration object.');
+  }
+  const configPath = resolveDesktopDisplayPath(env);
+  const current = readDesktopDisplayConfig({ env });
+
+  let nextAuto = current.autoDetectedScale;
+  if (patch.autoDetectedScale !== undefined) {
+    const autoNum = Number(patch.autoDetectedScale);
+    if (!Number.isFinite(autoNum) || autoNum < 1.0 || autoNum > MAX_DESKTOP_UI_SCALE) {
+      throw new Error(`autoDetectedScale must be between 1.0 and ${MAX_DESKTOP_UI_SCALE}.`);
+    }
+    nextAuto = Number((Math.round(autoNum * 20) / 20).toFixed(2));
+  }
+
+  let nextUiScale = current.uiScale;
+  if (patch.uiScale !== undefined) {
+    const parsed = parseDesktopScaleArg(patch.uiScale);
+    if (!parsed.ok) {
+      throw new Error(parsed.error);
+    }
+    nextUiScale = parsed.uiScale;
+  }
+
+  writeJsonAtomic(configPath, {
+    uiScale: nextUiScale,
+    autoDetectedScale: nextAuto,
+  });
+
+  return readDesktopDisplayConfig({ env });
 }
 
 export function readBallConfig(env = process.env) {
@@ -642,6 +761,7 @@ export function getBallStatus({
   const autoStartInstalled = existsSync(autoStartPaths.filePath);
   const shortcut = String(env?.MOYU_BALL_SHORTCUT || '').trim() || cfg.shortcut || DEFAULT_BALL_SHORTCUT;
   const meta = readInstalledBuildMeta(env);
+  const display = readDesktopDisplayConfig({ env });
   const manifestUrl = String(env?.MOYU_DESKTOP_MANIFEST_URL || '').trim() || BALL_MANIFEST_URL;
 
   return {
@@ -666,6 +786,12 @@ export function getBallStatus({
     shortCommit: meta?.shortCommit || null,
     installedVersion: meta?.version || null,
     installedAt: meta?.updatedAt || null,
+    display: {
+      uiScale: display.uiScale,
+      autoDetectedScale: display.autoDetectedScale,
+      effectiveScale: display.effectiveScale,
+      isAuto: display.isAuto,
+    },
     manifestUrl,
     installScriptCmd: BALL_INSTALL_SCRIPT_CMD,
     platform,
@@ -1848,6 +1974,7 @@ Usage:
   moyu ball install [--force] [--no-start] [--json]
   moyu ball update [--check] [--force] [--no-restart] [--json]
   moyu ball auto-update <on|off> [--json]
+  moyu ball scale [auto|100%|115%|125%|150%|175%|<0.85..2.0>] [--json]
   moyu ball build [--dry-run] [--json]
 
 Hub Resolution:
@@ -1869,7 +1996,7 @@ export async function runBallCli(
   if (!sub) {
     emitJson({
       ok: false,
-      error: 'Missing subcommand for `moyu ball`. Expected: status, start, stop, enable, disable, install, update, auto-update, build.',
+      error: 'Missing subcommand for `moyu ball`. Expected: status, start, stop, enable, disable, install, update, auto-update, scale, build.',
       fix: 'moyu ball status --json',
     });
     return 1;
@@ -2024,6 +2151,42 @@ export async function runBallCli(
     return 0;
   }
 
+  if (sub === 'scale') {
+    const rawScale = positional[1];
+    if (rawScale === undefined) {
+      const current = readDesktopDisplayConfig({ env });
+      const payload = { ok: true, ...current };
+      if (asJson) {
+        emitJson(payload);
+      } else {
+        const pct = Math.round(current.effectiveScale * 100);
+        const modeLabel = current.isAuto
+          ? `auto (detected ${Math.round(current.autoDetectedScale * 100)}%)`
+          : 'manual';
+        console.log(`[moyu ball] Display scale: ${pct}% [${modeLabel}] (${current.configPath})`);
+      }
+      return 0;
+    }
+
+    const parsed = parseDesktopScaleArg(rawScale);
+    if (!parsed.ok) {
+      emitJson({ ok: false, error: parsed.error, fix: parsed.fix });
+      return 1;
+    }
+    const updated = updateDesktopDisplayConfig({ uiScale: parsed.uiScale }, { env });
+    const payload = { ok: true, ...updated };
+    if (asJson) {
+      emitJson(payload);
+    } else {
+      const pct = Math.round(updated.effectiveScale * 100);
+      const modeLabel = updated.isAuto
+        ? `auto (detected ${Math.round(updated.autoDetectedScale * 100)}%)`
+        : 'manual';
+      console.log(`[moyu ball] Display scale saved: ${pct}% [${modeLabel}] (${updated.configPath})`);
+    }
+    return 0;
+  }
+
   if (sub === 'build') {
     const res = buildBall({ dryRun, env, platform, repoRoot });
     if (asJson || !res.ok) {
@@ -2038,7 +2201,7 @@ export async function runBallCli(
 
   emitJson({
     ok: false,
-    error: `Unknown \`moyu ball\` subcommand "${sub}". Expected: status, start, stop, enable, disable, install, update, auto-update, build.`,
+    error: `Unknown \`moyu ball\` subcommand "${sub}". Expected: status, start, stop, enable, disable, install, update, auto-update, scale, build.`,
     fix: 'moyu ball status --json',
   });
   return 1;

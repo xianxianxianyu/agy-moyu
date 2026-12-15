@@ -27,7 +27,7 @@ function fcMeasureMetrics(rawFontSize) {
   const titleFont = +(15 * scale).toFixed(1);
   const decisionFont = +(14.5 * scale).toFixed(1);
   const subFont = +(14 * scale).toFixed(1);
-  const badgeFont = fontSize === 14 ? 12.5 : Math.round(12.5 * scale);
+  const badgeFont = fontSize === 14 ? 12.5 : +(12.5 * scale).toFixed(1);
   const copiedFont = Math.round(11.5 * scale);
   return {
     fontSize,
@@ -212,6 +212,40 @@ function roundedDiamondPath(cx, cy, w, h, fillet = 6) {
 }
 
 /**
+ * Computes initial viewport placement for a rendered flowchart SVG.
+ *
+ * `readable` (1:1) mode strictly enforces `zoom = 1.0` so typography never
+ * auto-shrinks below 100%, while `fit` scales the entire diagram to fit.
+ */
+export function computeFlowchartPlacement({
+  mode = 'readable',
+  viewportW = 0,
+  viewportH = 0,
+  svgW = 0,
+  svgH = 0,
+} = {}) {
+  if (viewportW <= 0 || viewportH <= 0 || svgW <= 0 || svgH <= 0) {
+    return { zoom: 1.0, panX: 0, panY: 16 };
+  }
+  if (mode === 'fit') {
+    const zoom = Math.min(
+      1.2,
+      Math.max(0.35, Math.min((viewportW - 32) / svgW, (viewportH - 32) / svgH))
+    );
+    return {
+      zoom,
+      panX: Math.round((viewportW - svgW * zoom) / 2),
+      panY: Math.max(12, Math.round((viewportH - svgH * zoom) / 2)),
+    };
+  }
+  return {
+    zoom: 1.0,
+    panX: Math.round((viewportW - svgW) / 2),
+    panY: 16,
+  };
+}
+
+/**
  * Computes spacious deterministic layout for a Playbook graph spec (or Playbook object).
  */
 export function layoutFlowchart(graphOrPlaybook, options = {}) {
@@ -242,19 +276,19 @@ export function layoutFlowchart(graphOrPlaybook, options = {}) {
   // Pass 1: Measure each row's nodes from the active fontSize so boxes always contain text & pills.
   const measuredRows = rows.map((rowItems) => {
     const count = rowItems.length;
-    const colGap = Math.round((count >= 3 ? 28 : 44) * scale);
+    const colGap = Math.round((count >= 3 ? 22 : 28) * scale);
     const targetMaxW =
       count === 1
-        ? Math.round(468 * scale)
+        ? Math.round(420 * scale)
         : count === 2
-          ? Math.round(336 * scale)
-          : Math.round(256 * scale);
+          ? Math.round(316 * scale)
+          : Math.round(244 * scale);
     const targetMinW =
       count === 1
-        ? Math.round(372 * scale)
+        ? Math.round(336 * scale)
         : count === 2
-          ? Math.round(236 * scale)
-          : Math.round(192 * scale);
+          ? Math.round(216 * scale)
+          : Math.round(188 * scale);
 
     const measuredItems = rowItems.map((item) => {
       const type = item.type || 'step';
@@ -342,8 +376,8 @@ export function layoutFlowchart(graphOrPlaybook, options = {}) {
   // Pass 2: Size canvas to contain every measured row cleanly.
   const maxRowW = measuredRows.length > 0 ? Math.max(...measuredRows.map((r) => r.totalRowW)) : Math.round(480 * scale);
 
-  const padLeft = Math.round((hasSubgraphs ? 36 : 24) * scale);
-  const usableWidth = Math.max(Math.round(380 * scale), maxRowW + Math.round(20 * scale));
+  const padLeft = Math.round((hasSubgraphs ? 20 : 16) * scale);
+  const usableWidth = Math.max(Math.round(348 * scale), maxRowW + Math.round(12 * scale));
   const centerX = padLeft + usableWidth / 2;
 
   const subgraphPadTop = Math.round(36 * scale);
@@ -411,8 +445,8 @@ export function layoutFlowchart(graphOrPlaybook, options = {}) {
 
   const totalHeight = Math.round(cursorY + 26 * scale);
 
-  const sgPadX = Math.round(20 * scale);
-  const sgTitlePad = Math.round(36 * scale);
+  const sgPadX = Math.round(12 * scale);
+  const sgTitlePad = Math.round(28 * scale);
   const layoutSubgraphs = subgraphs.map((sg) => {
     const startBound = rowBounds[sg.fromRow] || { top: Math.round(24 * scale) };
     const endBound = rowBounds[sg.toRow] || { bottom: totalHeight - Math.round(24 * scale) };
@@ -428,7 +462,7 @@ export function layoutFlowchart(graphOrPlaybook, options = {}) {
     const titleW = estimateTextWidth(sg.label, badgeFont) + sgTitlePad;
     const rawW = Math.max(maxNodeRight - minNodeX + sgPadX * 2, titleW);
     const boxCenter = (minNodeX + maxNodeRight) / 2;
-    const sgX = Math.max(Math.round(14 * scale), Math.round(boxCenter - rawW / 2));
+    const sgX = Math.max(Math.round(8 * scale), Math.round(boxCenter - rawW / 2));
     return {
       ...sg,
       x: sgX,
@@ -439,13 +473,14 @@ export function layoutFlowchart(graphOrPlaybook, options = {}) {
   });
 
   let maxVisualRight = Math.max(
-    padLeft + maxRowW + Math.round(24 * scale),
+    padLeft + maxRowW + Math.round(16 * scale),
     ...layoutSubgraphs.map((sg) => {
-      const labelW = estimateTextWidth(sg.label, badgeFont) + Math.round(20 * scale);
-      return Math.max(sg.x + sg.w, sg.x + Math.round(14 * scale) + labelW) + Math.round(18 * scale);
+      const labelW = estimateTextWidth(sg.label, badgeFont) + Math.round(18 * scale);
+      return Math.max(sg.x + sg.w, sg.x + Math.round(12 * scale) + labelW) + Math.round(10 * scale);
     })
   );
 
+  const maxSideLabelW = Math.round(108 * scale);
   let loopLaneIdx = 0;
   const loopEdgeGutters = new Map();
   for (let ei = 0; ei < edges.length; ei += 1) {
@@ -468,29 +503,35 @@ export function layoutFlowchart(graphOrPlaybook, options = {}) {
           spanRight = Math.max(spanRight, sg.x + sg.w);
         }
       }
-      const gutterX = Math.round(spanRight + 32 * scale + loopLaneIdx * Math.round(34 * scale));
+      const gutterX = Math.round(spanRight + 22 * scale + loopLaneIdx * Math.round(24 * scale));
       loopLaneIdx += 1;
       loopEdgeGutters.set(ei, gutterX);
+      const sideLines = edge.label ? fcWrapTextToWidth(edge.label, maxSideLabelW, badgeFont) : [];
+      const sideTextW =
+        sideLines.length > 0 ? Math.max(...sideLines.map((l) => estimateTextWidth(l, badgeFont))) : 0;
       const labelHalf = edge.label
-        ? Math.ceil((estimateTextWidth(edge.label, badgeFont) + Math.round(18 * scale)) / 2)
-        : Math.round(14 * scale);
+        ? Math.ceil((sideTextW + Math.round(14 * scale)) / 2)
+        : Math.round(12 * scale);
       maxVisualRight = Math.max(
         maxVisualRight,
-        gutterX + Math.max(Math.round(20 * scale), labelHalf) + Math.round(14 * scale)
+        gutterX + Math.max(Math.round(16 * scale), labelHalf) + Math.round(10 * scale)
       );
     } else if (dst.row > src.row + 1 && Math.abs(src.cx - dst.cx) < Math.round(12 * scale)) {
-      const bypassX = Math.max(src.x + src.w, dst.x + dst.w) + Math.round(28 * scale);
+      const bypassX = Math.max(src.x + src.w, dst.x + dst.w) + Math.round(20 * scale);
+      const sideLines = edge.label ? fcWrapTextToWidth(edge.label, maxSideLabelW, badgeFont) : [];
+      const sideTextW =
+        sideLines.length > 0 ? Math.max(...sideLines.map((l) => estimateTextWidth(l, badgeFont))) : 0;
       const labelHalf = edge.label
-        ? Math.ceil((estimateTextWidth(edge.label, badgeFont) + Math.round(18 * scale)) / 2)
-        : Math.round(14 * scale);
+        ? Math.ceil((sideTextW + Math.round(14 * scale)) / 2)
+        : Math.round(12 * scale);
       maxVisualRight = Math.max(
         maxVisualRight,
-        bypassX + Math.max(Math.round(18 * scale), labelHalf) + Math.round(14 * scale)
+        bypassX + Math.max(Math.round(16 * scale), labelHalf) + Math.round(10 * scale)
       );
     }
   }
 
-  const minCanvasWidth = Math.round(Math.max(maxVisualRight, padLeft + usableWidth + Math.round(24 * scale)));
+  const minCanvasWidth = Math.round(Math.max(maxVisualRight, padLeft + usableWidth + Math.round(16 * scale)));
   const canvasWidth = options.width ? Math.max(Math.round(options.width), minCanvasWidth) : minCanvasWidth;
 
   return {
@@ -578,16 +619,18 @@ export function renderFlowchartSvg(graphOrPlaybook, opts = {}) {
     let labelX = 0;
     let labelY = 0;
 
+    let isSideChannel = false;
     if (isLoop) {
+      isSideChannel = true;
       const gutterX = Math.min(
-        width - Math.round(18 * scale),
-        loopEdgeGutters?.get(ei) ?? Math.round(usableRight + 32 * scale)
+        width - Math.round(14 * scale),
+        loopEdgeGutters?.get(ei) ?? Math.round(usableRight + 22 * scale)
       );
       const sx = src.x + src.w;
       const sy = src.cy;
       const tx = dst.x + dst.w;
       const ty = dst.cy;
-      const r = Math.round(12 * scale);
+      const r = Math.round(11 * scale);
       d = `M ${sx} ${sy} L ${gutterX - r} ${sy} Q ${gutterX} ${sy} ${gutterX} ${sy - r} L ${gutterX} ${ty + r} Q ${gutterX} ${ty} ${gutterX - r} ${ty} L ${tx + 2} ${ty}`;
       labelX = gutterX;
       labelY = Math.round((sy + ty) / 2);
@@ -598,7 +641,8 @@ export function renderFlowchartSvg(graphOrPlaybook, opts = {}) {
       labelX = src.cx;
       labelY = Math.round((sy + ty) / 2);
     } else if (dst.row > src.row + 1 && Math.abs(src.cx - dst.cx) < Math.round(12 * scale)) {
-      const bypassX = Math.max(src.x + src.w, dst.x + dst.w) + Math.round(28 * scale);
+      isSideChannel = true;
+      const bypassX = Math.max(src.x + src.w, dst.x + dst.w) + Math.round(20 * scale);
       const sy = src.cy;
       const ty = dst.cy;
       const br = Math.round(8 * scale);
@@ -645,16 +689,33 @@ export function renderFlowchartSvg(graphOrPlaybook, opts = {}) {
     parts.push(`<path d="${d}" class="${edgeClass}" marker-end="${marker}"></path>`);
 
     if (edge.label) {
-      const lw = estimateTextWidth(edge.label, badgeFont) + Math.round(18 * scale);
-      const lh = Math.round(23 * scale);
-      const clampedLx = isLoop
+      const labelLines = isSideChannel
+        ? fcWrapTextToWidth(edge.label, Math.round(108 * scale), badgeFont)
+        : [edge.label];
+      const maxLineW =
+        labelLines.length > 0
+          ? Math.max(...labelLines.map((l) => estimateTextWidth(l, badgeFont)))
+          : 0;
+      const lw = maxLineW + Math.round((isSideChannel ? 14 : 18) * scale);
+      const lineH = Math.round(16 * scale);
+      const lh =
+        labelLines.length > 1
+          ? labelLines.length * lineH + Math.round(8 * scale)
+          : Math.round(23 * scale);
+      const clampedLx = isSideChannel
         ? Math.min(width - lw / 2 - 6, Math.max(lw / 2 + 6, labelX))
         : labelX;
-      const textBaseY = +(labelY + badgeFont * 0.34).toFixed(1);
+      const firstLineCenterY = labelY - ((labelLines.length - 1) * lineH) / 2;
+      const textEls = labelLines
+        .map((line, li) => {
+          const ly = +(firstLineCenterY + li * lineH + badgeFont * 0.34).toFixed(1);
+          return `<text x="${Math.round(clampedLx)}" y="${ly}" font-size="${badgeFont}" text-anchor="middle" class="fc-edge-text ${isLoop ? 'fc-edge-text-loop' : ''}">${escXml(line)}</text>`;
+        })
+        .join('');
       parts.push(`
         <g class="fc-edge-label-group">
           <rect x="${Math.round(clampedLx - lw / 2)}" y="${Math.round(labelY - lh / 2)}" width="${lw}" height="${lh}" rx="${Math.round(6 * scale)}" class="fc-edge-pill ${isLoop ? 'fc-edge-pill-loop' : ''}"></rect>
-          <text x="${Math.round(clampedLx)}" y="${textBaseY}" font-size="${badgeFont}" text-anchor="middle" class="fc-edge-text ${isLoop ? 'fc-edge-text-loop' : ''}">${escXml(edge.label)}</text>
+          ${textEls}
         </g>
       `);
     }

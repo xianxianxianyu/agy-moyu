@@ -16,5 +16,7 @@ commands.allow = [
   "ball_show_menu",
   "ball_get_config",
   "ball_move_quick_window",
-  "ball_resize_quick_window"
+  "ball_resize_quick_window",
+  "get_desktop_display",
+  "set_desktop_ui_scale"
 ]

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
-import { existsSync, watch as fsWatch } from "node:fs";
+import { existsSync, readFileSync, watch as fsWatch } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
@@ -13,10 +13,13 @@ import {
   BALL_MANIFEST_URL,
   fetchBallReleaseManifest,
   getBallStatus,
+  parseDesktopScaleArg,
+  readDesktopDisplayConfig,
   startBall,
   stopBall,
   updateBall,
   updateBallConfig,
+  updateDesktopDisplayConfig,
 } from "../../scripts/lib/ball-cli.mjs";
 import { setupOrcaBot } from "../../scripts/lib/orca-cli.mjs";
 import { getMultiStoreRevision, resolvePeleDataDirs } from "../../scripts/lib/pele-cli.mjs";
@@ -29,6 +32,7 @@ import {
   getUpdaterStatus,
   MAX_INTERVAL_SEC,
   MIN_INTERVAL_SEC,
+  readRuntimeMeta,
   runSafeUpdate,
   updateAutoUpdateConfig,
 } from "../../scripts/lib/updater-cli.mjs";
@@ -69,6 +73,56 @@ const MIME_TYPES = {
   ".png": "image/png",
   ".ico": "image/x-icon",
 };
+
+export function resolveHubBuildMeta(repoRoot = DEFAULT_REPO_ROOT) {
+  const root = path.resolve(repoRoot || DEFAULT_REPO_ROOT);
+  let version = "1.0.0";
+  let pkgGitHead = null;
+  try {
+    const pkgPath = path.join(root, "package.json");
+    if (existsSync(pkgPath)) {
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+      if (typeof pkg?.version === "string" && pkg.version.trim()) {
+        version = pkg.version.trim();
+      }
+      if (typeof pkg?.gitHead === "string" && pkg.gitHead.trim()) {
+        pkgGitHead = pkg.gitHead.trim();
+      }
+    }
+  } catch {
+    // ignore malformed package.json
+  }
+
+  let commit = null;
+  if (existsSync(path.join(root, ".git"))) {
+    const res = spawnSync("git", ["rev-parse", "HEAD"], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 2500,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    });
+    if (res.status === 0 && typeof res.stdout === "string" && res.stdout.trim()) {
+      commit = res.stdout.trim();
+    }
+  }
+
+  if (!commit) {
+    const runtimeMeta = readRuntimeMeta(root);
+    if (runtimeMeta?.currentSha) {
+      commit = runtimeMeta.currentSha;
+    }
+  }
+
+  if (!commit && pkgGitHead) {
+    commit = pkgGitHead;
+  }
+
+  return {
+    version,
+    commit,
+    shortCommit: commit ? commit.slice(0, 7) : null,
+  };
+}
 
 function sendJson(res, statusCode, data, extraHeaders = {}) {
   const body = JSON.stringify(data);
@@ -196,7 +250,7 @@ async function serveStatic(res, reqPath) {
     const ext = path.extname(filePath).toLowerCase();
     res.writeHead(200, {
       "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
-      "Cache-Control": "no-cache",
+      "Cache-Control": "no-cache, must-revalidate",
     });
     res.end(content);
   } catch (err) {
@@ -220,10 +274,18 @@ export async function createConsoleServer(options = {}) {
   const updaterServiceDir = String(options.updaterServiceDir || "");
   const updaterRepoRoot = options.updaterRepoRoot ? path.resolve(options.updaterRepoRoot) : repoRoot;
   const updaterFetchImpl = options.updaterFetchImpl || globalThis.fetch;
-  const ballEnv = options.ballEnv || updaterEnv || process.env;
+  const ballEnv = options.ballEnv || options.updaterEnv || options.uiEnv || process.env;
   const ballServiceDir = String(options.ballServiceDir || updaterServiceDir || "");
   const ballFetchImpl = options.ballFetchImpl || updaterFetchImpl || globalThis.fetch;
   const uiEnv = options.uiEnv || options.ballEnv || options.updaterEnv || process.env;
+  const resolvedHubBuild = options.hubBuild || resolveHubBuildMeta(repoRoot);
+  const hubBuild = options.hubCommit
+    ? {
+        ...resolvedHubBuild,
+        commit: String(options.hubCommit).trim(),
+        shortCommit: String(options.hubCommit).trim().slice(0, 7),
+      }
+    : resolvedHubBuild;
 
   const BALL_MANIFEST_CACHE_TTL_MS = 60_000;
   let ballManifestCache = null;
@@ -531,6 +593,20 @@ export async function createConsoleServer(options = {}) {
       return;
     }
 
+    // Hub health & build commit stamp
+    if (method === "GET" && pathname === "/api/health") {
+      sendJson(res, 200, {
+        ok: true,
+        service: "moyu-console",
+        version: hubBuild.version,
+        commit: hubBuild.commit,
+        shortCommit: hubBuild.shortCommit,
+        uptimeSec: Math.floor(process.uptime()),
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+
     // SSE stream
     if (method === "GET" && pathname === "/api/events") {
       res.writeHead(200, {
@@ -785,7 +861,48 @@ export async function createConsoleServer(options = {}) {
         repoRoot,
         serviceDir: ballServiceDir,
       });
-      sendJson(res, 200, status);
+      sendJson(res, 200, {
+        ...status,
+        commit: hubBuild.commit,
+        shortCommit: status.shortCommit || hubBuild.shortCommit,
+        hubCommit: hubBuild.commit,
+        hubShortCommit: hubBuild.shortCommit,
+      });
+      return;
+    }
+
+    if (pathname === "/api/ball/display") {
+      if (method === "GET") {
+        const display = readDesktopDisplayConfig({ env: ballEnv });
+        sendJson(res, 200, { ok: true, ...display });
+        return;
+      }
+      if (method === "POST") {
+        const body = await readJsonBody(req);
+        if (body.uiScale === undefined) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'Expected uiScale ("auto", null, or number in 0.85..2.0) in request body.',
+          });
+          return;
+        }
+        const parsed = parseDesktopScaleArg(body.uiScale);
+        if (!parsed.ok) {
+          sendJson(res, 400, { ok: false, error: parsed.error });
+          return;
+        }
+        try {
+          const updated = updateDesktopDisplayConfig({ uiScale: parsed.uiScale }, { env: ballEnv });
+          sendJson(res, 200, { ok: true, ...updated });
+        } catch (err) {
+          sendJson(res, 400, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+      sendJson(res, 405, { ok: false, error: `Method not allowed: ${method}` });
       return;
     }
 
