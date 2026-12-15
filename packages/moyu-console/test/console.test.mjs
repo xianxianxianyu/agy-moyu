@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
@@ -702,7 +703,15 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(appJs, /\/api\/ball\/status/);
     assert.match(appJs, /\/api\/ball\/start/);
     assert.match(appJs, /\/api\/ball\/stop/);
+    assert.match(appJs, /\/api\/ball\/update/);
+    assert.match(appJs, /\/api\/ball\/auto-update/);
     assert.match(appJs, /ball-running-toggle/);
+    assert.match(appJs, /ball-auto-update-toggle/);
+    assert.match(appJs, /btn-ball-update/);
+    assert.match(appJs, /btn-copy-ball-install/);
+    assert.match(appJs, /install-desktop\.sh/);
+    assert.match(appJs, /自动更新桌面端/);
+    assert.match(appJs, /检查并更新/);
     assert.match(appJs, /btn-ball-preview-quick/);
     assert.match(appJs, /预览快选模式/);
     assert.match(appJs, /moyu ball start/);
@@ -2253,6 +2262,173 @@ describe("public/markdown.js renderEvidenceMarkdown & XSS safety", () => {
         }
       }
       await srv.close();
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("exposes /api/ball/release-manifest (60s cache), /api/ball/auto-update, and /api/ball/update with Bearer auth protection", async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "moyu-console-ball-update-"));
+    const homeDir = path.join(tmp, "home");
+    const moyuHome = path.join(tmp, "moyu-home");
+    const svcDir = path.join(tmp, "LaunchAgents");
+    const vaultRoot = path.join(tmp, "vault");
+    const tarStage = path.join(tmp, "tar-stage");
+    await mkdir(homeDir, { recursive: true });
+    await mkdir(moyuHome, { recursive: true });
+    await mkdir(vaultRoot, { recursive: true });
+    await mkdir(path.join(tarStage, "moyu.app", "Contents", "MacOS"), { recursive: true });
+
+    const payload = Buffer.from("#!/bin/sh\necho moyu-console-update\n");
+    await writeFile(path.join(tarStage, "moyu.app", "Contents", "MacOS", "moyu-desktop"), payload, { mode: 0o755 });
+    await writeFile(path.join(tarStage, "moyu-desktop"), payload, { mode: 0o755 });
+
+    const buildArchive = (targetName) => {
+      const outPath = path.join(tmp, targetName);
+      const tarBin = process.platform === "darwin" ? "/usr/bin/tar" : "tar";
+      const entry = targetName.includes("macos") ? "moyu.app" : "moyu-desktop";
+      const res = spawnSync(tarBin, ["-C", tarStage, "-czf", outPath, entry], {
+        encoding: "utf8",
+        env: { ...process.env, COPYFILE_DISABLE: "1" },
+      });
+      assert.equal(res.status, 0, res.stderr);
+      return outPath;
+    };
+
+    const linuxTgz = await readFile(buildArchive("moyu-linux-x64.tar.gz"));
+    const macArmTgz = await readFile(buildArchive("moyu-macos-arm64.tar.gz"));
+    const macX64Tgz = await readFile(buildArchive("moyu-macos-x64.tar.gz"));
+    const sha = (b) => createHash("sha256").update(b).digest("hex");
+
+    let manifestHits = 0;
+    let mockBase = "";
+    const manifestServer = http.createServer((req, res) => {
+      const p = (req.url || "/").split("?")[0];
+      if (p === "/desktop-manifest.json") {
+        manifestHits += 1;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            version: "0.3.0",
+            commit: "abcdef0123456789",
+            shortCommit: "abcdef0",
+            assets: {
+              "linux-x64": { url: `${mockBase}/moyu-linux-x64.tar.gz`, sha256: sha(linuxTgz), binary: "moyu-desktop" },
+              "darwin-arm64": { url: `${mockBase}/moyu-macos-arm64.tar.gz`, sha256: sha(macArmTgz), binary: "moyu.app" },
+              "darwin-x64": { url: `${mockBase}/moyu-macos-x64.tar.gz`, sha256: sha(macX64Tgz), binary: "moyu.app" },
+            },
+          })
+        );
+        return;
+      }
+      if (p === "/moyu-linux-x64.tar.gz") {
+        res.writeHead(200, { "Content-Type": "application/gzip" });
+        res.end(linuxTgz);
+        return;
+      }
+      if (p === "/moyu-macos-arm64.tar.gz") {
+        res.writeHead(200, { "Content-Type": "application/gzip" });
+        res.end(macArmTgz);
+        return;
+      }
+      if (p === "/moyu-macos-x64.tar.gz") {
+        res.writeHead(200, { "Content-Type": "application/gzip" });
+        res.end(macX64Tgz);
+        return;
+      }
+      res.writeHead(404);
+      res.end("not found");
+    });
+
+    await new Promise((resolve) => manifestServer.listen(0, "127.0.0.1", resolve));
+    mockBase = `http://127.0.0.1:${manifestServer.address().port}`;
+
+    const ballEnv = {
+      ...process.env,
+      HOME: homeDir,
+      MOYU_HOME: moyuHome,
+      MOYU_BALL_SKIP_SYSTEM_SCAN: "1",
+      MOYU_DESKTOP_MANIFEST_URL: `${mockBase}/desktop-manifest.json`,
+    };
+    delete ballEnv.MOYU_CONFIG_FILE;
+    delete ballEnv.MOYU_BALL_BIN;
+
+    const secret = "ball-update-secret";
+    const srv = await createConsoleServer({
+      vaultRoot,
+      repoRoot: REPO_ROOT,
+      ballEnv,
+      ballServiceDir: svcDir,
+      token: secret,
+      port: 0,
+      host: "127.0.0.1",
+      watch: false,
+    });
+
+    try {
+      // 1. GET /api/ball/release-manifest is open & caches for 60s
+      const m1 = await fetch(`${srv.url}/api/ball/release-manifest`);
+      assert.equal(m1.status, 200);
+      assert.equal(m1.headers.get("x-moyu-cache"), "MISS");
+      const m1Json = await m1.json();
+      assert.equal(m1Json.commit, "abcdef0123456789");
+
+      const m2 = await fetch(`${srv.url}/api/ball/release-manifest`);
+      assert.equal(m2.status, 200);
+      assert.equal(m2.headers.get("x-moyu-cache"), "HIT");
+      assert.equal(manifestHits, 1);
+
+      // 2. POST routes enforce Bearer token
+      assert.equal(
+        (await fetch(`${srv.url}/api/ball/auto-update`, { method: "POST", body: "{}" })).status,
+        401
+      );
+      assert.equal(
+        (await fetch(`${srv.url}/api/ball/update`, { method: "POST", body: "{}" })).status,
+        401
+      );
+
+      const authHeaders = {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${secret}`,
+      };
+
+      // 3. POST /api/ball/auto-update validates boolean and updates config
+      assert.equal(
+        (
+          await fetch(`${srv.url}/api/ball/auto-update`, {
+            method: "POST",
+            headers: authHeaders,
+            body: JSON.stringify({ enabled: "bad" }),
+          })
+        ).status,
+        400
+      );
+
+      const auOff = await (
+        await fetch(`${srv.url}/api/ball/auto-update`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ enabled: false }),
+        })
+      ).json();
+      assert.equal(auOff.autoUpdate, false);
+
+      // 4. POST /api/ball/update installs/updates cleanly into isolated MOYU_HOME
+      const upd = await (
+        await fetch(`${srv.url}/api/ball/update`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ installIfMissing: true, noRestart: true }),
+        })
+      ).json();
+      assert.equal(upd.ok, true, JSON.stringify(upd));
+      assert.equal(upd.installed, true);
+      assert.equal(upd.buildCommit, "abcdef0123456789");
+      assert.equal(upd.shortCommit, "abcdef0");
+      assert.equal(upd.updateResult.status, "updated");
+    } finally {
+      await srv.close();
+      await new Promise((resolve) => manifestServer.close(resolve));
       await rm(tmp, { recursive: true, force: true });
     }
   });

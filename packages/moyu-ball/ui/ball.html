@@ -359,6 +359,7 @@
       const listen = window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen;
       if (typeof listen === 'function') {
         listen('ball:copied-pulse', triggerCopiedPulse).catch(() => {});
+        listen('ball:update-pulse', triggerCopiedPulse).catch(() => {});
         listen('ball:copied', triggerCopiedPulse).catch(() => {});
         listen('ball:quick-visibility', (ev) => setQuickVisibility(Boolean(ev && ev.payload))).catch(() => {});
         listen('ball:drag-ended', () => {

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -19,17 +21,25 @@ import {
   buildBallLaunchAgentPlist,
   buildBallLinuxDesktopEntry,
   buildBallWindowsStartupScript,
+  checkLinuxWebkitDependency,
   disableBallAutoStart,
   enableBallAutoStart,
   findBallBinary,
+  getBallPlatformKey,
   getPlatformBinaryCandidates,
+  installBall,
   LEGACY_BALL_LAUNCHD_LABEL,
   LEGACY_BALL_LINUX_DESKTOP_FILE,
   LEGACY_BALL_WINDOWS_STARTUP_FILE,
+  parseDesktopProcessPids,
   parseLegacyBallProcessPids,
+  readBallConfig,
+  readInstalledBuildMeta,
   resolveBallHubUrl,
+  setBallAutoUpdate,
   startBall,
   stopBall,
+  updateBall,
 } from '../lib/ball-cli.mjs';
 import {
   buildLaunchAgentPlist,
@@ -3571,5 +3581,465 @@ describe('moyu ball multi-platform companion CLI', () => {
     assert.match(verifyScript, /ball_move_quick_window/);
     assert.match(verifyScript, /step=stage2&native_ok=1/);
     assert.doesNotMatch(verifyScript, /Moyu\s*Ball|moyu-ball\.(?:AppImage|exe|desktop)|\/usr\/bin\/moyu-ball/i);
+  });
+
+  it('supports zero-sudo ball install/update/auto-update, SHA-256 verification, Linux AppImage fallback, install-desktop.sh & moyu update sync', async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-ball-autoupdate-'));
+    const serverRoutes = new Map();
+    const server = http.createServer((req, res) => {
+      const reqPath = (req.url || '/').split('?')[0];
+      const entry = serverRoutes.get(reqPath);
+      if (!entry) {
+        res.writeHead(404);
+        res.end('not found');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': entry.contentType });
+      res.end(entry.body);
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
+
+      const buildTarGz = (entries) => {
+        const stage = mkdtempSync(path.join(tmp, 'tar-stage-'));
+        try {
+          for (const [relPath, content] of entries) {
+            const full = path.join(stage, relPath);
+            mkdirSync(path.dirname(full), { recursive: true });
+            writeFileSync(full, content, { mode: 0o755 });
+          }
+          const outTgz = path.join(tmp, `archive-${Math.random().toString(16).slice(2)}.tar.gz`);
+          const tarBin = process.platform === 'darwin' ? '/usr/bin/tar' : 'tar';
+          const res = spawnSync(
+            tarBin,
+            ['-C', stage, '-czf', outTgz, ...entries.map(([p]) => p.split('/')[0]).filter((v, i, a) => a.indexOf(v) === i)],
+            { encoding: 'utf8', env: { ...process.env, COPYFILE_DISABLE: '1' } }
+          );
+          assert.equal(res.status, 0, res.stderr);
+          return readFileSync(outTgz);
+        } finally {
+          rmSync(stage, { recursive: true, force: true });
+        }
+      };
+
+      const linuxBinV1 = Buffer.from('#!/bin/sh\necho linux-v1\n');
+      const linuxBinV2 = Buffer.from('#!/bin/sh\necho linux-v2\n');
+      const linuxAppImageV1 = Buffer.from('#!/bin/sh\necho linux-appimage-v1\n');
+      const macArmBinV1 = Buffer.from('#!/bin/sh\necho darwin-arm64-v1\n');
+      const macArmBinV2 = Buffer.from('#!/bin/sh\necho darwin-arm64-v2\n');
+      const macX64BinV1 = Buffer.from('#!/bin/sh\necho darwin-x64-v1\n');
+      const winBinV1 = Buffer.from('MZ-win-v1');
+
+      const linuxTgzV1 = buildTarGz([['moyu-desktop', linuxBinV1]]);
+      const linuxTgzV2 = buildTarGz([['moyu-desktop', linuxBinV2]]);
+      const macArmTgzV1 = buildTarGz([['moyu.app/Contents/MacOS/moyu-desktop', macArmBinV1]]);
+      const macArmTgzV2 = buildTarGz([['moyu.app/Contents/MacOS/moyu-desktop', macArmBinV2]]);
+      const macX64TgzV1 = buildTarGz([['moyu.app/Contents/MacOS/moyu-desktop', macX64BinV1]]);
+      const winTgzV1 = buildTarGz([['moyu-desktop.exe', winBinV1]]);
+      const tamperedTgz = Buffer.from('corrupted-not-gzip');
+
+      const commitV1 = '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const commitV2 = '2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+      const setManifestVersion = (ver) => {
+        const isV2 = ver === 'v2';
+        const lTgz = isV2 ? linuxTgzV2 : linuxTgzV1;
+        const mArmTgz = isV2 ? macArmTgzV2 : macArmTgzV1;
+        const commit = isV2 ? commitV2 : commitV1;
+        const version = isV2 ? '0.2.0' : '0.1.0';
+
+        serverRoutes.set('/moyu-linux-x64.tar.gz', { contentType: 'application/gzip', body: lTgz });
+        serverRoutes.set('/moyu-linux-x64.AppImage', { contentType: 'application/octet-stream', body: linuxAppImageV1 });
+        serverRoutes.set('/moyu-macos-arm64.tar.gz', { contentType: 'application/gzip', body: mArmTgz });
+        serverRoutes.set('/moyu-macos-x64.tar.gz', { contentType: 'application/gzip', body: macX64TgzV1 });
+        serverRoutes.set('/moyu-windows-x64.tar.gz', { contentType: 'application/gzip', body: winTgzV1 });
+        serverRoutes.set('/tampered.tar.gz', { contentType: 'application/gzip', body: tamperedTgz });
+
+        const sums = [
+          `${sha256(lTgz)}  moyu-linux-x64.tar.gz`,
+          `${sha256(linuxAppImageV1)}  moyu-linux-x64.AppImage`,
+          `${sha256(mArmTgz)}  moyu-macos-arm64.tar.gz`,
+          `${sha256(macX64TgzV1)}  moyu-macos-x64.tar.gz`,
+          `${sha256(winTgzV1)}  moyu-windows-x64.tar.gz`,
+        ].join('\n') + '\n';
+        serverRoutes.set('/SHA256SUMS.txt', { contentType: 'text/plain', body: Buffer.from(sums) });
+
+        const manifest = {
+          version,
+          commit,
+          shortCommit: commit.slice(0, 7),
+          assets: {
+            'linux-x64': {
+              url: `${baseUrl}/moyu-linux-x64.tar.gz`,
+              sha256: sha256(lTgz),
+              binary: 'moyu-desktop',
+              appImageUrl: `${baseUrl}/moyu-linux-x64.AppImage`,
+              appImageSha256: sha256(linuxAppImageV1),
+            },
+            'darwin-arm64': {
+              url: `${baseUrl}/moyu-macos-arm64.tar.gz`,
+              sha256: sha256(mArmTgz),
+              binary: 'moyu.app',
+            },
+            'darwin-x64': {
+              url: `${baseUrl}/moyu-macos-x64.tar.gz`,
+              sha256: sha256(macX64TgzV1),
+              binary: 'moyu.app',
+            },
+            'win32-x64': {
+              url: `${baseUrl}/moyu-windows-x64.tar.gz`,
+              sha256: sha256(winTgzV1),
+              binary: 'moyu-desktop.exe',
+            },
+          },
+        };
+        serverRoutes.set('/desktop-manifest.json', {
+          contentType: 'application/json',
+          body: Buffer.from(JSON.stringify(manifest)),
+        });
+
+        const tamperedManifest = {
+          version: '0.9.9',
+          commit: '9999999ccccccccccccccccccccccccccccccccc',
+          assets: {
+            'linux-x64': { url: `${baseUrl}/tampered.tar.gz`, sha256: sha256(lTgz) },
+            'darwin-arm64': { url: `${baseUrl}/tampered.tar.gz`, sha256: sha256(mArmTgz) },
+            'darwin-x64': { url: `${baseUrl}/tampered.tar.gz`, sha256: sha256(macX64TgzV1) },
+            'win32-x64': { url: `${baseUrl}/tampered.tar.gz`, sha256: sha256(winTgzV1) },
+          },
+        };
+        serverRoutes.set('/tampered-manifest.json', {
+          contentType: 'application/json',
+          body: Buffer.from(JSON.stringify(tamperedManifest)),
+        });
+      };
+
+      setManifestVersion('v1');
+
+      const homeDir = path.join(tmp, 'home');
+      const moyuHome = path.join(tmp, 'moyu-home');
+      mkdirSync(homeDir, { recursive: true });
+      mkdirSync(moyuHome, { recursive: true });
+
+      const env = {
+        ...process.env,
+        HOME: homeDir,
+        MOYU_HOME: moyuHome,
+        MOYU_BALL_SKIP_SYSTEM_SCAN: '1',
+        MOYU_DESKTOP_MANIFEST_URL: `${baseUrl}/desktop-manifest.json`,
+      };
+      delete env.MOYU_CONFIG_FILE;
+      delete env.MOYU_BALL_BIN;
+
+      assert.equal(getBallPlatformKey('linux', 'x64'), 'linux-x64');
+      assert.equal(getBallPlatformKey('darwin', 'arm64'), 'darwin-arm64');
+      assert.equal(getBallPlatformKey('darwin', 'x64'), 'darwin-x64');
+      assert.equal(getBallPlatformKey('win32', 'x64'), 'win32-x64');
+      assert.equal(readBallConfig(env).autoUpdate, true);
+
+      const execAsync = (bin, args, opts = {}) =>
+        new Promise((resolve) => {
+          execFile(bin, args, { encoding: 'utf8', ...opts }, (err, stdout, stderr) => {
+            resolve({
+              status: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+              stdout: stdout || '',
+              stderr: stderr || '',
+            });
+          });
+        });
+
+      // 1. CLI auto-update toggle
+      const offRun = await execAsync(process.execPath, [cliPath, 'ball', 'auto-update', 'off', '--json'], { env });
+      assert.equal(offRun.status, 0, offRun.stderr || offRun.stdout);
+      const offRes = JSON.parse(offRun.stdout);
+      assert.equal(offRes.ok, true);
+      assert.equal(offRes.autoUpdate, false);
+      assert.equal(readBallConfig(env).autoUpdate, false);
+
+      const onRun = await execAsync(process.execPath, [cliPath, 'ball', 'auto-update', 'on', '--json'], { env });
+      assert.equal(onRun.status, 0, onRun.stderr || onRun.stdout);
+      const onRes = JSON.parse(onRun.stdout);
+      assert.equal(onRes.ok, true);
+      assert.equal(onRes.autoUpdate, true);
+
+      // 2. CLI install v1 -> status reflects buildCommit & installed-build.json -> update --check up-to-date
+      const installRun = await execAsync(process.execPath, [cliPath, 'ball', 'install', '--no-start', '--json'], { env });
+      assert.equal(installRun.status, 0, installRun.stderr || installRun.stdout);
+      const installRes = JSON.parse(installRun.stdout);
+      assert.equal(installRes.ok, true, JSON.stringify(installRes));
+      assert.equal(installRes.status, 'installed');
+      assert.equal(installRes.commit, commitV1);
+      assert.equal(existsSync(installRes.binaryPath), true);
+
+      const statusRun = await execAsync(process.execPath, [cliPath, 'ball', 'status', '--json'], { env });
+      assert.equal(statusRun.status, 0, statusRun.stderr || statusRun.stdout);
+      const statusAfterInstall = JSON.parse(statusRun.stdout);
+      assert.equal(statusAfterInstall.buildCommit, commitV1);
+      assert.equal(statusAfterInstall.shortCommit, '1111111');
+      assert.equal(statusAfterInstall.autoUpdate, true);
+      assert.match(statusAfterInstall.installScriptCmd, /desktop-latest\/install-desktop\.sh/);
+
+      const chkUpRun = await execAsync(process.execPath, [cliPath, 'ball', 'update', '--check', '--json'], { env });
+      assert.equal(chkUpRun.status, 0, chkUpRun.stderr || chkUpRun.stdout);
+      const chkUpToDate = JSON.parse(chkUpRun.stdout);
+      assert.equal(chkUpToDate.status, 'up-to-date');
+
+      // 3. Publish v2 on mock server -> check reports update-available -> update installs v2
+      setManifestVersion('v2');
+      const chkAvailRun = await execAsync(process.execPath, [cliPath, 'ball', 'update', '--check', '--json'], { env });
+      assert.equal(chkAvailRun.status, 0, chkAvailRun.stderr || chkAvailRun.stdout);
+      const chkAvail = JSON.parse(chkAvailRun.stdout);
+      assert.equal(chkAvail.status, 'update-available');
+      assert.equal(chkAvail.remoteCommit, commitV2);
+
+      const updRun = await execAsync(process.execPath, [cliPath, 'ball', 'update', '--no-restart', '--json'], { env });
+      assert.equal(updRun.status, 0, updRun.stderr || updRun.stdout);
+      const updRes = JSON.parse(updRun.stdout);
+      assert.equal(updRes.ok, true);
+      assert.equal(updRes.status, 'updated');
+      assert.equal(updRes.commit, commitV2);
+      assert.equal(readInstalledBuildMeta(env).commit, commitV2);
+
+      // 4. Tampered SHA-256 aborts without overwriting installed binary or metadata
+      const tamperedRes = await updateBall({
+        env: { ...env, MOYU_DESKTOP_MANIFEST_URL: `${baseUrl}/tampered-manifest.json` },
+        noRestart: true,
+        repoRoot,
+      });
+      assert.equal(tamperedRes.ok, false);
+      assert.match(tamperedRes.error, /SHA-256 mismatch/);
+      assert.equal(readInstalledBuildMeta(env).commit, commitV2);
+      assert.equal(existsSync(path.join(moyuHome, 'ball', '.staging')), false);
+
+      // 5. Linux ldd missing libwebkit2gtk falls back to AppImage + writes moyu.desktop; clean ldd installs native binary
+      setManifestVersion('v1');
+      const linuxHome = path.join(tmp, 'linux-home');
+      const linuxMoyuHome = path.join(tmp, 'linux-moyu-home');
+      mkdirSync(linuxHome, { recursive: true });
+      const linuxEnv = {
+        ...env,
+        HOME: linuxHome,
+        MOYU_HOME: linuxMoyuHome,
+      };
+      const depMissing = checkLinuxWebkitDependency('/bin/false', {
+        env: linuxEnv,
+        platform: 'linux',
+        runLdd: () => ({ status: 0, stdout: '\tlibwebkit2gtk-4.1.so.0 => not found\n', stderr: '' }),
+      });
+      assert.equal(depMissing.ok, false);
+
+      const linuxAppImgInstall = await installBall({
+        noStart: true,
+        env: linuxEnv,
+        platform: 'linux',
+        arch: 'x64',
+        repoRoot,
+        runLdd: () => ({ status: 0, stdout: '\tlibwebkit2gtk-4.1.so.0 => not found\n', stderr: '' }),
+      });
+      assert.equal(linuxAppImgInstall.ok, true, JSON.stringify(linuxAppImgInstall));
+      assert.equal(linuxAppImgInstall.usedAppImageFallback, true);
+      assert.equal(linuxAppImgInstall.binaryPath, path.join(linuxMoyuHome, 'ball', 'moyu.AppImage'));
+      assert.equal(readFileSync(linuxAppImgInstall.binaryPath, 'utf8'), linuxAppImageV1.toString('utf8'));
+      const desktopAppImg = readFileSync(path.join(linuxHome, '.local', 'share', 'applications', 'moyu.desktop'), 'utf8');
+      assert.match(desktopAppImg, /Name=moyu/);
+      assert.match(desktopAppImg, /moyu\.AppImage/);
+
+      const linuxNativeInstall = await installBall({
+        force: true,
+        noStart: true,
+        env: linuxEnv,
+        platform: 'linux',
+        arch: 'x64',
+        repoRoot,
+        runLdd: () => ({ status: 0, stdout: '\tlibwebkit2gtk-4.1.so.0 => /usr/lib/libwebkit2gtk-4.1.so.0\n', stderr: '' }),
+      });
+      assert.equal(linuxNativeInstall.ok, true);
+      assert.equal(linuxNativeInstall.usedAppImageFallback, false);
+      assert.equal(linuxNativeInstall.binaryPath, path.join(linuxMoyuHome, 'ball', 'moyu-desktop'));
+      assert.equal(existsSync(path.join(linuxMoyuHome, 'ball', 'moyu.AppImage')), false);
+      const desktopNative = readFileSync(path.join(linuxHome, '.local', 'share', 'applications', 'moyu.desktop'), 'utf8');
+      assert.match(desktopNative, /moyu-desktop/);
+
+      // 6. POSIX install-desktop.sh syntax + real execution for Linux AppImage fallback and Darwin arm64
+      const installDesktopSh = path.join(repoRoot, 'packages', 'moyu-ball', 'scripts', 'install-desktop.sh');
+      assert.equal(spawnSync('sh', ['-n', installDesktopSh], { encoding: 'utf8' }).status, 0);
+      const shSrc = readFileSync(installDesktopSh, 'utf8');
+      const shCode = shSrc
+        .split('\n')
+        .filter((line) => !line.trim().startsWith('#'))
+        .join('\n');
+      assert.doesNotMatch(shCode, /\*\*|(?:^|\s)\[\[(?:\s|$)|\bsudo\b|\bgh\b/m);
+
+      const shLinuxHome = path.join(tmp, 'sh-linux-home');
+      const shLinuxMoyu = path.join(tmp, 'sh-linux-moyu');
+      mkdirSync(shLinuxHome, { recursive: true });
+      const shLinuxRun = await execAsync('sh', [installDesktopSh], {
+        env: {
+          ...process.env,
+          HOME: shLinuxHome,
+          MOYU_HOME: shLinuxMoyu,
+          MOYU_DESKTOP_RELEASE_BASE: baseUrl,
+          MOYU_DESKTOP_NO_START: '1',
+          MOYU_DESKTOP_FORCE_OS: 'Linux',
+          MOYU_DESKTOP_FORCE_ARCH: 'x86_64',
+          MOYU_BALL_SIMULATE_MISSING_WEBKIT: '1',
+        },
+      });
+      assert.equal(shLinuxRun.status, 0, shLinuxRun.stderr || shLinuxRun.stdout);
+      assert.equal(existsSync(path.join(shLinuxMoyu, 'ball', 'moyu.AppImage')), true);
+      assert.equal(existsSync(path.join(shLinuxHome, '.local', 'share', 'applications', 'moyu.desktop')), true);
+      assert.equal(JSON.parse(readFileSync(path.join(shLinuxMoyu, 'ball', 'installed-build.json'), 'utf8')).commit, commitV1);
+
+      const shMacHome = path.join(tmp, 'sh-mac-home');
+      const shMacMoyu = path.join(tmp, 'sh-mac-moyu');
+      mkdirSync(shMacHome, { recursive: true });
+      const shMacRun = await execAsync('sh', [installDesktopSh], {
+        env: {
+          ...process.env,
+          HOME: shMacHome,
+          MOYU_HOME: shMacMoyu,
+          MOYU_DESKTOP_RELEASE_BASE: baseUrl,
+          MOYU_DESKTOP_NO_START: '1',
+          MOYU_DESKTOP_FORCE_OS: 'Darwin',
+          MOYU_DESKTOP_FORCE_ARCH: 'arm64',
+        },
+      });
+      assert.equal(shMacRun.status, 0, shMacRun.stderr || shMacRun.stdout);
+      assert.equal(
+        existsSync(path.join(shMacMoyu, 'ball', 'moyu.app', 'Contents', 'MacOS', 'moyu-desktop')),
+        true
+      );
+
+      // 7. parseDesktopProcessPids matches current and legacy desktop binaries safely
+      assert.deepEqual(
+        parseDesktopProcessPids([
+          '  100 node /tmp/scripts/agy-moyu.mjs ball update',
+          '  201 /usr/bin/moyu-desktop',
+          '  202 /Users/u/.moyu/ball/moyu.app/Contents/MacOS/moyu-desktop',
+        ].join('\n')),
+        [201, 202]
+      );
+
+      // 8. runSafeUpdate (`moyu update`) keeps desktop ball in sync without failing when offline
+      const gitBare = path.join(tmp, 'bare.git');
+      const gitWork = path.join(tmp, 'work');
+      const updHome = path.join(tmp, 'upd-home');
+      const updMoyu = path.join(tmp, 'upd-moyu');
+      const updSvc = path.join(tmp, 'upd-svc');
+      mkdirSync(updHome, { recursive: true });
+      mkdirSync(updMoyu, { recursive: true });
+      mkdirSync(updSvc, { recursive: true });
+      spawnSync('git', ['init', '--bare', gitBare], { encoding: 'utf8' });
+      spawnSync('git', ['clone', gitBare, gitWork], { encoding: 'utf8' });
+      spawnSync('git', ['-C', gitWork, 'config', 'user.name', 'Test'], { encoding: 'utf8' });
+      spawnSync('git', ['-C', gitWork, 'config', 'user.email', 'test@example.com'], { encoding: 'utf8' });
+      writeFileSync(path.join(gitWork, 'README.md'), 'init\n');
+      spawnSync('git', ['-C', gitWork, 'add', '.'], { encoding: 'utf8' });
+      spawnSync('git', ['-C', gitWork, 'commit', '-m', 'init'], { encoding: 'utf8' });
+      spawnSync('git', ['-C', gitWork, 'branch', '-M', 'main'], { encoding: 'utf8' });
+      spawnSync('git', ['-C', gitWork, 'push', '-u', 'origin', 'main'], { encoding: 'utf8' });
+
+      const updEnv = {
+        ...env,
+        HOME: updHome,
+        MOYU_HOME: updMoyu,
+      };
+      setManifestVersion('v1');
+      await installBall({ noStart: true, env: updEnv, repoRoot });
+      setManifestVersion('v2');
+
+      const updCheck = await runSafeUpdate({
+        repoRoot: gitWork,
+        checkOnly: true,
+        force: true,
+        noRestart: true,
+        env: updEnv,
+        homeDir: updHome,
+        serviceDir: updSvc,
+      });
+      assert.equal(updCheck.ok, true);
+      assert.equal(updCheck.desktopUpdate.status, 'update-available');
+
+      const updApply = await runSafeUpdate({
+        repoRoot: gitWork,
+        force: true,
+        noRestart: true,
+        env: updEnv,
+        homeDir: updHome,
+        serviceDir: updSvc,
+      });
+      assert.equal(updApply.ok, true);
+      assert.equal(updApply.desktopUpdate.status, 'updated');
+      assert.equal(updApply.desktopUpdate.commit, commitV2);
+
+      const updOffline = await runSafeUpdate({
+        repoRoot: gitWork,
+        force: true,
+        noRestart: true,
+        env: { ...updEnv, MOYU_DESKTOP_MANIFEST_URL: 'http://127.0.0.1:1/unreachable.json' },
+        homeDir: updHome,
+        serviceDir: updSvc,
+      });
+      assert.equal(updOffline.ok, true);
+      assert.equal(updOffline.desktopUpdate.status, 'warning');
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('wires native build stamp, Linux exec handoff, updater module, menu check-update, and rolling desktop-latest CI', () => {
+    const tauriDir = path.join(repoRoot, 'packages', 'moyu-ball', 'src-tauri');
+    const buildRs = readFileSync(path.join(tauriDir, 'build.rs'), 'utf8');
+    assert.match(buildRs, /MOYU_BUILD_COMMIT/);
+    assert.match(buildRs, /MOYU_BUILD_TIMESTAMP/);
+    assert.match(buildRs, /git.*rev-parse/);
+
+    const mainRs = readFileSync(path.join(tauriDir, 'src', 'main.rs'), 'utf8');
+    assert.match(mainRs, /MOYU_EXEC_HANDOFF/);
+    assert.match(mainRs, /MOYU_RESTART_WAIT_PID/);
+    assert.match(mainRs, /CommandExt::exec|\.exec\(\)/);
+    assert.doesNotMatch(mainRs, /Moyu\s*Ball|moyu-ball/i);
+
+    const cargoToml = readFileSync(path.join(tauriDir, 'Cargo.toml'), 'utf8');
+    assert.match(cargoToml, /ureq\s*=\s*\{/);
+    assert.match(cargoToml, /sha2\s*=/);
+    assert.match(cargoToml, /flate2\s*=/);
+    assert.match(cargoToml, /tar\s*=/);
+
+    const updaterRs = readFileSync(path.join(tauriDir, 'src', 'updater.rs'), 'utf8');
+    assert.match(updaterRs, /desktop-latest\/desktop-manifest\.json/);
+    assert.match(updaterRs, /\/api\/ball\/release-manifest/);
+    assert.match(updaterRs, /MOYU_DESKTOP_MANIFEST_URL/);
+    assert.match(updaterRs, /installed-build\.json/);
+    assert.doesNotMatch(updaterRs, /Moyu\s*Ball|moyu-ball/i);
+
+    const libRs = readFileSync(path.join(tauriDir, 'src', 'lib.rs'), 'utf8');
+    assert.match(libRs, /mod updater;/);
+    assert.match(libRs, /"check_update"/);
+    assert.match(libRs, /检查更新/);
+    assert.match(libRs, /maybe_apply_pending_restart/);
+    assert.match(libRs, /start_background_updater/);
+
+    const linuxRs = readFileSync(path.join(tauriDir, 'src', 'linux.rs'), 'utf8');
+    assert.match(linuxRs, /检查更新/);
+    assert.match(linuxRs, /maybe_apply_pending_restart/);
+
+    const ballHtml = readFileSync(path.join(repoRoot, 'packages', 'moyu-ball', 'ui', 'ball.html'), 'utf8');
+    assert.match(ballHtml, /ball:update-pulse/);
+
+    const workflow = readFileSync(path.join(repoRoot, '.github', 'workflows', 'release-ball.yml'), 'utf8');
+    assert.match(workflow, /branches:\s*\n\s*-\s*main/);
+    assert.match(workflow, /publish-release:/);
+    assert.match(workflow, /desktop-latest/);
+    assert.match(workflow, /desktop-manifest\.json/);
+    assert.match(workflow, /SHA256SUMS\.txt/);
+    assert.match(workflow, /install-desktop\.sh/);
+    assert.doesNotMatch(workflow, /Moyu\s*Ball|moyu-ball-\$\{/i);
   });
 });

@@ -94,8 +94,8 @@ export function buildCapabilitiesManifest(env = process.env, { repoRoot = DEFAUL
       },
       ball: {
         description: 'Manage cross-platform moyu desktop companion (Tauri v2 macOS/Windows/Linux)',
-        subcommands: ['status', 'start', 'stop', 'enable', 'disable', 'build'],
-        options: ['--url', '--shortcut', '--service-dir', '--dry-run', '--json'],
+        subcommands: ['status', 'start', 'stop', 'enable', 'disable', 'install', 'update', 'auto-update', 'build'],
+        options: ['--url', '--shortcut', '--service-dir', '--dry-run', '--force', '--no-start', '--check', '--no-restart', '--json'],
       },
       search: {
         description: 'Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv with cross-vault reuse & drill-down',

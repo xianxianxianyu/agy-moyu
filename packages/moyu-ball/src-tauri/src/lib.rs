@@ -2,6 +2,7 @@
 mod macos;
 #[cfg(target_os = "linux")]
 mod linux;
+mod updater;
 
 use std::fs;
 use std::path::PathBuf;
@@ -267,11 +268,13 @@ struct QuickGeometry {
 }
 
 pub(crate) struct BallState {
-    hub_url: String,
+    pub(crate) hub_url: String,
     shortcut: String,
-    pid_file: PathBuf,
+    pub(crate) pid_file: PathBuf,
     pinned: AtomicBool,
-    exiting: AtomicBool,
+    pub(crate) exiting: AtomicBool,
+    pub(crate) pending_restart: AtomicBool,
+    pub(crate) pending_restart_binary: Mutex<Option<PathBuf>>,
     last_quick_bridge_seq: AtomicU64,
     pub(crate) quick_stage: Mutex<QuickStage>,
     pub(crate) quick_layout: Mutex<QuickLayoutPayload>,
@@ -293,7 +296,7 @@ struct BallRuntimeConfig {
     pinned: bool,
 }
 
-fn home_dir_path() -> PathBuf {
+pub(crate) fn home_dir_path() -> PathBuf {
     if let Ok(home) = std::env::var("HOME") {
         let trimmed = home.trim();
         if !trimmed.is_empty() {
@@ -320,7 +323,7 @@ fn expand_tilde(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
-fn resolve_moyu_home() -> PathBuf {
+pub(crate) fn resolve_moyu_home() -> PathBuf {
     if let Ok(raw) = std::env::var("MOYU_HOME") {
         if !raw.trim().is_empty() {
             return expand_tilde(&raw);
@@ -329,7 +332,7 @@ fn resolve_moyu_home() -> PathBuf {
     home_dir_path().join(".moyu")
 }
 
-fn resolve_config_path(moyu_home: &PathBuf) -> PathBuf {
+pub(crate) fn resolve_config_path(moyu_home: &PathBuf) -> PathBuf {
     if let Ok(raw) = std::env::var("MOYU_CONFIG_FILE") {
         if !raw.trim().is_empty() {
             return expand_tilde(&raw);
@@ -338,7 +341,7 @@ fn resolve_config_path(moyu_home: &PathBuf) -> PathBuf {
     moyu_home.join("config.json")
 }
 
-fn read_config_json(config_path: &PathBuf) -> Option<Value> {
+pub(crate) fn read_config_json(config_path: &PathBuf) -> Option<Value> {
     let raw = fs::read_to_string(config_path).ok()?;
     serde_json::from_str::<Value>(&raw).ok()
 }
@@ -1236,6 +1239,7 @@ fn hide_quick_window(app: &AppHandle, restore_focus: bool) {
         }
 
         reassert_ball_overlay(app);
+        updater::maybe_apply_pending_restart(app);
     }
 }
 
@@ -1317,6 +1321,7 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let open_main = MenuItem::with_id(app, "open_main", "打开主界面", true, None::<&str>)?;
     let quick_copy = MenuItem::with_id(app, "quick_copy", "快速复制 Playbook", true, None::<&str>)?;
     let open_settings = MenuItem::with_id(app, "open_settings", "设置", true, None::<&str>)?;
+    let check_update = MenuItem::with_id(app, "check_update", "检查更新", true, None::<&str>)?;
     let toggle_ball = MenuItem::with_id(app, "toggle_ball", "显示/隐藏悬浮球", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
 
@@ -1324,6 +1329,7 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .item(&open_main)
         .item(&quick_copy)
         .item(&open_settings)
+        .item(&check_update)
         .separator()
         .item(&toggle_ball)
         .separator()
@@ -1341,6 +1347,9 @@ pub(crate) fn handle_menu_action(app: &AppHandle, id: &str) {
         "open_settings" => {
             hide_quick_window(app, false);
             open_main_window(app, Some("#/settings"));
+        }
+        "check_update" => {
+            updater::trigger_manual_update_check(app.clone());
         }
         "hide_ball" => {
             hide_quick_window(app, false);
@@ -1487,6 +1496,8 @@ pub fn run() {
             pid_file,
             pinned: AtomicBool::new(false),
             exiting: AtomicBool::new(false),
+            pending_restart: AtomicBool::new(false),
+            pending_restart_binary: Mutex::new(None),
             last_quick_bridge_seq: AtomicU64::new(0),
             quick_stage: Mutex::new(QuickStage::List),
             quick_layout: Mutex::new(QuickLayoutPayload::default()),
@@ -1541,6 +1552,7 @@ pub fn run() {
                             hide_quick_window(app, true);
                         } else {
                             let _ = window.hide();
+                            updater::maybe_apply_pending_restart(app);
                         }
                     }
                 }
@@ -1604,6 +1616,8 @@ pub fn run() {
                     shortcut_str, err
                 );
             }
+
+            updater::start_background_updater(handle.clone());
 
             Ok(())
         })

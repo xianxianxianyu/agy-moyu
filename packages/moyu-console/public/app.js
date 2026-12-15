@@ -915,11 +915,63 @@ function renderSettingsUpdaterCard() {
   }
 }
 
+const BALL_INSTALL_SCRIPT_CMD =
+  "curl -fsSL https://github.com/xianxianxianyu/agy-moyu/releases/download/desktop-latest/install-desktop.sh | sh";
+
 async function loadBallStatus() {
   try {
     state.ballStatus = await apiJson("/api/ball/status");
     renderSettingsBallCard();
   } catch {
+    renderSettingsBallCard();
+  }
+}
+
+async function handleBallAutoUpdateToggle(enabled) {
+  state.ballBusy = true;
+  renderSettingsBallCard();
+  try {
+    const res = await apiJson("/api/ball/auto-update", {
+      method: "POST",
+      body: JSON.stringify({ enabled: Boolean(enabled) }),
+    });
+    state.ballStatus = res;
+    showToast(res.autoUpdate !== false ? "已开启自动更新桌面端" : "已关闭自动更新桌面端");
+  } catch (err) {
+    showToast(`桌面端自动更新配置失败：${err.message}`);
+  } finally {
+    state.ballBusy = false;
+    renderSettingsBallCard();
+  }
+}
+
+async function handleBallUpdate() {
+  const b = state.ballStatus;
+  state.ballBusy = true;
+  renderSettingsBallCard();
+  try {
+    const res = await apiJson("/api/ball/update", {
+      method: "POST",
+      body: JSON.stringify({ installIfMissing: !(b && b.installed) }),
+    });
+    state.ballStatus = res;
+    if (!res.ok) {
+      showToast(`桌面端更新失败：${res.error || "未知错误"}`);
+    } else if (res.updateResult?.status === "updated") {
+      state.ballInstallHintVisible = false;
+      const ver = res.updateResult.version ? `v${res.updateResult.version}` : "最新版本";
+      const sha = res.updateResult.shortCommit ? ` (${res.updateResult.shortCommit})` : "";
+      showToast(`moyu 桌面端已更新至 ${ver}${sha}`);
+    } else if (res.updateResult?.status === "up-to-date") {
+      const sha = res.updateResult.shortCommit ? ` (${res.updateResult.shortCommit})` : "";
+      showToast(`moyu 桌面端已是最新版本${sha}`);
+    } else {
+      showToast("桌面端检查完成");
+    }
+  } catch (err) {
+    showToast(`桌面端检查更新失败：${err.message}`);
+  } finally {
+    state.ballBusy = false;
     renderSettingsBallCard();
   }
 }
@@ -990,6 +1042,9 @@ function renderSettingsBallCard() {
   const quickTheme = state.theme === "dark" ? "dark" : "light";
   const quickPreviewUrl = `/studio/pstack/?mode=quick&theme=${quickTheme}`;
   const releaseUrl = b.releaseUrl || `${GITHUB_REPO_URL}/releases`;
+  const installScriptCmd = b.installScriptCmd || BALL_INSTALL_SCRIPT_CMD;
+  const autoUpdate = b.autoUpdate !== false;
+  const commitLabel = b.shortCommit || (b.buildCommit ? String(b.buildCommit).slice(0, 7) : "");
   const shortcutLabel = formatBallShortcutDisplay(b.shortcut);
   const remoteHost = !isLocalOrigin(window.location.origin);
   const showInstallHint = !installed && Boolean(state.ballInstallHintVisible);
@@ -1001,10 +1056,12 @@ function renderSettingsBallCard() {
           <i class="updater-status-dot"></i>
           <span>${escapeHtml(badge.label)}</span>
         </span>
+        ${commitLabel ? `<code class="mono-pill" title="已安装的桌面端构建提交">${escapeHtml(commitLabel)}</code>` : ""}
         ${running && b.pid ? `<span class="updater-branch-pill mono">PID ${escapeHtml(String(b.pid))}</span>` : ""}
         <code class="mono-pill" title="目标 Hub 地址 (${escapeHtml(b.hubSource || "local-default")})">${escapeHtml(hubUrl)}</code>
       </div>
       <div class="updater-actions">
+        <button id="btn-ball-update" class="btn sm quiet" type="button"${busy ? " disabled" : ""}>${busy ? "处理中…" : "检查并更新"}</button>
         <a
           id="btn-ball-preview-quick"
           class="btn sm quiet"
@@ -1023,16 +1080,30 @@ function renderSettingsBallCard() {
         <span class="updater-toggle-text">启用 moyu 桌面悬浮球</span>
       </label>
 
+      <label class="updater-toggle-label">
+        <input id="ball-auto-update-toggle" class="updater-switch-input" type="checkbox"${autoUpdate ? " checked" : ""}${busy ? " disabled" : ""} />
+        <span class="updater-switch-track" aria-hidden="true"></span>
+        <span class="updater-toggle-text">自动更新桌面端</span>
+      </label>
+
       <div class="ball-shortcut-wrap">
         <span class="updater-interval-label">全局快捷键</span>
         <kbd class="ball-kbd mono">${escapeHtml(shortcutLabel)}</kbd>
       </div>
     </div>
 
+    <div class="hub-connect-row ball-install-row">
+      <span class="hub-connect-label">零权限一键安装 / 修复</span>
+      <div class="hub-connect-value-wrap">
+        <code class="mono hub-connect-code" title="${escapeHtml(installScriptCmd)}">${escapeHtml(installScriptCmd)}</code>
+        <button id="btn-copy-ball-install" class="btn sm quiet" type="button">复制命令</button>
+      </div>
+    </div>
+
     ${
       showInstallHint
         ? `<div class="ball-hint-box">
-             <span>尚未检测到本地 moyu 桌面端：可前往 <a class="hub-repo-link" href="${escapeHtml(releaseUrl)}" target="_blank" rel="noopener noreferrer">GitHub Releases ↗</a> 下载对应系统安装包，或在终端运行 <code>moyu ball build</code> 本地编译。</span>
+             <span>尚未检测到本地 moyu 桌面端：可点击右上角「检查并更新」自动安装，或在终端运行上方命令（也可前往 <a class="hub-repo-link" href="${escapeHtml(releaseUrl)}" target="_blank" rel="noopener noreferrer">GitHub Releases ↗</a>）。</span>
              <a class="ball-hint-link" href="${escapeHtml(quickPreviewUrl)}" target="_blank" rel="noopener noreferrer">直接打开快选预览 →</a>
            </div>`
         : ""
@@ -1045,7 +1116,7 @@ function renderSettingsBallCard() {
     }
 
     <div class="updater-foot">
-      <p class="agent-rule-note">CLI 控制：<code>moyu ball start | stop | enable</code></p>
+      <p class="agent-rule-note">CLI 控制：<code>moyu ball start | stop | install | update</code></p>
       ${b.autoStart ? `<span class="badge-chip cobalt">开机自启已启用</span>` : ""}
     </div>
   `;
@@ -1054,6 +1125,27 @@ function renderSettingsBallCard() {
   if (toggleEl) {
     toggleEl.addEventListener("change", () => {
       void handleBallToggle(toggleEl.checked);
+    });
+  }
+
+  const autoUpdateToggleEl = document.getElementById("ball-auto-update-toggle");
+  if (autoUpdateToggleEl) {
+    autoUpdateToggleEl.addEventListener("change", () => {
+      void handleBallAutoUpdateToggle(autoUpdateToggleEl.checked);
+    });
+  }
+
+  const updateBtn = document.getElementById("btn-ball-update");
+  if (updateBtn) {
+    updateBtn.addEventListener("click", () => {
+      void handleBallUpdate();
+    });
+  }
+
+  const copyInstallBtn = document.getElementById("btn-copy-ball-install");
+  if (copyInstallBtn) {
+    copyInstallBtn.addEventListener("click", () => {
+      void copyText(installScriptCmd, "已复制桌面端零权限安装命令");
     });
   }
 

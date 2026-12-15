@@ -687,6 +687,7 @@ pub(crate) fn hide_quick_linux(app: &AppHandle) {
         }
         let _ = app_handle.emit_to("ball", "ball:quick-visibility", false);
         reassert_ball_overlay_linux(&app_handle);
+        crate::updater::maybe_apply_pending_restart(&app_handle);
     });
 }
 
@@ -854,6 +855,13 @@ pub(crate) fn popup_ball_context_menu(app: &AppHandle) {
             handle_menu_action(&app_settings, "open_settings");
         });
         menu.append(&item_settings);
+
+        let item_update = gtk::MenuItem::with_label("检查更新");
+        let app_update = app_handle.clone();
+        item_update.connect_activate(move |_| {
+            handle_menu_action(&app_update, "check_update");
+        });
+        menu.append(&item_update);
 
         let sep = gtk::SeparatorMenuItem::new();
         menu.append(&sep);

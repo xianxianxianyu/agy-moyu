@@ -7,7 +7,7 @@
  *                                                  Launch local web knowledge vault, Tailnet Hub & plugin governance console
  *   moyu service <install|status|restart|logs|uninstall>
  *                                                  Manage 7x24 OS daemon (launchd / systemd) & Tailscale Serve
- *   moyu ball <status|start|stop|enable|disable|build>
+ *   moyu ball <status|start|stop|enable|disable|install|update|auto-update|build>
  *                                                  Manage cross-platform moyu desktop companion
  *   moyu recall "<query>" [--top 5]                Fast (<100ms) local or remote Hub vault recall
  *   moyu search <query|--objective ...|read ...>   Fast multi-source hourglass search & evidence drill-down
@@ -107,7 +107,7 @@ function printAgentHelp() {
 5. Hub connection, 7x24 daemon, desktop ball, auto-update & capabilities:
    moyu connect <hub-url> [--token <secret>]  |  moyu disconnect  |  moyu status [--json]
    moyu ui [--port 3847] [--open]  |  moyu service <install|status|restart|logs|uninstall>  |  moyu capabilities --json
-   moyu ball <status|start|stop|enable|disable|build> [--url <hub>] [--json]
+   moyu ball <status|start|stop|enable|disable|install|update|auto-update|build> [--url <hub>] [--json]
    moyu update [--check|--force|--json]  |  moyu update auto <enable|disable|status|logs>`);
 }
 
@@ -136,7 +136,7 @@ Commands:
                                  Launch local web knowledge vault, Tailnet Hub & plugin governance console
   service <install|status|restart|logs|uninstall> [--port 3847] [--tailscale] [--dry-run] [--json]
                                  Manage 7x24 OS daemon (launchd / systemd) & Tailscale Serve
-  ball <status|start|stop|enable|disable|build> [--url <hubUrl>] [--shortcut <key>] [--dry-run] [--json]
+  ball <status|start|stop|enable|disable|install|update|auto-update|build> [--url <hubUrl>] [--json]
                                  Manage moyu desktop companion (Tauri v2)
   orca setup --bot <name> [...]  Legacy helper to link moyu skills into an Orca bot
   capabilities [--json]          Emit capabilities manifest, default vault root, and provider readiness

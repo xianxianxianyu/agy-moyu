@@ -3008,6 +3008,13 @@ a.evidence-title:hover .evidence-ext-icon {
   color: var(--fg-secondary);
 }
 
+.ball-install-row {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
 /* Section 2: Display & Flowchart Interaction Preferences */
 .ui-prefs-card {
   padding: 15px 18px;

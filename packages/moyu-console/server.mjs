@@ -10,9 +10,12 @@ import { fileURLToPath } from "node:url";
 
 import { createStudioRequestHandler } from "../../plugins/pstack/sidecars/studio/standalone.mjs";
 import {
+  BALL_MANIFEST_URL,
+  fetchBallReleaseManifest,
   getBallStatus,
   startBall,
   stopBall,
+  updateBall,
   updateBallConfig,
 } from "../../scripts/lib/ball-cli.mjs";
 import { setupOrcaBot } from "../../scripts/lib/orca-cli.mjs";
@@ -219,7 +222,11 @@ export async function createConsoleServer(options = {}) {
   const updaterFetchImpl = options.updaterFetchImpl || globalThis.fetch;
   const ballEnv = options.ballEnv || updaterEnv || process.env;
   const ballServiceDir = String(options.ballServiceDir || updaterServiceDir || "");
+  const ballFetchImpl = options.ballFetchImpl || updaterFetchImpl || globalThis.fetch;
   const uiEnv = options.uiEnv || options.ballEnv || options.updaterEnv || process.env;
+
+  const BALL_MANIFEST_CACHE_TTL_MS = 60_000;
+  let ballManifestCache = null;
   const host = options.host || "127.0.0.1";
   const requestedPort = options.port !== undefined ? Number(options.port) : 3847;
   const watchEnabled = options.watch !== false;
@@ -740,8 +747,80 @@ export async function createConsoleServer(options = {}) {
       return;
     }
 
-    // moyu desktop companion status, start/stop & config
+    // moyu desktop companion status, release-manifest cache, start/stop, update & config
+    if (method === "GET" && pathname === "/api/ball/release-manifest") {
+      const targetUrl = String(ballEnv?.MOYU_DESKTOP_MANIFEST_URL || "").trim() || BALL_MANIFEST_URL;
+      if (
+        ballManifestCache &&
+        ballManifestCache.expiresAt > Date.now() &&
+        ballManifestCache.manifestUrl === targetUrl
+      ) {
+        sendJson(res, 200, ballManifestCache.manifest, { "X-Moyu-Cache": "HIT" });
+        return;
+      }
+      const fetched = await fetchBallReleaseManifest({
+        env: ballEnv,
+        fetchImpl: ballFetchImpl,
+      });
+      if (!fetched.ok) {
+        sendJson(res, 502, {
+          ok: false,
+          manifestUrl: fetched.url,
+          error: fetched.error || "Failed to fetch desktop release manifest.",
+        });
+        return;
+      }
+      ballManifestCache = {
+        expiresAt: Date.now() + BALL_MANIFEST_CACHE_TTL_MS,
+        manifestUrl: fetched.url,
+        manifest: fetched.manifest,
+      };
+      sendJson(res, 200, fetched.manifest, { "X-Moyu-Cache": "MISS" });
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/ball/status") {
+      const status = getBallStatus({
+        env: ballEnv,
+        repoRoot,
+        serviceDir: ballServiceDir,
+      });
+      sendJson(res, 200, status);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/ball/update") {
+      const body = await readJsonBody(req);
+      const updateResult = await updateBall({
+        checkOnly: Boolean(body.checkOnly),
+        force: Boolean(body.force),
+        noRestart: Boolean(body.noRestart),
+        installIfMissing: Boolean(body.installIfMissing),
+        env: ballEnv,
+        repoRoot,
+        fetchImpl: ballFetchImpl,
+      });
+      const status = getBallStatus({
+        env: ballEnv,
+        repoRoot,
+        serviceDir: ballServiceDir,
+      });
+      sendJson(res, 200, {
+        ...status,
+        ok: Boolean(updateResult.ok),
+        updateResult,
+        ...(updateResult.error ? { error: updateResult.error } : {}),
+      });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/ball/auto-update") {
+      const body = await readJsonBody(req);
+      if (typeof body.enabled !== "boolean") {
+        sendJson(res, 400, { ok: false, error: "enabled must be a boolean." });
+        return;
+      }
+      updateBallConfig({ autoUpdate: body.enabled }, { env: ballEnv });
       const status = getBallStatus({
         env: ballEnv,
         repoRoot,
@@ -787,11 +866,14 @@ export async function createConsoleServer(options = {}) {
     if (method === "POST" && pathname === "/api/ball/config") {
       const body = await readJsonBody(req);
       const hasAny =
-        body.shortcut !== undefined || body.autoStart !== undefined || body.hubUrl !== undefined;
+        body.shortcut !== undefined ||
+        body.autoStart !== undefined ||
+        body.autoUpdate !== undefined ||
+        body.hubUrl !== undefined;
       if (!hasAny) {
         sendJson(res, 400, {
           ok: false,
-          error: "Expected shortcut, autoStart, or hubUrl in request body.",
+          error: "Expected shortcut, autoStart, autoUpdate, or hubUrl in request body.",
         });
         return;
       }
@@ -802,6 +884,13 @@ export async function createConsoleServer(options = {}) {
           return;
         }
         patch.autoStart = body.autoStart;
+      }
+      if (body.autoUpdate !== undefined) {
+        if (typeof body.autoUpdate !== "boolean") {
+          sendJson(res, 400, { ok: false, error: "autoUpdate must be a boolean." });
+          return;
+        }
+        patch.autoUpdate = body.autoUpdate;
       }
       if (body.shortcut !== undefined) {
         if (typeof body.shortcut !== "string" || !body.shortcut.trim() || body.shortcut.trim().length > 40) {

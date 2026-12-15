@@ -2,7 +2,15 @@ name: Release moyu
 
 on:
   push:
+    branches:
+      - main
+    paths:
+      - "packages/moyu-ball/**"
+      - "plugins/pstack/sidecars/studio/**"
+      - "scripts/lib/ball-cli.mjs"
+      - ".github/workflows/release-ball.yml"
     tags:
+      - "v*"
       - "ball-v*"
   workflow_dispatch:
     inputs:
@@ -13,6 +21,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-ball-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-ball:
@@ -80,39 +92,276 @@ jobs:
         working-directory: packages/moyu-ball
         run: npm install --no-audit --no-fund
 
-      - name: Build and attach moyu release artifacts
-        if: startsWith(github.ref, 'refs/tags/ball-v') || inputs.release_tag != ''
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: packages/moyu-ball
-          tagName: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
-          releaseName: "moyu ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}"
-          releaseBody: "Cross-platform moyu desktop companion installers for macOS (Apple Silicon & Intel), Windows, and Linux."
-          releaseDraft: false
-          prerelease: false
-          args: ${{ matrix.args }}
-
-      - name: Build moyu bundle (workflow_dispatch dry build without tag)
-        if: "!startsWith(github.ref, 'refs/tags/ball-v') && inputs.release_tag == ''"
+      - name: Build moyu desktop bundles
         working-directory: packages/moyu-ball
+        env:
+          MOYU_BUILD_COMMIT: ${{ github.sha }}
         run: npx tauri build ${{ matrix.args }}
 
       - name: Verify Linux X11 WM orb stacking and quick panel positioning
         if: matrix.platform == 'ubuntu-22.04'
         run: bash packages/moyu-ball/scripts/verify-linux-x11-wm.sh
 
-      - name: Upload built bundle artifacts
-        if: "!startsWith(github.ref, 'refs/tags/ball-v') && inputs.release_tag == ''"
+      - name: Stage standardized release assets (Linux)
+        if: matrix.label == 'linux-x64'
+        run: |
+          mkdir -p packages/moyu-ball/dist-release
+          RELEASE_DIR="packages/moyu-ball/src-tauri/target/release"
+          tar -C "$RELEASE_DIR" -czf packages/moyu-ball/dist-release/moyu-linux-x64.tar.gz moyu-desktop
+          DEB_FILE="$(find "$RELEASE_DIR/bundle/deb" -maxdepth 1 -type f -name '*.deb' | head -n 1)"
+          APPIMG_FILE="$(find "$RELEASE_DIR/bundle/appimage" -maxdepth 1 -type f -name '*.AppImage' | head -n 1)"
+          test -n "$DEB_FILE" && cp "$DEB_FILE" packages/moyu-ball/dist-release/moyu-linux-x64.deb
+          test -n "$APPIMG_FILE" && cp "$APPIMG_FILE" packages/moyu-ball/dist-release/moyu-linux-x64.AppImage
+          ls -lh packages/moyu-ball/dist-release
+
+      - name: Stage standardized release assets (macOS)
+        if: startsWith(matrix.label, 'macos-')
+        run: |
+          mkdir -p packages/moyu-ball/dist-release
+          BUNDLE_DIR="packages/moyu-ball/src-tauri/target/${{ matrix.target }}/release/bundle"
+          COPYFILE_DISABLE=1 tar -C "$BUNDLE_DIR/macos" -czf "packages/moyu-ball/dist-release/moyu-${{ matrix.label }}.tar.gz" moyu.app
+          DMG_FILE="$(find "$BUNDLE_DIR/dmg" -maxdepth 1 -type f -name '*.dmg' | head -n 1)"
+          test -n "$DMG_FILE" && cp "$DMG_FILE" "packages/moyu-ball/dist-release/moyu-${{ matrix.label }}.dmg"
+          ls -lh packages/moyu-ball/dist-release
+
+      - name: Stage standardized release assets (Windows)
+        if: matrix.label == 'windows-x64'
+        shell: pwsh
+        run: |
+          $dist = "packages/moyu-ball/dist-release"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          $releaseDir = "packages/moyu-ball/src-tauri/target/release"
+          tar -C $releaseDir -czf "$dist/moyu-windows-x64.tar.gz" moyu-desktop.exe
+          $nsis = Get-ChildItem -Path "$releaseDir/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
+          if (-not $nsis) {
+            throw "Expected NSIS setup .exe under $releaseDir/bundle/nsis"
+          }
+          Copy-Item -Force $nsis.FullName "$dist/moyu-windows-x64-setup.exe"
+          Get-ChildItem $dist
+
+      - name: Upload staged release assets
         uses: actions/upload-artifact@v4
         with:
           name: moyu-${{ matrix.label }}
-          path: |
-            packages/moyu-ball/src-tauri/target/**/release/bundle/dmg/*.dmg
-            packages/moyu-ball/src-tauri/target/**/release/bundle/macos/*.tar.gz
-            packages/moyu-ball/src-tauri/target/**/release/bundle/nsis/*.exe
-            packages/moyu-ball/src-tauri/target/**/release/bundle/msi/*.msi
-            packages/moyu-ball/src-tauri/target/**/release/bundle/appimage/*.AppImage
-            packages/moyu-ball/src-tauri/target/**/release/bundle/deb/*.deb
-          if-no-files-found: ignore
+          path: packages/moyu-ball/dist-release/*
+          if-no-files-found: error
+
+  publish-release:
+    needs: build-ball
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download all platform release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-stage
+          pattern: moyu-*
+          merge-multiple: true
+
+      - name: Include POSIX bootstrap script & generate SHA256SUMS + manifest
+        env:
+          GH_REPO: ${{ github.repository }}
+          BUILD_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          cp packages/moyu-ball/scripts/install-desktop.sh release-stage/install-desktop.sh
+          chmod 0755 release-stage/install-desktop.sh
+          node --input-type=module - <<'NODE'
+          import crypto from "node:crypto";
+          import fs from "node:fs";
+          import path from "node:path";
+
+          const stageDir = path.resolve("release-stage");
+          const conf = JSON.parse(fs.readFileSync("packages/moyu-ball/src-tauri/tauri.conf.json", "utf8"));
+          const version = String(conf.version || "0.1.0");
+          const commit = String(process.env.BUILD_SHA || "");
+          const shortCommit = commit.slice(0, 7);
+          const repo = String(process.env.GH_REPO || "xianxianxianyu/agy-moyu");
+          const baseUrl = `https://github.com/${repo}/releases/download/desktop-latest`;
+
+          const requiredFiles = [
+            "moyu-linux-x64.tar.gz",
+            "moyu-linux-x64.deb",
+            "moyu-linux-x64.AppImage",
+            "moyu-macos-arm64.tar.gz",
+            "moyu-macos-arm64.dmg",
+            "moyu-macos-x64.tar.gz",
+            "moyu-macos-x64.dmg",
+            "moyu-windows-x64.tar.gz",
+            "moyu-windows-x64-setup.exe",
+            "install-desktop.sh",
+          ];
+
+          const fileInfo = {};
+          const sumLines = [];
+          for (const name of requiredFiles.sort()) {
+            const fullPath = path.join(stageDir, name);
+            if (!fs.existsSync(fullPath)) {
+              throw new Error(`Missing staged release file: ${name}`);
+            }
+            const buf = fs.readFileSync(fullPath);
+            if (buf.length === 0) {
+              throw new Error(`Empty staged release file: ${name}`);
+            }
+            const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+            fileInfo[name] = { sha256, size: buf.length };
+            sumLines.push(`${sha256}  ${name}`);
+          }
+
+          fs.writeFileSync(path.join(stageDir, "SHA256SUMS.txt"), `${sumLines.join("\n")}\n`, "utf8");
+
+          const manifest = {
+            version,
+            commit,
+            shortCommit,
+            builtAt: new Date().toISOString(),
+            runId: String(process.env.RUN_ID || ""),
+            installScriptUrl: `${baseUrl}/install-desktop.sh`,
+            sha256SumsUrl: `${baseUrl}/SHA256SUMS.txt`,
+            assets: {
+              "linux-x64": {
+                url: `${baseUrl}/moyu-linux-x64.tar.gz`,
+                sha256: fileInfo["moyu-linux-x64.tar.gz"].sha256,
+                size: fileInfo["moyu-linux-x64.tar.gz"].size,
+                binary: "moyu-desktop",
+                debUrl: `${baseUrl}/moyu-linux-x64.deb`,
+                debSha256: fileInfo["moyu-linux-x64.deb"].sha256,
+                appImageUrl: `${baseUrl}/moyu-linux-x64.AppImage`,
+                appImageSha256: fileInfo["moyu-linux-x64.AppImage"].sha256,
+              },
+              "darwin-arm64": {
+                url: `${baseUrl}/moyu-macos-arm64.tar.gz`,
+                sha256: fileInfo["moyu-macos-arm64.tar.gz"].sha256,
+                size: fileInfo["moyu-macos-arm64.tar.gz"].size,
+                binary: "moyu.app",
+                dmgUrl: `${baseUrl}/moyu-macos-arm64.dmg`,
+                dmgSha256: fileInfo["moyu-macos-arm64.dmg"].sha256,
+              },
+              "darwin-x64": {
+                url: `${baseUrl}/moyu-macos-x64.tar.gz`,
+                sha256: fileInfo["moyu-macos-x64.tar.gz"].sha256,
+                size: fileInfo["moyu-macos-x64.tar.gz"].size,
+                binary: "moyu.app",
+                dmgUrl: `${baseUrl}/moyu-macos-x64.dmg`,
+                dmgSha256: fileInfo["moyu-macos-x64.dmg"].sha256,
+              },
+              "win32-x64": {
+                url: `${baseUrl}/moyu-windows-x64.tar.gz`,
+                sha256: fileInfo["moyu-windows-x64.tar.gz"].sha256,
+                size: fileInfo["moyu-windows-x64.tar.gz"].size,
+                binary: "moyu-desktop.exe",
+                installerUrl: `${baseUrl}/moyu-windows-x64-setup.exe`,
+                installerSha256: fileInfo["moyu-windows-x64-setup.exe"].sha256,
+              },
+            },
+          };
+
+          fs.writeFileSync(
+            path.join(stageDir, "desktop-manifest.json"),
+            `${JSON.stringify(manifest, null, 2)}\n`,
+            "utf8"
+          );
+          NODE
+          ls -lh release-stage
+
+      - name: Publish rolling desktop-latest release (and optional tag release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_SHA: ${{ github.sha }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref }}
+        run: |
+          cat >release-notes.txt <<EOF
+          Rolling cross-platform moyu desktop release.
+
+          - Commit: \`${BUILD_SHA}\`
+          - Built at: $(date -u '+%Y-%m-%dT%H:%M:%SZ')
+          - Zero-sudo install/repair:
+            \`\`\`sh
+            curl -fsSL https://github.com/${GH_REPO}/releases/download/desktop-latest/install-desktop.sh | sh
+            \`\`\`
+          EOF
+
+          if gh release view desktop-latest --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/desktop-latest" \
+              -f sha="$BUILD_SHA" -F force=true >/dev/null 2>&1 || true
+            gh release upload desktop-latest release-stage/* --repo "$GH_REPO" --clobber
+            gh release edit desktop-latest --repo "$GH_REPO" \
+              --title "moyu Desktop (Latest)" \
+              --notes-file release-notes.txt \
+              --latest
+          else
+            gh release create desktop-latest release-stage/* --repo "$GH_REPO" \
+              --target "$BUILD_SHA" \
+              --title "moyu Desktop (Latest)" \
+              --notes-file release-notes.txt \
+              --latest
+          fi
+
+          EXTRA_TAG=""
+          if [ -n "$INPUT_TAG" ]; then
+            EXTRA_TAG="$INPUT_TAG"
+          elif printf '%s' "$REF_TYPE" | grep -q '^refs/tags/'; then
+            EXTRA_TAG="$REF_NAME"
+          fi
+
+          if [ -n "$EXTRA_TAG" ] && [ "$EXTRA_TAG" != "desktop-latest" ]; then
+            if gh release view "$EXTRA_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+              gh release upload "$EXTRA_TAG" release-stage/* --repo "$GH_REPO" --clobber
+            else
+              gh release create "$EXTRA_TAG" release-stage/* --repo "$GH_REPO" \
+                --target "$BUILD_SHA" \
+                --title "moyu $EXTRA_TAG" \
+                --notes-file release-notes.txt
+            fi
+          fi
+
+      - name: Smoke-verify desktop-latest manifest live
+        env:
+          GH_REPO: ${{ github.repository }}
+          BUILD_SHA: ${{ github.sha }}
+        run: |
+          URL="https://github.com/${GH_REPO}/releases/download/desktop-latest/desktop-manifest.json"
+          node - <<'NODE' "$URL" "$BUILD_SHA"
+          const [url, expectedSha] = process.argv.slice(2);
+          async function verify() {
+            let lastErr = null;
+            for (let i = 0; i < 6; i += 1) {
+              try {
+                const res = await fetch(url, { headers: { "Cache-Control": "no-cache" } });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const data = await res.json();
+                if (data.commit !== expectedSha) {
+                  throw new Error(`Expected commit ${expectedSha}, got ${data.commit}`);
+                }
+                for (const key of ["linux-x64", "darwin-arm64", "darwin-x64", "win32-x64"]) {
+                  if (!data.assets?.[key]?.url || !data.assets?.[key]?.sha256) {
+                    throw new Error(`Missing manifest asset for ${key}`);
+                  }
+                }
+                console.log("Verified desktop-latest manifest:", { version: data.version, commit: data.commit });
+                return;
+              } catch (err) {
+                lastErr = err;
+                await new Promise((r) => setTimeout(r, 5000));
+              }
+            }
+            throw lastErr;
+          }
+          verify().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          NODE

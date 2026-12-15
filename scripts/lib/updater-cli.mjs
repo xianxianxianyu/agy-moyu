@@ -602,6 +602,63 @@ function runSmokeTest(repoRoot, paths, env) {
   }
 }
 
+async function syncDesktopBallOnUpdate({
+  checkOnly = false,
+  force = false,
+  noRestart = false,
+  env = process.env,
+  platform = process.platform,
+  repoRoot = DEFAULT_REPO_ROOT,
+  fetchImpl = globalThis.fetch,
+  logPath = '',
+} = {}) {
+  if (env?.MOYU_SKIP_BALL_UPDATE === '1') {
+    return null;
+  }
+  if (env?.NODE_TEST_CONTEXT && !String(env?.MOYU_DESKTOP_MANIFEST_URL || '').trim()) {
+    return null;
+  }
+  try {
+    const { getBallStatus, updateBall } = await import('./ball-cli.mjs');
+    const st = getBallStatus({ env, platform, repoRoot });
+    if (!st.installed) {
+      return null;
+    }
+    if (!checkOnly && !force && st.autoUpdate === false) {
+      return { ok: true, status: 'skipped-disabled', installed: true };
+    }
+    const res = await updateBall({
+      checkOnly,
+      force,
+      noRestart,
+      env,
+      platform,
+      repoRoot,
+      fetchImpl,
+    });
+    if (!res.ok) {
+      if (logPath) {
+        appendUpdaterLog(logPath, 'WARN', `Desktop ball update warning: ${res.error}`);
+      }
+      return { ok: false, status: 'warning', warning: res.error };
+    }
+    if (res.status === 'updated' && logPath) {
+      appendUpdaterLog(
+        logPath,
+        'INFO',
+        `Desktop ball updated to ${res.version} (${res.shortCommit}), restarted=${res.restarted}`
+      );
+    }
+    return res;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (logPath) {
+      appendUpdaterLog(logPath, 'WARN', `Desktop ball update check failed: ${msg}`);
+    }
+    return { ok: false, status: 'warning', warning: msg };
+  }
+}
+
 function defaultServiceOps({ repoRoot, platform, homeDir, serviceDir }) {
   return {
     async status() {
@@ -713,6 +770,16 @@ export async function runSafeUpdate({
             env,
             fetchImpl,
           });
+          const desktopUpdate = await syncDesktopBallOnUpdate({
+            checkOnly: true,
+            force,
+            noRestart: true,
+            env,
+            platform,
+            repoRoot: resolvedRepoRoot,
+            fetchImpl,
+            logPath: paths.logPath,
+          });
           if (gh.ok) {
             const state = persist({
               lastCheckAt: nowIso,
@@ -739,6 +806,7 @@ export async function runSafeUpdate({
               behind: gh.behind,
               ahead: gh.ahead,
               commits: gh.commits,
+              ...(desktopUpdate ? { desktopUpdate } : {}),
               state,
             };
           }
@@ -775,6 +843,7 @@ export async function runSafeUpdate({
             currentSha: effectiveSha,
             remoteSha: fallbackRemote,
             warning: gh.error,
+            ...(desktopUpdate ? { desktopUpdate } : {}),
             state,
           };
         }
@@ -969,6 +1038,16 @@ export async function runSafeUpdate({
         serviceRestarted: false,
       });
       appendUpdaterLog(paths.logPath, 'INFO', `up-to-date: ${branch}@${currentSha}`);
+      const desktopUpdate = await syncDesktopBallOnUpdate({
+        checkOnly,
+        force,
+        noRestart,
+        env,
+        platform,
+        repoRoot: resolvedRepoRoot,
+        fetchImpl,
+        logPath: paths.logPath,
+      });
       return {
         ok: true,
         status: 'up-to-date',
@@ -977,6 +1056,7 @@ export async function runSafeUpdate({
         remoteSha,
         ahead: 0,
         behind: 0,
+        ...(desktopUpdate ? { desktopUpdate } : {}),
         state,
       };
     }
@@ -1012,6 +1092,16 @@ export async function runSafeUpdate({
         'INFO',
         `behind: ${currentSha} -> ${remoteSha} (${behind} commit(s) behind)`
       );
+      const desktopUpdate = await syncDesktopBallOnUpdate({
+        checkOnly: true,
+        force,
+        noRestart: true,
+        env,
+        platform,
+        repoRoot: resolvedRepoRoot,
+        fetchImpl,
+        logPath: paths.logPath,
+      });
       return {
         ok: true,
         status: 'behind',
@@ -1021,6 +1111,7 @@ export async function runSafeUpdate({
         behind,
         ahead: 0,
         commits,
+        ...(desktopUpdate ? { desktopUpdate } : {}),
         state,
       };
     }
@@ -1154,6 +1245,16 @@ export async function runSafeUpdate({
       'INFO',
       `updated: ${prevSha} -> ${newSha} (${behind} commit(s), serviceRestarted=${serviceRestarted})`
     );
+    const desktopUpdate = await syncDesktopBallOnUpdate({
+      checkOnly: false,
+      force,
+      noRestart,
+      env,
+      platform,
+      repoRoot: resolvedRepoRoot,
+      fetchImpl,
+      logPath: paths.logPath,
+    });
     return {
       ok: true,
       status: 'updated',
@@ -1165,6 +1266,7 @@ export async function runSafeUpdate({
       commits,
       serviceRestarted,
       updatedAt,
+      ...(desktopUpdate ? { desktopUpdate } : {}),
       state,
     };
   } finally {
@@ -2120,6 +2222,18 @@ export async function runUpdaterCli(
     console.log(`[moyu update] Throttled (last checked at ${res.lastCheckAt}).`);
   } else {
     console.error(`[moyu update] Error: ${res.error}`);
+  }
+
+  if (res.desktopUpdate?.status === 'updated') {
+    console.log(
+      `[moyu ball] Desktop updated to ${res.desktopUpdate.version} (${res.desktopUpdate.shortCommit})${res.desktopUpdate.restarted ? ' (restarted)' : ''}.`
+    );
+  } else if (res.desktopUpdate?.status === 'update-available') {
+    console.log(
+      `[moyu ball] Desktop update available: ${res.desktopUpdate.shortCurrentCommit || 'untracked'} -> ${res.desktopUpdate.shortRemoteCommit}`
+    );
+  } else if (res.desktopUpdate?.status === 'warning' && res.desktopUpdate.warning) {
+    console.warn(`[moyu ball] Warning: ${res.desktopUpdate.warning}`);
   }
 
   return res.ok ? 0 : 1;
