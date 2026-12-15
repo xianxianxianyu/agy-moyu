@@ -1,14 +1,52 @@
 /**
- * @fileoverview Studio-grade Mermaid-standard SVG Flowchart Engine & Exporter.
+ * @fileoverview Studio-grade Mermaid-standard Adaptive SVG Flowchart Engine & Exporter.
  *
  * Key geometric guarantees:
- * - Wide, airy coordinate space (~860–900px) with generous branch & row spacing
- * - Mathematically exact chord sizing for softly rounded decision diamonds so
- *   text never touches or crosses slanted edges
- * - Greedy multi-row chip wrapping inside process nodes so long mount tokens
- *   never overflow node rectangles
- * - Clean dot-grid-ready vector styling + standard `flowchart TD` export
+ * - Scales all typography, padding, line heights, node widths, badge pills, and
+ *   decision diamonds proportionally from `fontSize` (12..22, default 14px)
+ * - Greedy pixel-width multi-line wrapping for both titles and subtitles so
+ *   CJK & English text never overflows rectangles, diamonds, or pills at any size
+ * - Mathematically exact chord sizing for softly rounded decision diamonds
+ * - Renders `<svg>` at intrinsic pixel dimensions (`width` × `height`) so
+ *   `14px` in SVG equals true `14px` on screen at `zoom = 1.0`
  */
+
+const FC_MIN_FONT_SIZE = 12;
+const FC_MAX_FONT_SIZE = 22;
+const FC_DEFAULT_FONT_SIZE = 14;
+
+function fcClampFontSize(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return FC_DEFAULT_FONT_SIZE;
+  return Math.max(FC_MIN_FONT_SIZE, Math.min(FC_MAX_FONT_SIZE, Math.round(n)));
+}
+
+function fcMeasureMetrics(rawFontSize) {
+  const fontSize = fcClampFontSize(rawFontSize);
+  const scale = fontSize / 14;
+  const titleFont = +(15 * scale).toFixed(1);
+  const decisionFont = +(14.5 * scale).toFixed(1);
+  const subFont = +(14 * scale).toFixed(1);
+  const badgeFont = fontSize === 14 ? 12.5 : Math.round(12.5 * scale);
+  const copiedFont = Math.round(11.5 * scale);
+  return {
+    fontSize,
+    scale,
+    titleFont,
+    decisionFont,
+    subFont,
+    badgeFont,
+    copiedFont,
+    titleLineH: Math.round(21 * scale),
+    decisionLineH: Math.round(20 * scale),
+    subLineH: Math.round(20 * scale),
+    chipH: Math.round(24 * scale),
+    chipGap: Math.round(7 * scale),
+    chipRowGap: Math.round(6 * scale),
+    chipPadX: Math.round(18 * scale),
+    padY: Math.round(14 * scale),
+  };
+}
 
 function escXml(str) {
   return String(str ?? '')
@@ -19,44 +57,102 @@ function escXml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function estimateTextWidth(text, fontSize = 13) {
+function fcCharUnit(ch) {
+  const code = ch.charCodeAt(0);
+  if (code > 127) return 1.04;
+  if ('MW@%#&QGOD'.includes(ch)) return 0.78;
+  if ('ilIjtfr.,:;!|()[]{}/\\ '.includes(ch)) return 0.44;
+  if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) return 0.66;
+  return 0.6;
+}
+
+function estimateTextWidth(text, fontSize = 14) {
   let units = 0;
   for (const ch of String(text || '')) {
-    units += ch.charCodeAt(0) > 127 ? 1.02 : 0.6;
+    units += fcCharUnit(ch);
   }
   return Math.ceil(units * fontSize);
 }
 
-function wrapLabel(text, maxUnits = 18) {
-  const s = String(text || '').trim();
-  if (!s) return [''];
-  let total = 0;
-  for (const ch of s) total += ch.charCodeAt(0) > 127 ? 1 : 0.58;
-  if (total <= maxUnits) return [s];
+function fcWrapTextToWidth(text, maxPixelWidth, fontSizePx) {
+  const s = String(text || '').trim().replace(/\s+/g, ' ');
+  if (!s) return [];
+  if (estimateTextWidth(s, fontSizePx) <= maxPixelWidth) return [s];
 
-  const mid = Math.floor(s.length / 2);
-  let splitIdx = -1;
-  let bestDist = Infinity;
-  for (let i = 2; i < s.length - 2; i++) {
-    if (' /、·，,：:？?'.includes(s[i])) {
-      const d = Math.abs(i - mid);
-      if (d < bestDist) {
-        bestDist = d;
-        splitIdx = i + (s[i] === ' ' ? 0 : 1);
+  // Prefer a balanced two-line split at natural delimiters when it fits cleanly in 2 lines.
+  if (estimateTextWidth(s, fontSizePx) <= maxPixelWidth * 1.88) {
+    const mid = Math.floor(s.length / 2);
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 2; i < s.length - 2; i++) {
+      if (' /、·，,：:？?→—-'.includes(s[i])) {
+        const splitAt = s[i] === ' ' ? i : i + 1;
+        const l1 = s.slice(0, splitAt).trim();
+        const l2 = s.slice(splitAt).trim();
+        if (
+          l1 &&
+          l2 &&
+          estimateTextWidth(l1, fontSizePx) <= maxPixelWidth &&
+          estimateTextWidth(l2, fontSizePx) <= maxPixelWidth
+        ) {
+          const d = Math.abs(i - mid);
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = splitAt;
+          }
+        }
       }
     }
+    if (bestIdx !== -1) {
+      return [s.slice(0, bestIdx).trim(), s.slice(bestIdx).trim()];
+    }
   }
-  if (splitIdx === -1) splitIdx = mid;
-  const l1 = s.slice(0, splitIdx).trim();
-  const l2 = s.slice(splitIdx).trim();
-  return l2 ? [l1, l2] : [l1];
+
+  // Greedy pixel-bounded multi-line wrapping so no line ever exceeds maxPixelWidth.
+  const lines = [];
+  let start = 0;
+  while (start < s.length) {
+    while (start < s.length && s[start] === ' ') start += 1;
+    if (start >= s.length) break;
+
+    let end = start;
+    let lastBreak = -1;
+    let units = 0;
+    while (end < s.length) {
+      const ch = s[end];
+      const nextUnits = units + fcCharUnit(ch);
+      if (Math.ceil(nextUnits * fontSizePx) > maxPixelWidth && end > start) {
+        break;
+      }
+      units = nextUnits;
+      if (' /、·，,：:？?→—-'.includes(ch)) {
+        lastBreak = ch === ' ' ? end : end + 1;
+      }
+      end += 1;
+    }
+
+    if (end < s.length && lastBreak > start + 1) {
+      const candidate = s.slice(start, lastBreak).trim();
+      if (candidate) {
+        lines.push(candidate);
+        start = lastBreak;
+        continue;
+      }
+    }
+
+    const slice = s.slice(start, end).trim();
+    if (slice) lines.push(slice);
+    start = end;
+  }
+
+  return lines.length > 0 ? lines : [s];
 }
 
-function packChipsIntoRows(mounts, maxRowWidth, chipGap = 6) {
+function fcPackChipsIntoRows(mounts, maxRowWidth, badgeFont, chipPadX, chipGap) {
   if (!Array.isArray(mounts) || mounts.length === 0) return [];
   const specs = mounts.map((tok) => ({
     tok,
-    w: Math.min(maxRowWidth, estimateTextWidth(tok, 10.5) + 18),
+    w: estimateTextWidth(tok, badgeFont) + chipPadX,
   }));
   const rows = [];
   let cur = [];
@@ -116,24 +212,142 @@ function roundedDiamondPath(cx, cy, w, h, fillet = 6) {
 }
 
 /**
- * Computes spacious deterministic layout for a Playbook graph spec.
+ * Computes spacious deterministic layout for a Playbook graph spec (or Playbook object).
  */
-export function layoutFlowchart(graph, options = {}) {
+export function layoutFlowchart(graphOrPlaybook, options = {}) {
+  const graph = graphOrPlaybook?.rows ? graphOrPlaybook : graphOrPlaybook?.graph || {};
   const rows = Array.isArray(graph?.rows) ? graph.rows : [];
   const edges = Array.isArray(graph?.edges) ? graph.edges : [];
   const subgraphs = Array.isArray(graph?.subgraphs) ? graph.subgraphs : [];
 
-  const hasLoopEdges = edges.some((e) => e.style === 'loop');
+  const metrics = fcMeasureMetrics(options.fontSize);
+  const {
+    scale,
+    titleFont,
+    decisionFont,
+    subFont,
+    badgeFont,
+    titleLineH,
+    decisionLineH,
+    subLineH,
+    chipH,
+    chipGap,
+    chipRowGap,
+    chipPadX,
+    padY,
+  } = metrics;
+
   const hasSubgraphs = subgraphs.length > 0;
 
-  const canvasWidth = options.width || (hasLoopEdges ? 900 : 860);
-  const padLeft = hasSubgraphs ? 44 : 28;
-  const padRight = hasLoopEdges ? 168 : (hasSubgraphs ? 44 : 28);
-  const usableWidth = canvasWidth - padLeft - padRight;
+  // Pass 1: Measure each row's nodes from the active fontSize so boxes always contain text & pills.
+  const measuredRows = rows.map((rowItems) => {
+    const count = rowItems.length;
+    const colGap = Math.round((count >= 3 ? 28 : 44) * scale);
+    const targetMaxW =
+      count === 1
+        ? Math.round(468 * scale)
+        : count === 2
+          ? Math.round(336 * scale)
+          : Math.round(256 * scale);
+    const targetMinW =
+      count === 1
+        ? Math.round(372 * scale)
+        : count === 2
+          ? Math.round(236 * scale)
+          : Math.round(192 * scale);
+
+    const measuredItems = rowItems.map((item) => {
+      const type = item.type || 'step';
+      const mounts = Array.isArray(item.mounts) ? item.mounts : [];
+
+      if (type === 'decision') {
+        const decTargetW = Math.round((count > 1 ? 188 : 268) * scale);
+        const rawLines = fcWrapTextToWidth(item.label, decTargetW, decisionFont);
+        const lines = rawLines.length > 0 ? rawLines : [''];
+        const h = Math.max(
+          Math.round(78 * scale),
+          Math.round((lines.length * decisionLineH + 46 * scale) * 1.16)
+        );
+        let reqW = Math.max(200, Math.round(220 * scale));
+        lines.forEach((line, idx) => {
+          const textW = estimateTextWidth(line, decisionFont);
+          const dy = (idx - (lines.length - 1) / 2) * decisionLineH;
+          const yEdge = Math.abs(dy) + decisionLineH * 0.56;
+          const chordRatio = Math.max(0.36, 1 - (2 * yEdge) / h);
+          const needed = Math.ceil((textW + Math.round(44 * scale)) / chordRatio);
+          if (needed > reqW) reqW = needed;
+        });
+        return {
+          item,
+          type,
+          lines,
+          subLines: [],
+          mounts,
+          chipRows: [],
+          w: reqW,
+          h: Math.max(70, h),
+        };
+      }
+
+      const horizPad = Math.round((type === 'subroutine' ? 60 : 44) * scale);
+      const innerMaxW = Math.max(Math.round(140 * scale), targetMaxW - horizPad);
+
+      const rawLines = fcWrapTextToWidth(item.label, innerMaxW, titleFont);
+      const lines = rawLines.length > 0 ? rawLines : [''];
+      const subLines = item.sub ? fcWrapTextToWidth(item.sub, innerMaxW, subFont) : [];
+      const chipRows = fcPackChipsIntoRows(mounts, innerMaxW, badgeFont, chipPadX, chipGap);
+
+      const labelW = Math.max(0, ...lines.map((l) => estimateTextWidth(l, titleFont)));
+      const subW = subLines.length > 0 ? Math.max(...subLines.map((l) => estimateTextWidth(l, subFont))) : 0;
+      const chipsMaxW = chipRows.length > 0 ? Math.max(...chipRows.map((cr) => cr.totalW)) : 0;
+
+      const contentW = Math.max(labelW, subW, chipsMaxW);
+      const minW = type === 'subroutine' ? Math.max(targetMinW, Math.round(300 * scale)) : targetMinW;
+      const w = Math.max(minW, Math.ceil(contentW + horizPad));
+
+      const titleBlockH = lines.length * titleLineH;
+      const subGap = subLines.length > 0 ? Math.round(6 * scale) : 0;
+      const subBlockH = subLines.length * subLineH;
+      const chipGapTop = chipRows.length > 0 ? Math.round(10 * scale) : 0;
+      const chipsBlockH =
+        chipRows.length > 0
+          ? chipRows.length * chipH + (chipRows.length - 1) * chipRowGap
+          : 0;
+      const totalContentH = titleBlockH + subGap + subBlockH + chipGapTop + chipsBlockH;
+      const h = Math.max(Math.round(54 * scale), Math.ceil(totalContentH + padY * 2));
+
+      return {
+        item,
+        type,
+        lines,
+        subLines,
+        mounts,
+        chipRows,
+        w,
+        h,
+      };
+    });
+
+    const totalRowW =
+      measuredItems.reduce((acc, m) => acc + m.w, 0) + colGap * Math.max(0, count - 1);
+    return {
+      count,
+      colGap,
+      rowItems,
+      measuredItems,
+      totalRowW,
+    };
+  });
+
+  // Pass 2: Size canvas to contain every measured row cleanly.
+  const maxRowW = measuredRows.length > 0 ? Math.max(...measuredRows.map((r) => r.totalRowW)) : Math.round(480 * scale);
+
+  const padLeft = Math.round((hasSubgraphs ? 36 : 24) * scale);
+  const usableWidth = Math.max(Math.round(380 * scale), maxRowW + Math.round(20 * scale));
   const centerX = padLeft + usableWidth / 2;
 
-  const subgraphPadTop = 34;
-  const subgraphPadBottom = 22;
+  const subgraphPadTop = Math.round(36 * scale);
+  const subgraphPadBottom = Math.round(22 * scale);
 
   const sgStartRows = new Map();
   const sgEndRows = new Map();
@@ -145,74 +359,27 @@ export function layoutFlowchart(graph, options = {}) {
   const nodeMap = new Map();
   const rowBounds = [];
 
-  let cursorY = 26;
+  let cursorY = Math.round(24 * scale);
 
-  for (let r = 0; r < rows.length; r++) {
+  for (let r = 0; r < measuredRows.length; r++) {
     if (sgStartRows.has(r)) {
       cursorY += subgraphPadTop;
     }
 
-    const rowItems = rows[r];
-    const count = rowItems.length;
-    const colGap = count >= 3 ? 26 : 48;
-    const maxNodeW =
-      count === 1
-        ? Math.min(480, usableWidth - 36)
-        : Math.floor((usableWidth - colGap * (count - 1) - 24) / count);
-
-    const measured = rowItems.map((item) => {
-      const type = item.type || 'step';
-      const mounts = Array.isArray(item.mounts) ? item.mounts : [];
-
-      if (type === 'decision') {
-        const lines = wrapLabel(item.label, count > 1 ? 11 : 15);
-        const h = lines.length > 1 ? 92 : 70;
-        const lineH = 16;
-        // Compute exact horizontal chord required so text never touches diamond sides
-        let reqW = 200;
-        lines.forEach((line, idx) => {
-          const textW = estimateTextWidth(line, 12);
-          const dy = lines.length > 1 ? (idx === 0 ? -8 : 8) : 0;
-          const yEdge = Math.abs(dy) + lineH / 2 + 2;
-          const chordRatio = Math.max(0.42, 1 - (2 * yEdge) / h);
-          const needed = Math.ceil((textW + 34) / chordRatio);
-          if (needed > reqW) reqW = needed;
-        });
-        const w = Math.min(maxNodeW, reqW);
-        return { item, type, lines, mounts, chipRows: [], w, h };
-      }
-
-      const lines = wrapLabel(item.label, count === 1 ? 26 : count === 2 ? 17 : 12);
-      const labelW = Math.max(...lines.map((l) => estimateTextWidth(l, 13)));
-      const subW = item.sub ? estimateTextWidth(item.sub, 11) : 0;
-
-      const innerMaxW = maxNodeW - (type === 'subroutine' ? 48 : 34);
-      const chipRows = packChipsIntoRows(mounts, innerMaxW, 6);
-      const chipsMaxW = chipRows.length > 0 ? Math.max(...chipRows.map((cr) => cr.totalW)) : 0;
-
-      const contentW = Math.max(labelW, subW, chipsMaxW);
-      const minW = type === 'subroutine' ? 280 : count === 1 ? 250 : 196;
-      const w = Math.min(maxNodeW, Math.max(minW, contentW + (type === 'subroutine' ? 52 : 38)));
-
-      let h = lines.length > 1 ? 54 : 44;
-      if (item.sub) h += 18;
-      if (chipRows.length > 0) h += chipRows.length * 25 + 6;
-      return { item, type, lines, mounts, chipRows, w, h };
-    });
-
-    const rowHeight = Math.max(...measured.map((m) => m.h));
-    const totalRowW =
-      measured.reduce((acc, m) => acc + m.w, 0) + colGap * Math.max(0, count - 1);
+    const rowSpec = measuredRows[r];
+    const { count, colGap, rowItems, measuredItems, totalRowW } = rowSpec;
+    const rowHeight = Math.max(...measuredItems.map((m) => m.h));
     let startX = centerX - totalRowW / 2;
 
-    for (let c = 0; c < measured.length; c++) {
-      const m = measured[c];
+    for (let c = 0; c < measuredItems.length; c++) {
+      const m = measuredItems[c];
       const x = Math.round(startX);
       const y = Math.round(cursorY + (rowHeight - m.h) / 2);
       nodeMap.set(m.item.id, {
         ...m.item,
         type: m.type,
         lines: m.lines,
+        subLines: m.subLines,
         mounts: m.mounts,
         chipRows: m.chipRows,
         row: r,
@@ -234,32 +401,104 @@ export function layoutFlowchart(graph, options = {}) {
     if (sgEndRows.has(r)) {
       cursorY += subgraphPadBottom;
     }
-    if (r < rows.length - 1) {
-      const nextCount = rows[r + 1].length;
+    if (r < measuredRows.length - 1) {
+      const nextCount = measuredRows[r + 1].count;
       const hasDecision = rowItems.some((it) => it.type === 'decision');
-      const gap = hasDecision || nextCount > count ? 62 : 48;
+      const gap = Math.round((hasDecision || nextCount > count ? 64 : 50) * scale);
       cursorY += gap;
     }
   }
 
-  const totalHeight = Math.round(cursorY + 26);
+  const totalHeight = Math.round(cursorY + 26 * scale);
 
+  const sgPadX = Math.round(20 * scale);
+  const sgTitlePad = Math.round(36 * scale);
   const layoutSubgraphs = subgraphs.map((sg) => {
-    const startBound = rowBounds[sg.fromRow] || { top: 26 };
-    const endBound = rowBounds[sg.toRow] || { bottom: totalHeight - 26 };
+    const startBound = rowBounds[sg.fromRow] || { top: Math.round(24 * scale) };
+    const endBound = rowBounds[sg.toRow] || { bottom: totalHeight - Math.round(24 * scale) };
+    const memberNodes = [...nodeMap.values()].filter(
+      (n) => n.row >= sg.fromRow && n.row <= sg.toRow
+    );
+    const minNodeX =
+      memberNodes.length > 0 ? Math.min(...memberNodes.map((n) => n.x)) : padLeft;
+    const maxNodeRight =
+      memberNodes.length > 0
+        ? Math.max(...memberNodes.map((n) => n.x + n.w))
+        : padLeft + usableWidth;
+    const titleW = estimateTextWidth(sg.label, badgeFont) + sgTitlePad;
+    const rawW = Math.max(maxNodeRight - minNodeX + sgPadX * 2, titleW);
+    const boxCenter = (minNodeX + maxNodeRight) / 2;
+    const sgX = Math.max(Math.round(14 * scale), Math.round(boxCenter - rawW / 2));
     return {
       ...sg,
-      x: padLeft - 14,
-      y: Math.round(startBound.top - subgraphPadTop + 6),
-      w: Math.round(usableWidth + 28),
-      h: Math.round(endBound.bottom - startBound.top + subgraphPadTop + subgraphPadBottom - 6),
+      x: sgX,
+      y: Math.round(startBound.top - subgraphPadTop + 6 * scale),
+      w: Math.round(rawW),
+      h: Math.round(endBound.bottom - startBound.top + subgraphPadTop + subgraphPadBottom - 6 * scale),
     };
   });
+
+  let maxVisualRight = Math.max(
+    padLeft + maxRowW + Math.round(24 * scale),
+    ...layoutSubgraphs.map((sg) => {
+      const labelW = estimateTextWidth(sg.label, badgeFont) + Math.round(20 * scale);
+      return Math.max(sg.x + sg.w, sg.x + Math.round(14 * scale) + labelW) + Math.round(18 * scale);
+    })
+  );
+
+  let loopLaneIdx = 0;
+  const loopEdgeGutters = new Map();
+  for (let ei = 0; ei < edges.length; ei += 1) {
+    const edge = edges[ei];
+    const src = nodeMap.get(edge.from);
+    const dst = nodeMap.get(edge.to);
+    if (!src || !dst) continue;
+    const isLoop = edge.style === 'loop' || dst.row <= src.row;
+    if (isLoop) {
+      const rMin = Math.min(src.row, dst.row);
+      const rMax = Math.max(src.row, dst.row);
+      let spanRight = Math.max(src.x + src.w, dst.x + dst.w);
+      for (const n of nodeMap.values()) {
+        if (n.row >= rMin && n.row <= rMax) {
+          spanRight = Math.max(spanRight, n.x + n.w);
+        }
+      }
+      for (const sg of layoutSubgraphs) {
+        if (!(sg.toRow < rMin || sg.fromRow > rMax)) {
+          spanRight = Math.max(spanRight, sg.x + sg.w);
+        }
+      }
+      const gutterX = Math.round(spanRight + 32 * scale + loopLaneIdx * Math.round(34 * scale));
+      loopLaneIdx += 1;
+      loopEdgeGutters.set(ei, gutterX);
+      const labelHalf = edge.label
+        ? Math.ceil((estimateTextWidth(edge.label, badgeFont) + Math.round(18 * scale)) / 2)
+        : Math.round(14 * scale);
+      maxVisualRight = Math.max(
+        maxVisualRight,
+        gutterX + Math.max(Math.round(20 * scale), labelHalf) + Math.round(14 * scale)
+      );
+    } else if (dst.row > src.row + 1 && Math.abs(src.cx - dst.cx) < Math.round(12 * scale)) {
+      const bypassX = Math.max(src.x + src.w, dst.x + dst.w) + Math.round(28 * scale);
+      const labelHalf = edge.label
+        ? Math.ceil((estimateTextWidth(edge.label, badgeFont) + Math.round(18 * scale)) / 2)
+        : Math.round(14 * scale);
+      maxVisualRight = Math.max(
+        maxVisualRight,
+        bypassX + Math.max(Math.round(18 * scale), labelHalf) + Math.round(14 * scale)
+      );
+    }
+  }
+
+  const minCanvasWidth = Math.round(Math.max(maxVisualRight, padLeft + usableWidth + Math.round(24 * scale)));
+  const canvasWidth = options.width ? Math.max(Math.round(options.width), minCanvasWidth) : minCanvasWidth;
 
   return {
     width: canvasWidth,
     height: totalHeight,
     usableRight: padLeft + usableWidth,
+    loopEdgeGutters,
+    metrics,
     nodeMap,
     nodes: [...nodeMap.values()],
     subgraphs: layoutSubgraphs,
@@ -268,19 +507,38 @@ export function layoutFlowchart(graph, options = {}) {
 }
 
 /**
- * Renders the Playbook control-flow graph to crisp interactive SVG.
+ * Renders the Playbook control-flow graph to crisp interactive SVG at intrinsic size.
  */
-export function renderFlowchartSvg(graph, opts = {}) {
+export function renderFlowchartSvg(graphOrPlaybook, opts = {}) {
+  const graph = graphOrPlaybook?.rows ? graphOrPlaybook : graphOrPlaybook?.graph || {};
   const activeTokens = opts.activeTokens instanceof Set ? opts.activeTokens : new Set();
   const activeNodeId = opts.activeNodeId || '';
   const quickCopy = Boolean(opts.quickCopy);
   const copiedNodeId = opts.copiedNodeId || '';
-  const layout = layoutFlowchart(graph, { width: opts.width });
-  const { width, height, usableRight, nodeMap, nodes, subgraphs, edges } = layout;
+  const layout = layoutFlowchart(graph, {
+    width: opts.width,
+    fontSize: opts.fontSize,
+  });
+  const { width, height, usableRight, loopEdgeGutters, metrics, nodeMap, nodes, subgraphs, edges } = layout;
+  const {
+    fontSize,
+    scale,
+    titleFont,
+    decisionFont,
+    subFont,
+    badgeFont,
+    copiedFont,
+    titleLineH,
+    decisionLineH,
+    subLineH,
+    chipH,
+    chipGap,
+    chipRowGap,
+  } = metrics;
 
   const parts = [];
   parts.push(
-    `<svg class="fc-svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="${escXml(graph?.topologyLabel || 'Playbook 流程图')}">`
+    `<svg class="fc-svg" data-font-size="${fontSize}" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" style="--fc-title-size:${titleFont}px;--fc-decision-size:${decisionFont}px;--fc-sub-size:${subFont}px;--fc-badge-size:${badgeFont}px;--fc-copied-size:${copiedFont}px;" role="img" aria-label="${escXml(graph?.topologyLabel || 'Playbook 流程图')}">`
   );
 
   parts.push(`
@@ -301,14 +559,14 @@ export function renderFlowchartSvg(graph, opts = {}) {
   for (const sg of subgraphs) {
     parts.push(`
       <g class="fc-subgraph">
-        <rect x="${sg.x}" y="${sg.y}" width="${sg.w}" height="${sg.h}" rx="12" class="fc-subgraph-box"></rect>
+        <rect x="${sg.x}" y="${sg.y}" width="${sg.w}" height="${sg.h}" rx="${Math.round(12 * scale)}" class="fc-subgraph-box"></rect>
       </g>
     `);
   }
 
   // 2. Edges
-  let loopLaneIdx = 0;
-  for (const edge of edges) {
+  for (let ei = 0; ei < edges.length; ei += 1) {
+    const edge = edges[ei];
     const src = nodeMap.get(edge.from);
     const dst = nodeMap.get(edge.to);
     if (!src || !dst) continue;
@@ -321,13 +579,15 @@ export function renderFlowchartSvg(graph, opts = {}) {
     let labelY = 0;
 
     if (isLoop) {
-      const gutterX = Math.min(width - 20, usableRight + 40 + loopLaneIdx * 34);
-      loopLaneIdx += 1;
+      const gutterX = Math.min(
+        width - Math.round(18 * scale),
+        loopEdgeGutters?.get(ei) ?? Math.round(usableRight + 32 * scale)
+      );
       const sx = src.x + src.w;
       const sy = src.cy;
       const tx = dst.x + dst.w;
       const ty = dst.cy;
-      const r = 12;
+      const r = Math.round(12 * scale);
       d = `M ${sx} ${sy} L ${gutterX - r} ${sy} Q ${gutterX} ${sy} ${gutterX} ${sy - r} L ${gutterX} ${ty + r} Q ${gutterX} ${ty} ${gutterX - r} ${ty} L ${tx + 2} ${ty}`;
       labelX = gutterX;
       labelY = Math.round((sy + ty) / 2);
@@ -337,24 +597,29 @@ export function renderFlowchartSvg(graph, opts = {}) {
       d = `M ${src.cx} ${sy} L ${dst.cx} ${ty}`;
       labelX = src.cx;
       labelY = Math.round((sy + ty) / 2);
-    } else if (dst.row > src.row + 1 && Math.abs(src.cx - dst.cx) < 12) {
-      const bypassX = Math.max(src.x + src.w, dst.x + dst.w) + 28;
+    } else if (dst.row > src.row + 1 && Math.abs(src.cx - dst.cx) < Math.round(12 * scale)) {
+      const bypassX = Math.max(src.x + src.w, dst.x + dst.w) + Math.round(28 * scale);
       const sy = src.cy;
       const ty = dst.cy;
-      d = `M ${src.x + src.w} ${sy} L ${bypassX - 8} ${sy} Q ${bypassX} ${sy} ${bypassX} ${sy + 8} L ${bypassX} ${ty - 8} Q ${bypassX} ${ty} ${bypassX - 8} ${ty} L ${dst.x + dst.w + 2} ${ty}`;
+      const br = Math.round(8 * scale);
+      d = `M ${src.x + src.w} ${sy} L ${bypassX - br} ${sy} Q ${bypassX} ${sy} ${bypassX} ${sy + br} L ${bypassX} ${ty - br} Q ${bypassX} ${ty} ${bypassX - br} ${ty} L ${dst.x + dst.w + 2} ${ty}`;
       labelX = bypassX;
       labelY = Math.round((sy + ty) / 2);
     } else {
       const sy = src.y + src.h;
       const ty = dst.y - 2;
       const isForking = src.rowCount < dst.rowCount;
-      // Place horizontal elbow slightly higher on forks so branch labels sit cleanly in the vertical drop
       const midY = isForking
         ? Math.round(sy + (ty - sy) * 0.36)
         : Math.round(sy + (ty - sy) * 0.62);
       const dx = dst.cx - src.cx;
       const dir = dx >= 0 ? 1 : -1;
-      const r = Math.min(11, Math.abs(dx) / 2, Math.abs(midY - sy) / 2, Math.abs(ty - midY) / 2);
+      const r = Math.min(
+        Math.round(11 * scale),
+        Math.abs(dx) / 2,
+        Math.abs(midY - sy) / 2,
+        Math.abs(ty - midY) / 2
+      );
 
       if (Math.abs(dx) < 4) {
         d = `M ${src.cx} ${sy} L ${dst.cx} ${ty}`;
@@ -380,57 +645,65 @@ export function renderFlowchartSvg(graph, opts = {}) {
     parts.push(`<path d="${d}" class="${edgeClass}" marker-end="${marker}"></path>`);
 
     if (edge.label) {
-      const lw = estimateTextWidth(edge.label, 11) + 16;
-      const lh = 20;
+      const lw = estimateTextWidth(edge.label, badgeFont) + Math.round(18 * scale);
+      const lh = Math.round(23 * scale);
       const clampedLx = isLoop
-        ? Math.min(width - lw / 2 - 6, Math.max(usableRight + lw / 2 - 6, labelX))
+        ? Math.min(width - lw / 2 - 6, Math.max(lw / 2 + 6, labelX))
         : labelX;
+      const textBaseY = +(labelY + badgeFont * 0.34).toFixed(1);
       parts.push(`
         <g class="fc-edge-label-group">
-          <rect x="${Math.round(clampedLx - lw / 2)}" y="${Math.round(labelY - lh / 2)}" width="${lw}" height="${lh}" rx="5" class="fc-edge-pill ${isLoop ? 'fc-edge-pill-loop' : ''}"></rect>
-          <text x="${Math.round(clampedLx)}" y="${Math.round(labelY + 4)}" text-anchor="middle" class="fc-edge-text ${isLoop ? 'fc-edge-text-loop' : ''}">${escXml(edge.label)}</text>
+          <rect x="${Math.round(clampedLx - lw / 2)}" y="${Math.round(labelY - lh / 2)}" width="${lw}" height="${lh}" rx="${Math.round(6 * scale)}" class="fc-edge-pill ${isLoop ? 'fc-edge-pill-loop' : ''}"></rect>
+          <text x="${Math.round(clampedLx)}" y="${textBaseY}" font-size="${badgeFont}" text-anchor="middle" class="fc-edge-text ${isLoop ? 'fc-edge-text-loop' : ''}">${escXml(edge.label)}</text>
         </g>
       `);
     }
   }
 
-  // 2.5. Subgraph floating title pills on top border (never crossed by entry arrows)
+  // 2.5. Subgraph floating title pills on top border
   for (const sg of subgraphs) {
-    const labelW = estimateTextWidth(sg.label, 11) + 18;
-    const lx = sg.x + 14;
-    const ly = sg.y - 10;
+    const labelW = estimateTextWidth(sg.label, badgeFont) + Math.round(20 * scale);
+    const labelH = Math.round(22 * scale);
+    const lx = Math.round(sg.x + 14 * scale);
+    const ly = Math.round(sg.y - labelH / 2);
+    const textBaseY = +(ly + labelH / 2 + badgeFont * 0.34).toFixed(1);
     parts.push(`
       <g class="fc-subgraph-title-group">
-        <rect x="${lx}" y="${ly}" width="${labelW}" height="20" rx="5" class="fc-edge-pill"></rect>
-        <text x="${lx + 9}" y="${ly + 13.5}" class="fc-subgraph-label">${escXml(sg.label)}</text>
+        <rect x="${lx}" y="${ly}" width="${labelW}" height="${labelH}" rx="${Math.round(6 * scale)}" class="fc-edge-pill"></rect>
+        <text x="${lx + Math.round(10 * scale)}" y="${textBaseY}" font-size="${badgeFont}" class="fc-subgraph-label">${escXml(sg.label)}</text>
       </g>
     `);
   }
 
   // 3. Nodes
+  const badgeBoxW = Math.round(68 * scale);
+  const badgeBoxH = Math.round(22 * scale);
+
   for (const n of nodes) {
     const isFocused = Boolean(activeNodeId && n.id === activeNodeId);
     const isCopied = Boolean(copiedNodeId && n.id === copiedNodeId);
 
     if (n.type === 'decision') {
-      const diamondD = roundedDiamondPath(n.cx, n.cy, n.w, n.h, 7);
+      const diamondD = roundedDiamondPath(n.cx, n.cy, n.w, n.h, Math.round(7 * scale));
       parts.push(
         `<g class="fc-node fc-node-decision ${isFocused ? 'fc-node-active' : ''} ${isCopied ? 'fc-node-copied' : ''}" data-action="select-graph-node" data-node-id="${escXml(n.id)}" style="cursor:pointer;" filter="url(#fc-shadow)">`
       );
       parts.push(`<path d="${diamondD}" class="fc-shape fc-shape-decision"></path>`);
-      const baseY = n.lines.length > 1 ? n.cy - 4 : n.cy + 4.5;
+      const firstLineCenterY = n.cy - ((n.lines.length - 1) * decisionLineH) / 2;
+      const baseY = +(firstLineCenterY + decisionFont * 0.35).toFixed(1);
       n.lines.forEach((line, idx) => {
         parts.push(
-          `<text x="${n.cx}" y="${baseY + idx * 17}" text-anchor="middle" class="fc-label fc-label-decision">${escXml(line)}</text>`
+          `<text x="${n.cx}" y="${+(baseY + idx * decisionLineH).toFixed(1)}" font-size="${decisionFont}" text-anchor="middle" class="fc-label fc-label-decision">${escXml(line)}</text>`
         );
       });
       if (isCopied) {
-        const bx = Math.round(n.x + n.w - 58);
-        const by = Math.round(n.y - 6);
+        const bx = Math.round(n.x + n.w - badgeBoxW);
+        const by = Math.round(n.y - Math.round(6 * scale));
+        const bTextY = +(by + badgeBoxH / 2 + copiedFont * 0.34).toFixed(1);
         parts.push(`
           <g class="fc-copied-badge">
-            <rect x="${bx}" y="${by}" width="58" height="19" rx="9.5" class="fc-copied-badge-bg"></rect>
-            <text x="${bx + 29}" y="${by + 13}" text-anchor="middle" class="fc-copied-badge-text">✓ 已复制</text>
+            <rect x="${bx}" y="${by}" width="${badgeBoxW}" height="${badgeBoxH}" rx="${Math.round(badgeBoxH / 2)}" class="fc-copied-badge-bg"></rect>
+            <text x="${Math.round(bx + badgeBoxW / 2)}" y="${bTextY}" font-size="${copiedFont}" text-anchor="middle" class="fc-copied-badge-text">✓ 已复制</text>
           </g>
         `);
       }
@@ -451,63 +724,78 @@ export function renderFlowchartSvg(graph, opts = {}) {
       `<g class="fc-node ${isSubroutine ? 'fc-node-subroutine' : 'fc-node-step'} ${isFocused ? 'fc-node-active' : ''} ${isCopied ? 'fc-node-copied' : ''}" filter="url(#fc-shadow)"${nodeActionAttrs}>`
     );
     parts.push(
-      `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${isSubroutine ? 8 : 10}" class="fc-shape ${isSubroutine ? 'fc-shape-subroutine' : 'fc-shape-step'}"></rect>`
+      `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${Math.round((isSubroutine ? 8 : 10) * scale)}" class="fc-shape ${isSubroutine ? 'fc-shape-subroutine' : 'fc-shape-step'}"></rect>`
     );
 
     if (isSubroutine) {
-      parts.push(`<line x1="${n.x + 10}" y1="${n.y}" x2="${n.x + 10}" y2="${n.y + n.h}" class="fc-subroutine-bar"></line>`);
-      parts.push(`<line x1="${n.x + n.w - 10}" y1="${n.y}" x2="${n.x + n.w - 10}" y2="${n.y + n.h}" class="fc-subroutine-bar"></line>`);
+      const barInset = Math.round(10 * scale);
+      parts.push(`<line x1="${n.x + barInset}" y1="${n.y}" x2="${n.x + barInset}" y2="${n.y + n.h}" class="fc-subroutine-bar"></line>`);
+      parts.push(`<line x1="${n.x + n.w - barInset}" y1="${n.y}" x2="${n.x + n.w - barInset}" y2="${n.y + n.h}" class="fc-subroutine-bar"></line>`);
     }
 
-    const hasBottomContent = Boolean(n.sub) || n.chipRows.length > 0;
-    let textY = hasBottomContent
-      ? n.y + (n.lines.length > 1 ? 21 : 25)
-      : (n.lines.length > 1 ? n.cy - 4 : n.cy + 5);
+    const subLines = Array.isArray(n.subLines) ? n.subLines : n.sub ? [n.sub] : [];
+    const titleBlockH = n.lines.length * titleLineH;
+    const subGap = subLines.length > 0 ? Math.round(6 * scale) : 0;
+    const subBlockH = subLines.length * subLineH;
+    const chipGapTop = n.chipRows.length > 0 ? Math.round(10 * scale) : 0;
+    const chipsBlockH =
+      n.chipRows.length > 0
+        ? n.chipRows.length * chipH + (n.chipRows.length - 1) * chipRowGap
+        : 0;
+    const totalContentH = titleBlockH + subGap + subBlockH + chipGapTop + chipsBlockH;
+    const contentTopY = n.y + (n.h - totalContentH) / 2;
 
     n.lines.forEach((line, idx) => {
+      const yPos = +(contentTopY + idx * titleLineH + titleLineH * 0.5 + titleFont * 0.34).toFixed(1);
       parts.push(
-        `<text x="${n.cx}" y="${textY + idx * 17}" text-anchor="middle" class="fc-label ${isSubroutine ? 'fc-label-subroutine' : ''}">${escXml(line)}</text>`
+        `<text x="${n.cx}" y="${yPos}" font-size="${titleFont}" text-anchor="middle" class="fc-label ${isSubroutine ? 'fc-label-subroutine' : ''}">${escXml(line)}</text>`
       );
     });
 
-    let nextY = textY + (n.lines.length - 1) * 17;
-
-    if (n.sub) {
-      nextY += 17;
-      parts.push(`<text x="${n.cx}" y="${nextY}" text-anchor="middle" class="fc-sub">${escXml(n.sub)}</text>`);
-    }
+    subLines.forEach((line, idx) => {
+      const yPos = +(
+        contentTopY +
+        titleBlockH +
+        subGap +
+        idx * subLineH +
+        subLineH * 0.5 +
+        subFont * 0.34
+      ).toFixed(1);
+      parts.push(
+        `<text x="${n.cx}" y="${yPos}" font-size="${subFont}" text-anchor="middle" class="fc-sub">${escXml(line)}</text>`
+      );
+    });
 
     // Multi-row wrapped interactive mount chips (guaranteed inside node box)
     if (n.chipRows.length > 0) {
-      const chipH = 20;
-      const chipGap = 6;
-      const totalChipsBlockH = n.chipRows.length * chipH + (n.chipRows.length - 1) * 5;
-      let cy = n.y + n.h - totalChipsBlockH - 8;
-
+      let cy = Math.round(contentTopY + titleBlockH + subGap + subBlockH + chipGapTop);
+      const chipRadius = Math.round(5 * scale);
       for (const row of n.chipRows) {
         let cx = Math.round(n.cx - row.totalW / 2);
         for (const cs of row.items) {
           const isActive = activeTokens.has(cs.tok);
           const toggleAttrs = quickCopy ? '' : ` data-action="toggle-graph-mount" data-token="${escXml(cs.tok)}"`;
+          const chipTextY = +(cy + chipH / 2 + badgeFont * 0.34).toFixed(1);
           parts.push(`
             <g class="fc-mount ${isActive ? 'fc-mount-active' : ''}"${toggleAttrs} style="cursor:pointer;">
-              <rect x="${cx}" y="${cy}" width="${cs.w}" height="${chipH}" rx="5" class="fc-mount-box"></rect>
-              <text x="${Math.round(cx + cs.w / 2)}" y="${cy + 13.5}" text-anchor="middle" class="fc-mount-text">${escXml(cs.tok)}</text>
+              <rect x="${cx}" y="${cy}" width="${cs.w}" height="${chipH}" rx="${chipRadius}" class="fc-mount-box"></rect>
+              <text x="${Math.round(cx + cs.w / 2)}" y="${chipTextY}" font-size="${badgeFont}" text-anchor="middle" class="fc-mount-text">${escXml(cs.tok)}</text>
             </g>
           `);
           cx += cs.w + chipGap;
         }
-        cy += chipH + 5;
+        cy += chipH + chipRowGap;
       }
     }
 
     if (isCopied) {
-      const bx = Math.round(n.x + n.w - 62);
-      const by = Math.round(n.y - 8);
+      const bx = Math.round(n.x + n.w - badgeBoxW - Math.round(4 * scale));
+      const by = Math.round(n.y - Math.round(8 * scale));
+      const bTextY = +(by + badgeBoxH / 2 + copiedFont * 0.34).toFixed(1);
       parts.push(`
         <g class="fc-copied-badge">
-          <rect x="${bx}" y="${by}" width="58" height="19" rx="9.5" class="fc-copied-badge-bg"></rect>
-          <text x="${bx + 29}" y="${by + 13}" text-anchor="middle" class="fc-copied-badge-text">✓ 已复制</text>
+          <rect x="${bx}" y="${by}" width="${badgeBoxW}" height="${badgeBoxH}" rx="${Math.round(badgeBoxH / 2)}" class="fc-copied-badge-bg"></rect>
+          <text x="${Math.round(bx + badgeBoxW / 2)}" y="${bTextY}" font-size="${copiedFont}" text-anchor="middle" class="fc-copied-badge-text">✓ 已复制</text>
         </g>
       `);
     }

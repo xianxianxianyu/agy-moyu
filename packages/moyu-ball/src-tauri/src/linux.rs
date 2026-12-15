@@ -8,10 +8,10 @@ use gtk::prelude::*;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, WebviewWindow};
 
 use crate::{
-    emit_quick_layout, emit_quick_reset, handle_menu_action, suppress_blur_for, BallState,
-    QuickLayoutPayload, QuickStage, BALL_WIN_SIZE, BLUR_SUPPRESS_RESIZE_MS, ORB_DIAMETER,
-    ORB_INSET, ORB_SNAP_THRESHOLD, QUICK_BLEED, QUICK_DELTA_W, QUICK_GAP, QUICK_H1, QUICK_H2,
-    QUICK_W1, QUICK_W2,
+    clamp_stage2_size, emit_quick_layout, emit_quick_reset, handle_menu_action,
+    resolve_stage2_size, store_last_quick_rect, suppress_blur_for, BallState, QuickLayoutPayload,
+    QuickStage, BALL_WIN_SIZE, BLUR_SUPPRESS_RESIZE_MS, ORB_DIAMETER, ORB_INSET,
+    ORB_SNAP_THRESHOLD, QUICK_BLEED, QUICK_GAP, QUICK_H1, QUICK_W1,
 };
 
 const BALL_SIZE_I32: i32 = BALL_WIN_SIZE as i32; // 58
@@ -21,11 +21,8 @@ const ORB_CENTER_OFFSET: i32 = BALL_SIZE_I32 / 2; // 29
 const ORB_SNAP_THRESHOLD_I32: i32 = ORB_SNAP_THRESHOLD as i32; // 44
 const QUICK_BLEED_I32: i32 = QUICK_BLEED as i32; // 12
 const QUICK_GAP_I32: i32 = QUICK_GAP as i32; // 8
-const QUICK_DELTA_W_I32: i32 = QUICK_DELTA_W as i32; // 536
 const QUICK_W1_I32: i32 = QUICK_W1 as i32; // 272
 const QUICK_H1_I32: i32 = QUICK_H1 as i32; // 444
-const QUICK_W2_I32: i32 = QUICK_W2 as i32; // 808
-const QUICK_H2_I32: i32 = QUICK_H2 as i32; // 492
 const EDGE_MARGIN_I32: i32 = 4;
 
 static DRAG_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -464,17 +461,20 @@ fn compute_linux_quick_geom(app: &AppHandle, stage: QuickStage) -> LinuxQuickGeo
     let (w, h, x) = match stage {
         QuickStage::List => (QUICK_W1_I32, QUICK_H1_I32, stage1_x),
         QuickStage::Detail => {
+            let (w2_f, h2_f) = resolve_stage2_size(wa.width() as f64, wa.height() as f64);
+            let w2 = w2_f.round() as i32;
+            let h2 = h2_f.round() as i32;
             let raw_x2 = if side == "left" {
-                anchor_stage1_x - QUICK_DELTA_W_I32
+                anchor_stage1_x + QUICK_W1_I32 - w2
             } else {
                 anchor_stage1_x
             };
             let stage2_x = clamp_i32(
                 raw_x2,
                 wa.x() + EDGE_MARGIN_I32,
-                wa.x() + wa.width() - QUICK_W2_I32 - EDGE_MARGIN_I32,
+                wa.x() + wa.width() - w2 - EDGE_MARGIN_I32,
             );
-            (QUICK_W2_I32, QUICK_H2_I32, stage2_x)
+            (w2, h2, stage2_x)
         }
     };
 
@@ -574,6 +574,13 @@ pub(crate) fn show_and_position_quick_linux(app: &AppHandle, quick: &WebviewWind
     run_on_gtk_main(app, move || {
         let gen = QUICK_GEOM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         let geom = compute_linux_quick_geom(&app_handle, QuickStage::List);
+        store_last_quick_rect(
+            &app_handle,
+            geom.x as f64,
+            geom.y as f64,
+            geom.w as f64,
+            geom.h as f64,
+        );
         emit_quick_reset(&app_handle);
         emit_quick_layout(&app_handle, &geom.layout);
         let _ = app_handle.emit_to("ball", "ball:quick-visibility", true);
@@ -605,6 +612,13 @@ pub(crate) fn resize_quick_stage_linux(
         suppress_blur_for(&app_handle, BLUR_SUPPRESS_RESIZE_MS);
         let gen = QUICK_GEOM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         let geom = compute_linux_quick_geom(&app_handle, stage);
+        store_last_quick_rect(
+            &app_handle,
+            geom.x as f64,
+            geom.y as f64,
+            geom.w as f64,
+            geom.h as f64,
+        );
         if let Some(quick_win) = app_handle.get_webview_window("quick") {
             if let Ok(quick_gtk) = quick_win.gtk_window() {
                 let ball_gtk = app_handle
@@ -655,6 +669,13 @@ pub(crate) fn hide_quick_linux(app: &AppHandle) {
             if let Ok(quick_gtk) = quick_win.gtk_window() {
                 quick_gtk.hide();
                 let geom = compute_linux_quick_geom(&app_handle, QuickStage::List);
+                store_last_quick_rect(
+                    &app_handle,
+                    geom.x as f64,
+                    geom.y as f64,
+                    geom.w as f64,
+                    geom.h as f64,
+                );
                 let ball_gtk = app_handle
                     .get_webview_window("ball")
                     .and_then(|b| b.gtk_window().ok());
@@ -666,6 +687,135 @@ pub(crate) fn hide_quick_linux(app: &AppHandle) {
         }
         let _ = app_handle.emit_to("ball", "ball:quick-visibility", false);
         reassert_ball_overlay_linux(&app_handle);
+    });
+}
+
+fn current_linux_quick_rect(
+    app: &AppHandle,
+    quick_gtk: &gtk::ApplicationWindow,
+) -> (i32, i32, i32, i32) {
+    let state = app.state::<BallState>();
+    if let Ok(guard) = state.last_quick_rect.lock() {
+        if let Some((x, y, w, h)) = *guard {
+            return (
+                x.round() as i32,
+                y.round() as i32,
+                w.round() as i32,
+                h.round() as i32,
+            );
+        }
+    };
+    let (qx, qy) = quick_gtk.position();
+    let (qw, qh) = quick_gtk.size();
+    if qw > 0 && qh > 0 {
+        return (qx, qy, qw, qh);
+    }
+    let stage = state
+        .quick_stage
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(QuickStage::List);
+    let geom = compute_linux_quick_geom(app, stage);
+    (geom.x, geom.y, geom.w, geom.h)
+}
+
+pub(crate) fn move_quick_window_linux(app: &AppHandle, dx: f64, dy: f64) {
+    let app_handle = app.clone();
+    run_on_gtk_main(app, move || {
+        suppress_blur_for(&app_handle, BLUR_SUPPRESS_RESIZE_MS);
+        let gen = QUICK_GEOM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let Some(quick_win) = app_handle.get_webview_window("quick") else {
+            return;
+        };
+        let Ok(quick_gtk) = quick_win.gtk_window() else {
+            return;
+        };
+        let (cur_x, cur_y, cur_w, cur_h) = current_linux_quick_rect(&app_handle, &quick_gtk);
+        let wa = workarea_for_point(cur_x + cur_w / 2, cur_y + cur_h / 2);
+        let new_x = clamp_i32(
+            cur_x + dx.round() as i32,
+            wa.x() + EDGE_MARGIN_I32,
+            wa.x() + wa.width() - cur_w - EDGE_MARGIN_I32,
+        );
+        let new_y = clamp_i32(
+            cur_y + dy.round() as i32,
+            wa.y() + EDGE_MARGIN_I32,
+            wa.y() + wa.height() - cur_h - EDGE_MARGIN_I32,
+        );
+        store_last_quick_rect(
+            &app_handle,
+            new_x as f64,
+            new_y as f64,
+            cur_w as f64,
+            cur_h as f64,
+        );
+        let ball_gtk = app_handle
+            .get_webview_window("ball")
+            .and_then(|b| b.gtk_window().ok());
+        apply_quick_utility_hints(&quick_gtk, ball_gtk.as_ref());
+        apply_quick_geometry_linux(&quick_win, new_x, new_y, cur_w, cur_h);
+        if quick_gtk.is_visible() {
+            quick_gtk.set_keep_above(true);
+            quick_gtk.stick();
+            schedule_quick_geometry_reconfirm(&quick_win, gen, new_x, new_y, cur_w, cur_h);
+        }
+    });
+}
+
+pub(crate) fn resize_quick_window_linux(
+    app: &AppHandle,
+    width: f64,
+    height: f64,
+    anchor_right: bool,
+) {
+    let app_handle = app.clone();
+    run_on_gtk_main(app, move || {
+        suppress_blur_for(&app_handle, BLUR_SUPPRESS_RESIZE_MS);
+        let gen = QUICK_GEOM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let Some(quick_win) = app_handle.get_webview_window("quick") else {
+            return;
+        };
+        let Ok(quick_gtk) = quick_win.gtk_window() else {
+            return;
+        };
+        let (cur_x, cur_y, cur_w, _cur_h) = current_linux_quick_rect(&app_handle, &quick_gtk);
+        let wa = workarea_for_point(cur_x + cur_w / 2, cur_y + 20);
+        let (w_f, h_f) =
+            clamp_stage2_size(width, height, wa.width() as f64, wa.height() as f64);
+        let new_w = w_f.round() as i32;
+        let new_h = h_f.round() as i32;
+        let raw_x = if anchor_right {
+            cur_x + cur_w - new_w
+        } else {
+            cur_x
+        };
+        let new_x = clamp_i32(
+            raw_x,
+            wa.x() + EDGE_MARGIN_I32,
+            wa.x() + wa.width() - new_w - EDGE_MARGIN_I32,
+        );
+        let new_y = clamp_i32(
+            cur_y,
+            wa.y() + EDGE_MARGIN_I32,
+            wa.y() + wa.height() - new_h - EDGE_MARGIN_I32,
+        );
+        store_last_quick_rect(
+            &app_handle,
+            new_x as f64,
+            new_y as f64,
+            new_w as f64,
+            new_h as f64,
+        );
+        let ball_gtk = app_handle
+            .get_webview_window("ball")
+            .and_then(|b| b.gtk_window().ok());
+        apply_quick_utility_hints(&quick_gtk, ball_gtk.as_ref());
+        apply_quick_geometry_linux(&quick_win, new_x, new_y, new_w, new_h);
+        if quick_gtk.is_visible() {
+            quick_gtk.set_keep_above(true);
+            quick_gtk.stick();
+            schedule_quick_geometry_reconfirm(&quick_win, gen, new_x, new_y, new_w, new_h);
+        }
     });
 }
 

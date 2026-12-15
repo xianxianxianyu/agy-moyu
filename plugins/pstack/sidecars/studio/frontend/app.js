@@ -81,9 +81,31 @@ const FONT_SIZE_OPTIONS = [
   { size: 12, label: '12px 紧凑' },
   { size: 13, label: '13px 偏小' },
   { size: 14, label: '14px 标准' },
-  { size: 15, label: '15px 偏大' },
-  { size: 16, label: '16px 宽松' },
+  { size: 15, label: '15px 舒适' },
+  { size: 16, label: '16px 偏大' },
+  { size: 18, label: '18px 大号' },
+  { size: 20, label: '20px 特大' },
+  { size: 22, label: '22px 超大' },
 ];
+
+const MOYU_UI_PREFS_KEY = 'moyu.ui.preferences';
+const MOYU_UI_PREFS_CHANNEL = 'moyu-ui-prefs';
+const MIN_MOYU_FONT_SIZE = 12;
+const MAX_MOYU_FONT_SIZE = 22;
+const DEFAULT_MOYU_FONT_SIZE = 14;
+
+function clampMoyuFontSize(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_MOYU_FONT_SIZE;
+  return Math.max(MIN_MOYU_FONT_SIZE, Math.min(MAX_MOYU_FONT_SIZE, Math.round(n)));
+}
+
+function normalizeFlowchartView(raw) {
+  return raw === 'fit' ? 'fit' : 'readable';
+}
+
+const studioUiPrefsChannel =
+  typeof BroadcastChannel === 'function' ? new BroadcastChannel(MOYU_UI_PREFS_CHANNEL) : null;
 
 const SETTINGS_TABS = [
   { id: 'general', title: '通用', sub: 'General' },
@@ -133,27 +155,68 @@ function loadSavedLaunchMode() {
 }
 
 function loadLocalUiPrefs() {
+  let themeMode = 'auto';
+  let fontFamily = 'system';
+  let fontSize = DEFAULT_MOYU_FONT_SIZE;
+  let flowchartView = 'readable';
+  let quickStage2Size = null;
   try {
-    const raw = window.localStorage?.getItem('pstack_studio_ui_prefs');
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        themeMode: ['auto', 'light', 'dark'].includes(parsed.themeMode) ? parsed.themeMode : 'auto',
-        fontFamily: FONT_OPTIONS.some((f) => f.id === parsed.fontFamily) ? parsed.fontFamily : 'system',
-        fontSize: Number.isFinite(Number(parsed.fontSize))
-          ? Math.max(12, Math.min(16, Math.round(Number(parsed.fontSize))))
-          : 14,
-      };
+    const rawStudio = window.localStorage?.getItem('pstack_studio_ui_prefs');
+    if (rawStudio) {
+      const parsed = JSON.parse(rawStudio);
+      if (['auto', 'light', 'dark'].includes(parsed.themeMode)) themeMode = parsed.themeMode;
+      if (FONT_OPTIONS.some((f) => f.id === parsed.fontFamily)) fontFamily = parsed.fontFamily;
+      if (Number.isFinite(Number(parsed.fontSize))) fontSize = clampMoyuFontSize(parsed.fontSize);
+      if (parsed.flowchartView) flowchartView = normalizeFlowchartView(parsed.flowchartView);
+    }
+    const rawMoyu = window.localStorage?.getItem(MOYU_UI_PREFS_KEY);
+    if (rawMoyu) {
+      const parsedMoyu = JSON.parse(rawMoyu);
+      if (Number.isFinite(Number(parsedMoyu.fontSize))) {
+        fontSize = clampMoyuFontSize(parsedMoyu.fontSize);
+      }
+      if (parsedMoyu.flowchartView) {
+        flowchartView = normalizeFlowchartView(parsedMoyu.flowchartView);
+      }
+      if (
+        parsedMoyu.quickStage2Size &&
+        typeof parsedMoyu.quickStage2Size === 'object' &&
+        Number.isFinite(Number(parsedMoyu.quickStage2Size.width)) &&
+        Number.isFinite(Number(parsedMoyu.quickStage2Size.height))
+      ) {
+        quickStage2Size = {
+          width: Math.max(680, Math.min(1440, Math.round(Number(parsedMoyu.quickStage2Size.width)))),
+          height: Math.max(440, Math.min(960, Math.round(Number(parsedMoyu.quickStage2Size.height)))),
+        };
+      }
     }
   } catch {
     // Ignore restricted storage
   }
-  return { themeMode: 'auto', fontFamily: 'system', fontSize: 14 };
+  return { themeMode, fontFamily, fontSize, flowchartView, quickStage2Size };
 }
 
 function saveLocalUiPrefs(ui) {
   try {
-    window.localStorage?.setItem('pstack_studio_ui_prefs', JSON.stringify(ui));
+    const fontSize = clampMoyuFontSize(ui?.fontSize);
+    const flowchartView = normalizeFlowchartView(ui?.flowchartView);
+    window.localStorage?.setItem(
+      'pstack_studio_ui_prefs',
+      JSON.stringify({
+        themeMode: ui?.themeMode || state.themeMode,
+        fontFamily: ui?.fontFamily || state.fontFamily,
+        fontSize,
+        flowchartView,
+      })
+    );
+    window.localStorage?.setItem(
+      MOYU_UI_PREFS_KEY,
+      JSON.stringify({
+        fontSize,
+        flowchartView,
+        quickStage2Size: ui?.quickStage2Size !== undefined ? ui.quickStage2Size : state.quickStage2Size || null,
+      })
+    );
   } catch {
     // Ignore restricted storage
   }
@@ -205,7 +268,9 @@ const state = {
   resolvedProjectId: '',
   themeMode: resolvedInitialThemeMode, // 'auto' | 'light' | 'dark'
   fontFamily: initialUiPrefs.fontFamily, // 'system' | 'sans-cn' | 'mono' | 'serif'
-  fontSize: initialUiPrefs.fontSize, // 12..16
+  fontSize: initialUiPrefs.fontSize, // 12..22
+  flowchartView: initialUiPrefs.flowchartView || 'readable', // 'readable' | 'fit'
+  quickStage2Size: initialUiPrefs.quickStage2Size || null,
   settingsOpen: false,
   settingsTab: 'general', // 'general' | 'playbooks' | 'skills' | 'principles'
   settingsDraft: {
@@ -351,7 +416,9 @@ function applyUiPreferences() {
   } else {
     root.removeAttribute('data-font');
   }
-  const size = Math.max(12, Math.min(16, Number(state.fontSize) || 14));
+  const size = clampMoyuFontSize(state.fontSize);
+  state.fontSize = size;
+  root.style.setProperty('--moyu-font-size', `${size}px`);
   root.style.setProperty('--ps-base-size', `${size}px`);
 }
 
@@ -677,9 +744,12 @@ function syncQuickShellAttrs() {
   if (shell) {
     shell.setAttribute('data-quick-stage', state.quickStage);
     shell.setAttribute('data-expand-dir', state.quickExpandDir);
+    shell.setAttribute('data-side', state.quickExpandDir);
     shell.setAttribute('data-anchor-v', state.quickAnchorV);
   }
+  root.setAttribute('data-side', state.quickExpandDir);
   if (detailCard) {
+    detailCard.setAttribute('data-side', state.quickExpandDir);
     detailCard.setAttribute('aria-hidden', state.quickStage === 'detail' ? 'false' : 'true');
   }
   if (pinBtn) {
@@ -763,6 +833,7 @@ function mountShell() {
         class="quick-shell"
         data-quick-stage="${esc(state.quickStage)}"
         data-expand-dir="${esc(state.quickExpandDir)}"
+        data-side="${esc(state.quickExpandDir)}"
         data-anchor-v="${esc(state.quickAnchorV)}"
       >
         <aside id="quick-sidebar-card" class="quick-card quick-sidebar-card" aria-label="Playbooks">
@@ -826,10 +897,24 @@ function mountShell() {
         <section
           id="quick-detail-card"
           class="quick-card quick-detail-card"
+          data-side="${esc(state.quickExpandDir)}"
           aria-label="Playbook 流程图详情"
           aria-hidden="${state.quickStage === 'detail' ? 'false' : 'true'}"
         >
           <div id="stage-region" class="quick-detail-inner"></div>
+          <div class="quick-resize-edge edge-left" data-resize-edge="left" title="拖拽调整宽度"></div>
+          <div class="quick-resize-edge edge-right" data-resize-edge="right" title="拖拽调整宽度"></div>
+          <div class="quick-resize-edge edge-bottom" data-resize-edge="bottom" title="拖拽调整高度"></div>
+          <div class="quick-resize-corner corner-bl" data-resize-edge="bottom-left" title="拖拽调整面板大小">
+            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+              <path d="M2 5v5h5M5 8.5 1.5 5"/>
+            </svg>
+          </div>
+          <div class="quick-resize-corner corner-br" data-resize-edge="bottom-right" title="拖拽调整面板大小">
+            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+              <path d="M10 5v5H5M7 8.5 10.5 5"/>
+            </svg>
+          </div>
         </section>
 
         <div id="toast-el" class="toast hidden"></div>
@@ -848,6 +933,7 @@ function mountShell() {
     }
 
     syncQuickShellAttrs();
+    bindQuickWindowDragAndResize();
     root.addEventListener('click', handleDelegatedClick);
     window.addEventListener('keydown', handleGlobalKeydown);
     return;
@@ -1134,17 +1220,476 @@ function renderGroupedPlaybooks() {
 // Right Stage Rendering (Header + Visual Pipeline + Direct Composer)
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Interactive Flowchart Viewport (Drag-Pan, Cursor-Anchored Zoom, HUD) & Quick Drag/Resize
+// ---------------------------------------------------------------------------
+
+const fcView = {
+  playbookId: null,
+  zoom: 1,
+  panX: 0,
+  panY: 18,
+  mode: initialUiPrefs.flowchartView || 'readable',
+  userInteracted: false,
+  suppressNextClick: false,
+  pendingCenterNorm: null,
+  lastW: 0,
+  lastH: 0,
+};
+
+let fcResizeObserver = null;
+let quickShellDragSuppressClick = false;
+let quickDragResizeBound = false;
+
+function getFlowchartElements() {
+  const viewportEl = document.getElementById('flowchart-viewport');
+  const transformEl = document.getElementById('flowchart-canvas-transform');
+  const svgEl = transformEl ? transformEl.querySelector('.fc-svg') : null;
+  if (!viewportEl || !transformEl || !svgEl) return null;
+  const svgW = Number(svgEl.getAttribute('width')) || svgEl.getBoundingClientRect().width || 600;
+  const svgH = Number(svgEl.getAttribute('height')) || svgEl.getBoundingClientRect().height || 400;
+  const vw = viewportEl.clientWidth || viewportEl.getBoundingClientRect().width || 0;
+  const vh = viewportEl.clientHeight || viewportEl.getBoundingClientRect().height || 0;
+  return { viewportEl, transformEl, svgEl, svgW, svgH, vw, vh };
+}
+
+function updateFlowchartHudDom() {
+  const fontValEl = document.getElementById('fc-hud-font-val');
+  if (fontValEl) fontValEl.textContent = `${state.fontSize}px`;
+  const zoomValEl = document.getElementById('fc-hud-zoom-val');
+  if (zoomValEl) zoomValEl.textContent = `${Math.round(fcView.zoom * 100)}%`;
+
+  const decBtn = document.querySelector('.flowchart-hud [data-action="step-font-size"][data-delta="-1"]');
+  const incBtn = document.querySelector('.flowchart-hud [data-action="step-font-size"][data-delta="1"]');
+  if (decBtn) decBtn.disabled = state.fontSize <= MIN_MOYU_FONT_SIZE;
+  if (incBtn) incBtn.disabled = state.fontSize >= MAX_MOYU_FONT_SIZE;
+
+  const readBtn = document.querySelector('.flowchart-hud [data-action="fc-view-readable"]');
+  const fitBtn = document.querySelector('.flowchart-hud [data-action="fc-view-fit"]');
+  if (readBtn) readBtn.classList.toggle('active', fcView.mode === 'readable');
+  if (fitBtn) fitBtn.classList.toggle('active', fcView.mode === 'fit');
+}
+
+function applyFcTransform() {
+  const els = getFlowchartElements();
+  if (!els) return;
+  els.transformEl.style.transform = `translate3d(${Math.round(fcView.panX * 100) / 100}px, ${Math.round(fcView.panY * 100) / 100}px, 0) scale(${fcView.zoom})`;
+  updateFlowchartHudDom();
+}
+
+function applyFlowchartPlacement(requestedMode) {
+  const mode = normalizeFlowchartView(requestedMode || state.flowchartView);
+  fcView.mode = mode;
+  const els = getFlowchartElements();
+  if (!els || els.vw <= 0 || els.vh <= 0) return false;
+  const { vw, vh, svgW, svgH } = els;
+  if (mode === 'fit') {
+    const z = Math.min(1.2, Math.max(0.35, Math.min((vw - 32) / svgW, (vh - 32) / svgH)));
+    fcView.zoom = z;
+    fcView.panX = Math.round((vw - svgW * z) / 2);
+    fcView.panY = Math.max(12, Math.round((vh - svgH * z) / 2));
+  } else {
+    const z = Math.min(1.0, Math.max(0.88, (vw - 32) / svgW));
+    fcView.zoom = z;
+    fcView.panX = Math.round((vw - svgW * z) / 2);
+    fcView.panY = 18;
+  }
+  fcView.lastW = vw;
+  fcView.lastH = vh;
+  applyFcTransform();
+  return true;
+}
+
+function captureFcCenterNorm() {
+  const els = getFlowchartElements();
+  if (!els || els.vw <= 0 || els.vh <= 0 || els.svgW <= 0 || els.svgH <= 0) return null;
+  const scaledW = els.svgW * fcView.zoom;
+  const scaledH = els.svgH * fcView.zoom;
+  return {
+    x: (els.vw / 2 - fcView.panX) / scaledW,
+    y: (els.vh / 2 - fcView.panY) / scaledH,
+  };
+}
+
+function zoomFlowchartAt(factor, clientX = null, clientY = null) {
+  const els = getFlowchartElements();
+  if (!els || els.vw <= 0 || els.vh <= 0) return;
+  const rect = els.viewportEl.getBoundingClientRect();
+  const mx = clientX !== null ? clientX - rect.left : els.vw / 2;
+  const my = clientY !== null ? clientY - rect.top : els.vh / 2;
+  const oldZoom = fcView.zoom || 1;
+  const newZoom = Math.max(0.35, Math.min(2.6, oldZoom * factor));
+  if (Math.abs(newZoom - oldZoom) < 0.0005) return;
+  const ratio = newZoom / oldZoom;
+  fcView.panX = mx - (mx - fcView.panX) * ratio;
+  fcView.panY = my - (my - fcView.panY) * ratio;
+  fcView.zoom = newZoom;
+  fcView.userInteracted = true;
+  applyFcTransform();
+}
+
+function renderFlowchartHudHtml() {
+  return `
+    <div class="flowchart-hud" role="toolbar" aria-label="流程图字体与缩放控制">
+      <div class="fc-hud-group" aria-label="字体大小">
+        <button
+          type="button"
+          class="fc-hud-btn"
+          data-action="step-font-size"
+          data-delta="-1"
+          ${state.fontSize <= MIN_MOYU_FONT_SIZE ? 'disabled' : ''}
+          title="缩小字体"
+        >A-</button>
+        <span id="fc-hud-font-val" class="fc-hud-val" title="当前字体大小">${state.fontSize}px</span>
+        <button
+          type="button"
+          class="fc-hud-btn"
+          data-action="step-font-size"
+          data-delta="1"
+          ${state.fontSize >= MAX_MOYU_FONT_SIZE ? 'disabled' : ''}
+          title="放大字体"
+        >A+</button>
+      </div>
+      <div class="fc-hud-sep" aria-hidden="true"></div>
+      <div class="fc-hud-group" aria-label="画布缩放">
+        <button type="button" class="fc-hud-btn" data-action="fc-zoom-step" data-factor="0.85" title="缩小画布 (Ctrl/⌘ -)">−</button>
+        <span id="fc-hud-zoom-val" class="fc-hud-val" title="当前画布缩放">${Math.round(fcView.zoom * 100)}%</span>
+        <button type="button" class="fc-hud-btn" data-action="fc-zoom-step" data-factor="1.18" title="放大画布 (Ctrl/⌘ +)">+</button>
+        <button type="button" class="fc-hud-btn ${fcView.mode === 'readable' ? 'active' : ''}" data-action="fc-view-readable" title="1:1 清晰可读视图 (Ctrl/⌘ 0)">1:1</button>
+        <button type="button" class="fc-hud-btn ${fcView.mode === 'fit' ? 'active' : ''}" data-action="fc-view-fit" title="全图适应窗口">全览</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderFlowchartViewportHtml(pb, { isQuick = false, activeTokens = new Set(), activeNodeId = null } = {}) {
+  const svgHtml = renderFlowchartSvg(pb.graph, {
+    activeTokens,
+    activeNodeId,
+    quickCopy: isQuick,
+    copiedNodeId: isQuick ? state.copiedNodeId || '' : '',
+    fontSize: state.fontSize,
+  });
+
+  return `
+    <div
+      id="flowchart-viewport"
+      class="flowchart-viewport ${isQuick ? 'quick-canvas-viewport' : 'flowchart-viewport-studio'}"
+      tabindex="0"
+      data-playbook-id="${esc(pb.id)}"
+      aria-label="可拖拽和缩放的 Playbook 流程图画布"
+    >
+      <div id="flowchart-canvas-transform" class="flowchart-canvas-transform">
+        ${svgHtml}
+      </div>
+      ${renderFlowchartHudHtml()}
+    </div>
+  `;
+}
+
+function bindFlowchartViewport() {
+  if (fcResizeObserver) {
+    fcResizeObserver.disconnect();
+    fcResizeObserver = null;
+  }
+  const els = getFlowchartElements();
+  if (!els) return;
+  const { viewportEl, svgW, svgH, vw, vh } = els;
+  const pbId = viewportEl.dataset.playbookId || '';
+
+  if (fcView.playbookId !== pbId) {
+    fcView.playbookId = pbId;
+    fcView.userInteracted = false;
+    fcView.mode = normalizeFlowchartView(state.flowchartView);
+    fcView.pendingCenterNorm = null;
+    fcView.lastW = 0;
+    fcView.lastH = 0;
+  }
+
+  if (fcView.pendingCenterNorm && vw > 0 && vh > 0) {
+    const norm = fcView.pendingCenterNorm;
+    fcView.pendingCenterNorm = null;
+    fcView.panX = Math.round(vw / 2 - norm.x * svgW * fcView.zoom);
+    fcView.panY = Math.round(vh / 2 - norm.y * svgH * fcView.zoom);
+    fcView.lastW = vw;
+    fcView.lastH = vh;
+    applyFcTransform();
+  } else if (!fcView.userInteracted) {
+    if (!applyFlowchartPlacement(fcView.mode)) {
+      requestAnimationFrame(() => applyFlowchartPlacement(fcView.mode));
+    }
+  } else {
+    applyFcTransform();
+  }
+
+  if (typeof ResizeObserver === 'function') {
+    fcResizeObserver = new ResizeObserver(() => {
+      const cur = getFlowchartElements();
+      if (!cur || cur.vw <= 0 || cur.vh <= 0) return;
+      if (!fcView.userInteracted) {
+        applyFlowchartPlacement(fcView.mode);
+        return;
+      }
+      if (fcView.lastW > 0 && cur.vw !== fcView.lastW) {
+        fcView.panX += (cur.vw - fcView.lastW) / 2;
+      }
+      fcView.lastW = cur.vw;
+      fcView.lastH = cur.vh;
+      applyFcTransform();
+    });
+    fcResizeObserver.observe(viewportEl);
+  }
+
+  let panning = false;
+  let didPan = false;
+  let activePointerId = null;
+  let startX = 0;
+  let startY = 0;
+  let startPanX = 0;
+  let startPanY = 0;
+
+  const onPointerMove = (ev) => {
+    if (!panning) return;
+    const dx = ev.clientX - startX;
+    const dy = ev.clientY - startY;
+    if (!didPan && Math.hypot(dx, dy) > 5) {
+      didPan = true;
+      fcView.userInteracted = true;
+      viewportEl.classList.add('is-panning');
+      try {
+        viewportEl.setPointerCapture(activePointerId);
+      } catch {
+        // Ignore capture errors for synthetic pointer events
+      }
+    }
+    if (didPan) {
+      fcView.panX = startPanX + dx;
+      fcView.panY = startPanY + dy;
+      applyFcTransform();
+    }
+  };
+
+  const endPan = () => {
+    if (!panning) return;
+    panning = false;
+    window.removeEventListener('pointermove', onPointerMove);
+    window.removeEventListener('pointerup', endPan);
+    window.removeEventListener('pointercancel', endPan);
+    viewportEl.classList.remove('is-panning');
+    if (activePointerId !== null) {
+      try {
+        if (viewportEl.hasPointerCapture?.(activePointerId)) {
+          viewportEl.releasePointerCapture(activePointerId);
+        }
+      } catch {
+        // Ignore
+      }
+      activePointerId = null;
+    }
+    if (didPan) {
+      fcView.suppressNextClick = true;
+      setTimeout(() => {
+        fcView.suppressNextClick = false;
+      }, 120);
+    }
+    didPan = false;
+  };
+
+  viewportEl.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 && ev.button !== 1) return;
+    if (ev.target.closest('.flowchart-hud') || ev.target.closest('[data-resize-edge]')) return;
+    if (ev.button === 1) ev.preventDefault();
+    panning = true;
+    didPan = false;
+    activePointerId = ev.pointerId;
+    startX = ev.clientX;
+    startY = ev.clientY;
+    startPanX = fcView.panX;
+    startPanY = fcView.panY;
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', endPan);
+    window.addEventListener('pointercancel', endPan);
+  });
+
+  viewportEl.addEventListener(
+    'click',
+    (ev) => {
+      if (!fcView.suppressNextClick) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      fcView.suppressNextClick = false;
+    },
+    true
+  );
+
+  viewportEl.addEventListener(
+    'wheel',
+    (ev) => {
+      if (ev.target.closest('.flowchart-hud')) return;
+      ev.preventDefault();
+      const factor = Math.exp(-ev.deltaY * (ev.ctrlKey ? 0.0045 : 0.0018));
+      zoomFlowchartAt(factor, ev.clientX, ev.clientY);
+    },
+    { passive: false }
+  );
+
+  viewportEl.addEventListener('dblclick', (ev) => {
+    if (ev.target.closest('.flowchart-hud') || ev.target.closest('.fc-node')) return;
+    const nextMode = fcView.mode === 'fit' ? 'readable' : 'fit';
+    fcView.userInteracted = false;
+    applyFlowchartPlacement(nextMode);
+  });
+}
+
+function bindQuickWindowDragAndResize() {
+  if (quickDragResizeBound) return;
+  const shell = document.getElementById('quick-shell');
+  if (!shell) return;
+  quickDragResizeBound = true;
+
+  let mode = null; // 'move' | 'resize'
+  let resizeEdge = '';
+  let didDrag = false;
+  let startScreenX = 0;
+  let startScreenY = 0;
+  let lastMoveSentX = 0;
+  let lastMoveSentY = 0;
+  let startWinW = 0;
+  let startWinH = 0;
+  let pendingResize = null;
+  let rafId = 0;
+
+  const flushFrame = () => {
+    rafId = 0;
+    if (mode === 'move') {
+      const dx = lastMoveSentX;
+      const dy = lastMoveSentY;
+      lastMoveSentX = 0;
+      lastMoveSentY = 0;
+      if (dx !== 0 || dy !== 0) {
+        void invokeTauri('ball_move_quick_window', { dx, dy });
+      }
+    } else if (mode === 'resize' && pendingResize) {
+      const payload = pendingResize;
+      pendingResize = null;
+      void invokeTauri('ball_resize_quick_window', payload);
+    }
+  };
+
+  let prevScreenX = 0;
+  let prevScreenY = 0;
+
+  const handleMove = (ev) => {
+    if (!mode) return;
+    if (mode === 'move') {
+      const totalDx = ev.screenX - startScreenX;
+      const totalDy = ev.screenY - startScreenY;
+      if (!didDrag && Math.hypot(totalDx, totalDy) > 4) {
+        didDrag = true;
+        shell.classList.add('quick-window-dragging');
+      }
+      if (!didDrag) return;
+      const stepDx = ev.screenX - prevScreenX;
+      const stepDy = ev.screenY - prevScreenY;
+      prevScreenX = ev.screenX;
+      prevScreenY = ev.screenY;
+      lastMoveSentX += stepDx;
+      lastMoveSentY += stepDy;
+      if (!rafId) rafId = requestAnimationFrame(flushFrame);
+      return;
+    }
+
+    if (mode === 'resize') {
+      const dx = ev.screenX - startScreenX;
+      const dy = ev.screenY - startScreenY;
+      if (!didDrag && Math.hypot(dx, dy) > 2) {
+        didDrag = true;
+      }
+      let nextW = startWinW;
+      let nextH = startWinH;
+      if (resizeEdge.includes('left')) nextW = startWinW - dx;
+      if (resizeEdge.includes('right')) nextW = startWinW + dx;
+      if (resizeEdge.includes('bottom')) nextH = startWinH + dy;
+
+      nextW = Math.max(680, Math.min(1440, Math.round(nextW)));
+      nextH = Math.max(440, Math.min(960, Math.round(nextH)));
+      pendingResize = {
+        width: nextW,
+        height: nextH,
+        anchorRight: state.quickExpandDir === 'left',
+      };
+      if (!rafId) rafId = requestAnimationFrame(flushFrame);
+    }
+  };
+
+  const endDragOrResize = () => {
+    if (!mode) return;
+    const finishedMode = mode;
+    const hadDrag = didDrag;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      flushFrame();
+    }
+    mode = null;
+    didDrag = false;
+    shell.classList.remove('quick-window-dragging');
+    window.removeEventListener('pointermove', handleMove);
+    window.removeEventListener('pointerup', endDragOrResize);
+    window.removeEventListener('pointercancel', endDragOrResize);
+
+    if (hadDrag) {
+      quickShellDragSuppressClick = true;
+      setTimeout(() => {
+        quickShellDragSuppressClick = false;
+      }, 100);
+      if (finishedMode === 'resize' && hasTauriBridge()) {
+        const finalW = Math.max(680, Math.min(1440, Math.round(window.innerWidth)));
+        const finalH = Math.max(440, Math.min(960, Math.round(window.innerHeight)));
+        void persistMoyuUiPreferences({ quickStage2Size: { width: finalW, height: finalH } });
+      }
+    }
+  };
+
+  shell.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    const resizeTarget = ev.target.closest('[data-resize-edge]');
+    if (resizeTarget) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      mode = 'resize';
+      resizeEdge = resizeTarget.dataset.resizeEdge || '';
+      didDrag = false;
+      startScreenX = ev.screenX;
+      startScreenY = ev.screenY;
+      startWinW = window.innerWidth;
+      startWinH = window.innerHeight;
+      pendingResize = null;
+      window.addEventListener('pointermove', handleMove);
+      window.addEventListener('pointerup', endDragOrResize);
+      window.addEventListener('pointercancel', endDragOrResize);
+      return;
+    }
+
+    const headerTarget = ev.target.closest('.quick-sidebar-header, .quick-detail-header');
+    if (!headerTarget) return;
+    if (ev.target.closest('button, input, a, select, textarea')) return;
+    mode = 'move';
+    didDrag = false;
+    startScreenX = ev.screenX;
+    startScreenY = ev.screenY;
+    prevScreenX = ev.screenX;
+    prevScreenY = ev.screenY;
+    lastMoveSentX = 0;
+    lastMoveSentY = 0;
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', endDragOrResize);
+    window.addEventListener('pointercancel', endDragOrResize);
+  });
+}
+
 function renderQuickPlaybookStage(pb) {
   if (state.quickStage !== 'detail' || !pb) return '';
   const hasGraph = Boolean(pb.graph && Array.isArray(pb.graph.rows));
-  const svgHtml = hasGraph
-    ? renderFlowchartSvg(pb.graph, {
-        activeTokens: new Set(),
-        activeNodeId: null,
-        quickCopy: true,
-        copiedNodeId: state.copiedNodeId || '',
-      })
-    : '';
 
   return `
     <header class="quick-detail-header">
@@ -1177,7 +1722,7 @@ function renderQuickPlaybookStage(pb) {
     <section class="fc-canvas-surface quick-canvas-surface" aria-label="快速复制流程图">
       ${
         hasGraph
-          ? `<div class="fc-canvas-scroll quick-canvas-scroll"><div class="fc-svg-stage quick-svg-stage">${svgHtml}</div></div>`
+          ? renderFlowchartViewportHtml(pb, { isQuick: true })
           : `<div class="empty-list">该 Playbook 暂无可视化流程图</div>`
       }
     </section>
@@ -1190,11 +1735,16 @@ function renderStageRegion() {
 
   if (isQuickMode) {
     if (state.quickStage !== 'detail') {
+      if (fcResizeObserver) {
+        fcResizeObserver.disconnect();
+        fcResizeObserver = null;
+      }
       el.innerHTML = '';
       return;
     }
     const pb = findPlaybook(state.quickActivePlaybookId);
     el.innerHTML = renderQuickPlaybookStage(pb);
+    bindFlowchartViewport();
     return;
   }
 
@@ -1208,6 +1758,7 @@ function renderStageRegion() {
         renderComposerBlock() +
         renderAuthorPlaque(pr.attribution || fallbackAttr);
       bindComposerInputs();
+      bindFlowchartViewport();
       return;
     }
   }
@@ -1227,6 +1778,7 @@ function renderStageRegion() {
   }
 
   bindComposerInputs();
+  bindFlowchartViewport();
 }
 
 /**
@@ -1317,9 +1869,6 @@ function renderPlaybookStage(pb) {
   const activeTokens = getActiveMountTokenSet();
   const hasGraph = Boolean(pb.graph && Array.isArray(pb.graph.rows));
   const focusedNode = hasGraph ? findGraphNode(pb, state.activeNodeId) : null;
-  const svgHtml = hasGraph
-    ? renderFlowchartSvg(pb.graph, { activeTokens, activeNodeId: state.activeNodeId })
-    : '';
 
   return `
     <button type="button" class="mobile-back-btn" data-action="mobile-back">← 返回目录</button>
@@ -1352,7 +1901,7 @@ function renderPlaybookStage(pb) {
               </span>
             `
                 : pb.graph?.topologyLabel
-                  ? `<span class="fc-topology-tag">${esc(pb.graph.topologyLabel)} · 点击任意节点可定位执行</span>`
+                  ? `<span class="fc-topology-tag">${esc(pb.graph.topologyLabel)} · 拖拽平移 / 滚轮缩放 / 点击节点</span>`
                   : ''
             }
           </div>
@@ -1360,11 +1909,6 @@ function renderPlaybookStage(pb) {
             hasGraph
               ? `
             <div class="fc-toolbar-actions">
-              <div class="fc-zoom-group" aria-label="画布缩放">
-                <button type="button" class="fc-zoom-btn" data-action="zoom-canvas" data-delta="-10" title="缩小">−</button>
-                <button type="button" class="fc-zoom-btn fc-zoom-val" data-action="zoom-canvas" data-reset="1" title="重置为适应宽度">${state.canvasZoom}%</button>
-                <button type="button" class="fc-zoom-btn" data-action="zoom-canvas" data-delta="10" title="放大">+</button>
-              </div>
               <button type="button" class="text-link" data-action="copy-mermaid" data-id="${esc(pb.id)}">复制 Mermaid</button>
               <button type="button" class="text-link" data-action="open-flowchart-modal" data-id="${esc(pb.id)}">全屏</button>
             </div>
@@ -1375,11 +1919,11 @@ function renderPlaybookStage(pb) {
 
         ${
           hasGraph
-            ? `
-          <div class="fc-canvas-scroll">
-            <div class="fc-svg-stage" style="width:${state.canvasZoom}%;">${svgHtml}</div>
-          </div>
-        `
+            ? renderFlowchartViewportHtml(pb, {
+                isQuick: false,
+                activeTokens,
+                activeNodeId: state.activeNodeId,
+              })
             : ''
         }
       </div>
@@ -2727,15 +3271,168 @@ async function dispatchAuthoringPromptToChat(kind, copyOnly = false) {
   }
 }
 
-async function persistUiSettings(patch) {
-  Object.assign(state, patch);
+function applyIncomingMoyuUiPrefs(rawPrefs) {
+  if (!rawPrefs || typeof rawPrefs !== 'object') return;
+  const nextSize =
+    rawPrefs.fontSize !== undefined ? clampMoyuFontSize(rawPrefs.fontSize) : state.fontSize;
+  const nextView =
+    rawPrefs.flowchartView !== undefined
+      ? normalizeFlowchartView(rawPrefs.flowchartView)
+      : state.flowchartView;
+  const nextStage2Size =
+    rawPrefs.quickStage2Size !== undefined ? rawPrefs.quickStage2Size : state.quickStage2Size;
+
+  const fontChanged = nextSize !== state.fontSize;
+  const viewChanged = nextView !== state.flowchartView;
+
+  if (fontChanged) {
+    fcView.pendingCenterNorm = captureFcCenterNorm();
+  }
+  state.fontSize = nextSize;
+  state.flowchartView = nextView;
+  state.quickStage2Size = nextStage2Size;
+  if (viewChanged && !fcView.userInteracted) {
+    fcView.mode = nextView;
+  }
+
   applyUiPreferences();
   saveLocalUiPrefs({
     themeMode: state.themeMode,
     fontFamily: state.fontFamily,
     fontSize: state.fontSize,
+    flowchartView: state.flowchartView,
+    quickStage2Size: state.quickStage2Size,
+  });
+
+  if (state.settingsOpen) renderSettingsRegion();
+  if (fontChanged || viewChanged) {
+    renderStageRegion();
+    if (state.modal?.kind === 'flowchart') renderModalRegion();
+  }
+}
+
+async function persistMoyuUiPreferences(patch = {}) {
+  const nextSize =
+    patch.fontSize !== undefined ? clampMoyuFontSize(patch.fontSize) : state.fontSize;
+  const nextView =
+    patch.flowchartView !== undefined
+      ? normalizeFlowchartView(patch.flowchartView)
+      : state.flowchartView;
+  const nextStage2Size =
+    patch.quickStage2Size !== undefined ? patch.quickStage2Size : state.quickStage2Size;
+
+  const fontChanged = nextSize !== state.fontSize;
+  const viewChanged = nextView !== state.flowchartView;
+
+  if (fontChanged) {
+    fcView.pendingCenterNorm = captureFcCenterNorm();
+  }
+  state.fontSize = nextSize;
+  state.flowchartView = nextView;
+  state.quickStage2Size = nextStage2Size;
+  if (viewChanged && !fcView.userInteracted) {
+    fcView.mode = nextView;
+  }
+
+  applyUiPreferences();
+  saveLocalUiPrefs({
+    themeMode: state.themeMode,
+    fontFamily: state.fontFamily,
+    fontSize: state.fontSize,
+    flowchartView: state.flowchartView,
+    quickStage2Size: state.quickStage2Size,
+  });
+
+  const payload = {
+    fontSize: state.fontSize,
+    flowchartView: state.flowchartView,
+    quickStage2Size: state.quickStage2Size,
+  };
+  if (studioUiPrefsChannel) {
+    try {
+      studioUiPrefsChannel.postMessage({ type: 'moyu-ui-prefs', preferences: payload });
+    } catch {
+      // Ignore BroadcastChannel errors
+    }
+  }
+  if (isMoyuEmbed) {
+    try {
+      window.parent?.postMessage({ type: 'moyu-ui-prefs', preferences: payload }, window.location.origin);
+    } catch {
+      // Ignore cross-frame postMessage errors
+    }
+  }
+
+  if (state.settingsOpen) renderSettingsRegion();
+  if (fontChanged || viewChanged) {
+    renderStageRegion();
+    if (state.modal?.kind === 'flowchart') renderModalRegion();
+  }
+
+  try {
+    await fetch('/api/ui/preferences', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+  } catch {
+    // Ignore when running standalone without Console backend
+  }
+}
+
+async function persistUiSettings(patch) {
+  Object.assign(state, patch);
+  if (patch.fontSize !== undefined) {
+    state.fontSize = clampMoyuFontSize(patch.fontSize);
+  }
+  applyUiPreferences();
+  saveLocalUiPrefs({
+    themeMode: state.themeMode,
+    fontFamily: state.fontFamily,
+    fontSize: state.fontSize,
+    flowchartView: state.flowchartView,
+    quickStage2Size: state.quickStage2Size,
   });
   if (state.settingsOpen) renderSettingsRegion();
+  if (patch.fontSize !== undefined) {
+    const syncPatch = { fontSize: state.fontSize };
+    if (studioUiPrefsChannel) {
+      try {
+        studioUiPrefsChannel.postMessage({
+          type: 'moyu-ui-prefs',
+          preferences: {
+            fontSize: state.fontSize,
+            flowchartView: state.flowchartView,
+            quickStage2Size: state.quickStage2Size,
+          },
+        });
+      } catch {
+        // Ignore
+      }
+    }
+    if (isMoyuEmbed) {
+      try {
+        window.parent?.postMessage(
+          {
+            type: 'moyu-ui-prefs',
+            preferences: {
+              fontSize: state.fontSize,
+              flowchartView: state.flowchartView,
+              quickStage2Size: state.quickStage2Size,
+            },
+          },
+          window.location.origin
+        );
+      } catch {
+        // Ignore
+      }
+    }
+    void fetch('/api/ui/preferences', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(syncPatch),
+    }).catch(() => {});
+  }
   try {
     const res = await apiFetch('/api/settings/ui', {
       method: 'POST',
@@ -3069,6 +3766,7 @@ function renderModalRegion() {
       activeTokens,
       activeNodeId: state.activeNodeId,
       width: 940,
+      fontSize: state.fontSize,
     });
     el.innerHTML = `
       <div class="modal-backdrop" data-action="close-modal-backdrop">
@@ -3377,6 +4075,14 @@ async function sendToNewConversation() {
 }
 
 function handleDelegatedClick(e) {
+  if (fcView.suppressNextClick || quickShellDragSuppressClick) {
+    e.preventDefault();
+    e.stopPropagation();
+    fcView.suppressNextClick = false;
+    quickShellDragSuppressClick = false;
+    return;
+  }
+
   if (state.launchMenuOpen && !e.target.closest('#split-launch-wrap')) {
     state.launchMenuOpen = false;
     renderStageRegion();
@@ -3796,14 +4502,39 @@ function handleDelegatedClick(e) {
       }
       break;
     }
+    case 'step-font-size': {
+      const delta = parseInt(target.dataset.delta || '0', 10);
+      if (!Number.isFinite(delta) || delta === 0) break;
+      const nextSize = clampMoyuFontSize(state.fontSize + delta);
+      if (nextSize === state.fontSize) break;
+      void persistMoyuUiPreferences({ fontSize: nextSize });
+      break;
+    }
+    case 'fc-zoom-step': {
+      const factor = Number(target.dataset.factor);
+      if (Number.isFinite(factor) && factor > 0) {
+        zoomFlowchartAt(factor);
+      }
+      break;
+    }
+    case 'fc-view-readable': {
+      fcView.userInteracted = false;
+      applyFlowchartPlacement('readable');
+      break;
+    }
+    case 'fc-view-fit': {
+      fcView.userInteracted = false;
+      applyFlowchartPlacement('fit');
+      break;
+    }
     case 'zoom-canvas': {
       if (target.dataset.reset) {
-        state.canvasZoom = 100;
+        fcView.userInteracted = false;
+        applyFlowchartPlacement('readable');
       } else {
         const delta = parseInt(target.dataset.delta || '0', 10);
-        state.canvasZoom = Math.max(70, Math.min(150, state.canvasZoom + delta));
+        zoomFlowchartAt(delta > 0 ? 1.15 : 0.87);
       }
-      renderStageRegion();
       break;
     }
     case 'open-flowchart-modal': {
@@ -3908,6 +4639,30 @@ function handleDelegatedClick(e) {
 }
 
 function handleGlobalKeydown(e) {
+  const activeEl = document.activeElement;
+  const inEditable =
+    activeEl &&
+    (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName) || activeEl.isContentEditable);
+
+  if (!inEditable && (e.metaKey || e.ctrlKey) && document.getElementById('flowchart-viewport')) {
+    if (e.key === '=' || e.key === '+') {
+      e.preventDefault();
+      zoomFlowchartAt(1.18);
+      return;
+    }
+    if (e.key === '-') {
+      e.preventDefault();
+      zoomFlowchartAt(0.85);
+      return;
+    }
+    if (e.key === '0') {
+      e.preventDefault();
+      fcView.userInteracted = false;
+      applyFlowchartPlacement('readable');
+      return;
+    }
+  }
+
   if (isQuickMode) {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       const ids = state.quickVisiblePlaybookIds;
@@ -4037,6 +4792,24 @@ async function init() {
       applyThemeAttr();
     } else if (ev.data?.type === 'moyu-navigate') {
       applyExternalSelection(ev.data.kind || 'playbook', ev.data.id || '');
+    } else if (ev.data?.type === 'moyu-ui-prefs' && ev.data.preferences) {
+      applyIncomingMoyuUiPrefs(ev.data.preferences);
+    }
+  });
+  if (studioUiPrefsChannel) {
+    studioUiPrefsChannel.onmessage = (ev) => {
+      if (ev.data?.type === 'moyu-ui-prefs' && ev.data.preferences) {
+        applyIncomingMoyuUiPrefs(ev.data.preferences);
+      }
+    };
+  }
+  window.addEventListener('storage', (ev) => {
+    if (ev.key === MOYU_UI_PREFS_KEY && ev.newValue) {
+      try {
+        applyIncomingMoyuUiPrefs(JSON.parse(ev.newValue));
+      } catch {
+        // Ignore invalid JSON
+      }
     }
   });
   applyUiPreferences();
@@ -4064,19 +4837,44 @@ async function init() {
     return;
   }
 
-  // Hydrate persisted UI preferences & usage counters from user store
+  // Hydrate persisted UI preferences & usage counters from user store, then overlay moyu Console prefs
   if (state.catalog?.settings?.ui) {
     if (!(isMoyuEmbed || isQuickMode) || !initialThemeParam) {
       state.themeMode = state.catalog.settings.ui.themeMode || state.themeMode;
     }
     state.fontFamily = state.catalog.settings.ui.fontFamily || state.fontFamily;
-    state.fontSize = state.catalog.settings.ui.fontSize || state.fontSize;
-    saveLocalUiPrefs({
-      themeMode: state.themeMode,
-      fontFamily: state.fontFamily,
-      fontSize: state.fontSize,
-    });
+    state.fontSize = clampMoyuFontSize(state.catalog.settings.ui.fontSize ?? state.fontSize);
+    state.flowchartView = normalizeFlowchartView(
+      state.catalog.settings.ui.flowchartView ?? state.flowchartView
+    );
   }
+  try {
+    const moyuPrefsRes = await fetch('/api/ui/preferences', { cache: 'no-store' });
+    if (moyuPrefsRes.ok) {
+      const moyuPrefs = await moyuPrefsRes.json();
+      if (moyuPrefs && typeof moyuPrefs === 'object') {
+        if (moyuPrefs.fontSize !== undefined) {
+          state.fontSize = clampMoyuFontSize(moyuPrefs.fontSize);
+        }
+        if (moyuPrefs.flowchartView !== undefined) {
+          state.flowchartView = normalizeFlowchartView(moyuPrefs.flowchartView);
+        }
+        if (moyuPrefs.quickStage2Size !== undefined) {
+          state.quickStage2Size = moyuPrefs.quickStage2Size;
+        }
+      }
+    }
+  } catch {
+    // Ignore when running standalone without Moyu Console backend
+  }
+  saveLocalUiPrefs({
+    themeMode: state.themeMode,
+    fontFamily: state.fontFamily,
+    fontSize: state.fontSize,
+    flowchartView: state.flowchartView,
+    quickStage2Size: state.quickStage2Size,
+  });
+  fcView.mode = state.flowchartView;
   if (state.catalog?.usage) {
     state.usage = state.catalog.usage;
     saveLocalUsage(state.usage);

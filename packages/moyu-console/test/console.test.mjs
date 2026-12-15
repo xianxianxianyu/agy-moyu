@@ -624,6 +624,9 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(settingsSlice, /检索通道密钥配置与跨机 Agent 接入引导/);
     assert.match(settingsSlice, /检索通道/);
     assert.match(settingsSlice, /id="settings-provider-grid"/);
+    assert.match(settingsSlice, /id="settings-ui-section"/);
+    assert.match(settingsSlice, /显示与流程图交互/);
+    assert.match(settingsSlice, /id="settings-ui-card"/);
     assert.match(settingsSlice, /GitHub 安装与 Agent 接入/);
     assert.match(settingsSlice, /id="tailnet-auth-hint"/);
     assert.match(settingsSlice, /id="settings-setup-card"/);
@@ -2249,6 +2252,109 @@ describe("public/markdown.js renderEvidenceMarkdown & XSS safety", () => {
           // ignore
         }
       }
+      await srv.close();
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("persists /api/ui/preferences (default 14px fontSize, flowchartView, quickStage2Size) and stays open to UI routes under auth", async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "moyu-ui-prefs-test-"));
+    const vaultRoot = path.join(tmp, "vault");
+    const moyuHome = path.join(tmp, ".moyu");
+    const uiEnv = { ...process.env, MOYU_HOME: moyuHome };
+    delete uiEnv.MOYU_CONFIG_FILE;
+
+    await mkdir(vaultRoot, { recursive: true });
+    await mkdir(moyuHome, { recursive: true });
+    const cfgPath = path.join(moyuHome, "config.json");
+    await writeFile(
+      cfgPath,
+      JSON.stringify(
+        {
+          remote: { url: "https://mac-mini.tail999.ts.net:3847" },
+          ball: { shortcut: "Alt+P", autoStart: false },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const srv = await createConsoleServer({
+      vaultRoot,
+      repoRoot: REPO_ROOT,
+      uiEnv,
+      token: "tailnet-secret-ui-check",
+      port: 0,
+      host: "127.0.0.1",
+      watch: false,
+    });
+
+    try {
+      // Unauthenticated GET returns default 14px + readable view even with token enabled
+      const get0 = await fetch(`${srv.url}/api/ui/preferences`);
+      assert.equal(get0.status, 200);
+      const j0 = await get0.json();
+      assert.equal(j0.ok, true);
+      assert.equal(j0.fontSize, 14);
+      assert.equal(j0.flowchartView, "readable");
+      assert.equal(j0.quickStage2Size, null);
+
+      // OPTIONS preflight works cleanly
+      const optRes = await fetch(`${srv.url}/api/ui/preferences`, { method: "OPTIONS" });
+      assert.equal(optRes.status, 204);
+
+      // POST updates preferences and preserves existing remote/ball config keys
+      const post1 = await fetch(`${srv.url}/api/ui/preferences`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fontSize: 18,
+          flowchartView: "fit",
+          quickStage2Size: { width: 960, height: 620 },
+        }),
+      });
+      assert.equal(post1.status, 200);
+      const j1 = await post1.json();
+      assert.equal(j1.fontSize, 18);
+      assert.equal(j1.flowchartView, "fit");
+      assert.deepEqual(j1.quickStage2Size, { width: 960, height: 620 });
+
+      const diskCfg = JSON.parse(await readFile(cfgPath, "utf8"));
+      assert.equal(diskCfg.remote.url, "https://mac-mini.tail999.ts.net:3847");
+      assert.equal(diskCfg.ball.shortcut, "Alt+P");
+      assert.equal(diskCfg.ui.fontSize, 18);
+      assert.equal(diskCfg.ui.flowchartView, "fit");
+      assert.deepEqual(diskCfg.ui.quickStage2Size, { width: 960, height: 620 });
+
+      // Invalid values return 400
+      for (const badPayload of [
+        { fontSize: 99 },
+        { fontSize: 13.5 },
+        { flowchartView: "zoom" },
+        { quickStage2Size: { width: 200, height: 200 } },
+        {},
+      ]) {
+        const badRes = await fetch(`${srv.url}/api/ui/preferences`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(badPayload),
+        });
+        assert.equal(badRes.status, 400);
+      }
+
+      // Reset quickStage2Size cleanly without losing fontSize
+      const postResetSize = await fetch(`${srv.url}/api/ui/preferences`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ quickStage2Size: null }),
+      });
+      assert.equal(postResetSize.status, 200);
+      const j2 = await postResetSize.json();
+      assert.equal(j2.fontSize, 18);
+      assert.equal(j2.flowchartView, "fit");
+      assert.equal(j2.quickStage2Size, null);
+    } finally {
       await srv.close();
       await rm(tmp, { recursive: true, force: true });
     }

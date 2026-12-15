@@ -42,9 +42,46 @@ function formatSourceLabel(raw) {
   return SOURCE_DISPLAY[key] || String(raw || "").trim();
 }
 
+const UI_PREFS_STORAGE_KEY = "moyu.ui.preferences";
+const UI_PREFS_CHANNEL_NAME = "moyu-ui-prefs";
+const DEFAULT_UI_PREFS = { fontSize: 14, flowchartView: "readable", quickStage2Size: null };
+
+function normalizeUiPrefsLocal(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const sizeNum = Number(src.fontSize);
+  const fontSize = Number.isFinite(sizeNum) ? Math.max(12, Math.min(22, Math.round(sizeNum))) : 14;
+  const flowchartView = src.flowchartView === "fit" ? "fit" : "readable";
+  const sz = src.quickStage2Size;
+  const quickStage2Size =
+    sz && typeof sz === "object" && Number.isFinite(Number(sz.width)) && Number.isFinite(Number(sz.height))
+      ? {
+          width: Math.max(680, Math.min(1440, Math.round(Number(sz.width)))),
+          height: Math.max(440, Math.min(960, Math.round(Number(sz.height)))),
+        }
+      : null;
+  return { fontSize, flowchartView, quickStage2Size };
+}
+
+function loadLocalUiPrefs() {
+  try {
+    const raw = localStorage.getItem(UI_PREFS_STORAGE_KEY);
+    if (raw) {
+      return normalizeUiPrefsLocal(JSON.parse(raw));
+    }
+  } catch {
+    // ignore storage failures
+  }
+  return { ...DEFAULT_UI_PREFS };
+}
+
+const uiPrefsChannel =
+  typeof BroadcastChannel === "function" ? new BroadcastChannel(UI_PREFS_CHANNEL_NAME) : null;
+
 const state = {
   route: { view: "vaults", slug: null, kind: "playbook", itemName: null, diagramId: null },
   theme: localStorage.getItem("moyu.theme") === "dark" ? "dark" : "paper",
+  uiPrefs: loadLocalUiPrefs(),
+  uiPrefsBusy: false,
 
   // Vaults
   vaults: [],
@@ -121,6 +158,7 @@ const el = {
 
   // Settings elements
   settingsProviderGrid: document.getElementById("settings-provider-grid"),
+  settingsUiCard: document.getElementById("settings-ui-card"),
   tailnetAuthHint: document.getElementById("tailnet-auth-hint"),
   settingsSetupCard: document.getElementById("settings-setup-card"),
   settingsUpdaterCard: document.getElementById("settings-updater-card"),
@@ -389,6 +427,7 @@ async function applyRoute(route) {
     } else {
       renderSettingsView();
     }
+    void loadUiPreferences();
     void loadUpdaterStatus();
     void loadBallStatus();
     return;
@@ -490,8 +529,174 @@ async function loadSystemInfo() {
   }
 }
 
+function applyUiPrefs(prefs, { broadcast = true } = {}) {
+  const normalized = normalizeUiPrefsLocal(prefs);
+  state.uiPrefs = normalized;
+  el.root.style.setProperty("--moyu-font-size", `${normalized.fontSize}px`);
+  try {
+    localStorage.setItem(UI_PREFS_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {
+    // ignore storage failures
+  }
+  if (broadcast) {
+    if (uiPrefsChannel) {
+      try {
+        uiPrefsChannel.postMessage({ type: "moyu-ui-prefs", preferences: normalized });
+      } catch {
+        // ignore channel failures
+      }
+    }
+    syncPstackStudioUiPrefs();
+  }
+}
+
+async function loadUiPreferences() {
+  try {
+    const res = await apiJson("/api/ui/preferences");
+    applyUiPrefs(res, { broadcast: true });
+    renderSettingsUiCard();
+  } catch {
+    renderSettingsUiCard();
+  }
+}
+
+async function saveUiPreferences(patch, { silentToast = false } = {}) {
+  const optimistic = normalizeUiPrefsLocal({
+    ...state.uiPrefs,
+    ...(patch.reset ? DEFAULT_UI_PREFS : patch),
+  });
+  applyUiPrefs(optimistic, { broadcast: true });
+  renderSettingsUiCard();
+
+  state.uiPrefsBusy = true;
+  try {
+    const saved = await apiJson("/api/ui/preferences", {
+      method: "POST",
+      body: JSON.stringify(patch),
+    });
+    applyUiPrefs(saved, { broadcast: true });
+    renderSettingsUiCard();
+    if (!silentToast) {
+      showToast(
+        patch.reset
+          ? "已恢复默认显示与流程图设置 (14px)"
+          : "显示与流程图设置已保存",
+      );
+    }
+  } catch (err) {
+    showToast(`保存显示设置失败：${err.message}`);
+    await loadUiPreferences();
+  } finally {
+    state.uiPrefsBusy = false;
+  }
+}
+
+function renderSettingsUiCard() {
+  if (!el.settingsUiCard) return;
+  const prefs = normalizeUiPrefsLocal(state.uiPrefs);
+  const stage2Label = prefs.quickStage2Size
+    ? `${prefs.quickStage2Size.width} × ${prefs.quickStage2Size.height}px`
+    : "默认 880 × 564px";
+
+  el.settingsUiCard.innerHTML = `
+    <div class="ui-prefs-row">
+      <div class="ui-prefs-label-col">
+        <span class="ui-prefs-label">字体大小</span>
+        <span class="ui-prefs-desc">同步缩放流程图、Playbook 列表与控制台正文（默认 14px）</span>
+      </div>
+      <div class="ui-font-controls">
+        <button id="btn-ui-font-dec" class="btn sm quiet ui-font-step-btn" type="button"${prefs.fontSize <= 12 ? " disabled" : ""} title="缩小字号">A-</button>
+        <input id="ui-font-slider" class="ui-font-slider" type="range" min="12" max="22" step="1" value="${prefs.fontSize}" aria-label="字体大小滑块" />
+        <button id="btn-ui-font-inc" class="btn sm quiet ui-font-step-btn" type="button"${prefs.fontSize >= 22 ? " disabled" : ""} title="放大字号">A+</button>
+        <span id="ui-font-badge" class="ui-font-badge mono">${prefs.fontSize}px</span>
+        <button id="btn-ui-font-reset" class="btn sm quiet" type="button"${prefs.fontSize === 14 ? " disabled" : ""}>恢复默认 (14px)</button>
+      </div>
+    </div>
+
+    <div class="ui-prefs-row">
+      <div class="ui-prefs-label-col">
+        <span class="ui-prefs-label">流程图默认视图</span>
+        <span class="ui-prefs-desc">控制打开 Playbook 流程图时的初始缩放策略（可随时在画布中拖动或滚轮缩放）</span>
+      </div>
+      <div class="ui-segmented" role="group" aria-label="流程图默认视图">
+        <button
+          type="button"
+          class="ui-seg-btn${prefs.flowchartView === "readable" ? " active" : ""}"
+          data-flowchart-view="readable"
+        >1:1 清晰可读（推荐）</button>
+        <button
+          type="button"
+          class="ui-seg-btn${prefs.flowchartView === "fit" ? " active" : ""}"
+          data-flowchart-view="fit"
+        >全图适应窗口（Fit）</button>
+      </div>
+    </div>
+
+    <div class="ui-prefs-row">
+      <div class="ui-prefs-label-col">
+        <span class="ui-prefs-label">悬浮球展开面板尺寸</span>
+        <span class="ui-prefs-desc">拖拽 Stage 2 外边框或底角可自由调整大小，当前：<code class="mono">${escapeHtml(stage2Label)}</code></span>
+      </div>
+      <div class="ui-stage2-controls">
+        <button id="btn-ui-reset-stage2-size" class="btn sm quiet" type="button"${prefs.quickStage2Size ? "" : " disabled"}>恢复默认尺寸</button>
+      </div>
+    </div>
+  `;
+
+  const decBtn = document.getElementById("btn-ui-font-dec");
+  const incBtn = document.getElementById("btn-ui-font-inc");
+  const sliderEl = document.getElementById("ui-font-slider");
+  const resetFontBtn = document.getElementById("btn-ui-font-reset");
+  const resetSizeBtn = document.getElementById("btn-ui-reset-stage2-size");
+
+  if (decBtn) {
+    decBtn.addEventListener("click", () => {
+      const next = Math.max(12, state.uiPrefs.fontSize - 1);
+      void saveUiPreferences({ fontSize: next });
+    });
+  }
+  if (incBtn) {
+    incBtn.addEventListener("click", () => {
+      const next = Math.min(22, state.uiPrefs.fontSize + 1);
+      void saveUiPreferences({ fontSize: next });
+    });
+  }
+  if (sliderEl) {
+    sliderEl.addEventListener("input", () => {
+      const next = Math.max(12, Math.min(22, Math.round(Number(sliderEl.value) || 14)));
+      applyUiPrefs({ ...state.uiPrefs, fontSize: next }, { broadcast: true });
+      const badge = document.getElementById("ui-font-badge");
+      if (badge) badge.textContent = `${next}px`;
+      if (decBtn) decBtn.disabled = next <= 12;
+      if (incBtn) incBtn.disabled = next >= 22;
+      if (resetFontBtn) resetFontBtn.disabled = next === 14;
+    });
+    sliderEl.addEventListener("change", () => {
+      const next = Math.max(12, Math.min(22, Math.round(Number(sliderEl.value) || 14)));
+      void saveUiPreferences({ fontSize: next });
+    });
+  }
+  if (resetFontBtn) {
+    resetFontBtn.addEventListener("click", () => {
+      void saveUiPreferences({ fontSize: 14 });
+    });
+  }
+  el.settingsUiCard.querySelectorAll("[data-flowchart-view]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const view = btn.dataset.flowchartView === "fit" ? "fit" : "readable";
+      void saveUiPreferences({ flowchartView: view });
+    });
+  });
+  if (resetSizeBtn) {
+    resetSizeBtn.addEventListener("click", () => {
+      void saveUiPreferences({ quickStage2Size: null });
+    });
+  }
+}
+
 function renderSettingsView() {
   renderSettingsProviders();
+  renderSettingsUiCard();
   renderSettingsSetupCard(state.systemInfo?.hub || {});
   renderSettingsUpdaterCard();
   renderSettingsBallCard();
@@ -1196,6 +1401,10 @@ function syncPstackStudioTheme() {
   postToPstackStudio({ type: "moyu-theme", theme: getStudioThemeName() });
 }
 
+function syncPstackStudioUiPrefs() {
+  postToPstackStudio({ type: "moyu-ui-prefs", preferences: state.uiPrefs });
+}
+
 function openPstackStudio(route = {}) {
   if (!el.pstackStudioFrame) return;
   const navPayload = route.itemName
@@ -1217,6 +1426,7 @@ function openPstackStudio(route = {}) {
   }
 
   syncPstackStudioTheme();
+  syncPstackStudioUiPrefs();
   if (navPayload) {
     postToPstackStudio(navPayload);
   }
@@ -2516,6 +2726,9 @@ function connectSSE() {
             await enterPeleView(state.route, { forceReloadDiagram: true });
           }
         }, 160);
+      } else if (msg.type === "ui-preferences-changed" && msg.preferences) {
+        applyUiPrefs(msg.preferences, { broadcast: true });
+        renderSettingsUiCard();
       }
     } catch {
       // ignore malformed SSE event
@@ -2666,6 +2879,7 @@ function setupEvents() {
     if (!el.pstackStudioFrame.getAttribute("src")) return;
     state.pstackStudioLoaded = true;
     syncPstackStudioTheme();
+    syncPstackStudioUiPrefs();
     if (state.pstackStudioPendingNav) {
       const pending = state.pstackStudioPendingNav;
       state.pstackStudioPendingNav = null;
@@ -2677,6 +2891,38 @@ function setupEvents() {
     if (ev.origin !== window.location.origin) return;
     if (ev.data?.type === "moyu-open-search") {
       openSearchPalette();
+    } else if (ev.data?.type === "moyu-ui-prefs" && ev.data.preferences) {
+      applyUiPrefs(ev.data.preferences, { broadcast: false });
+      if (uiPrefsChannel) {
+        try {
+          uiPrefsChannel.postMessage({ type: "moyu-ui-prefs", preferences: state.uiPrefs });
+        } catch {
+          // ignore
+        }
+      }
+      renderSettingsUiCard();
+    }
+  });
+
+  if (uiPrefsChannel) {
+    uiPrefsChannel.onmessage = (ev) => {
+      if (ev.data?.type === "moyu-ui-prefs" && ev.data.preferences) {
+        applyUiPrefs(ev.data.preferences, { broadcast: false });
+        syncPstackStudioUiPrefs();
+        renderSettingsUiCard();
+      }
+    };
+  }
+
+  window.addEventListener("storage", (ev) => {
+    if (ev.key === UI_PREFS_STORAGE_KEY && ev.newValue) {
+      try {
+        applyUiPrefs(JSON.parse(ev.newValue), { broadcast: false });
+        syncPstackStudioUiPrefs();
+        renderSettingsUiCard();
+      } catch {
+        // ignore invalid json
+      }
     }
   });
 
@@ -2953,6 +3199,7 @@ function registerServiceWorker() {
 
 async function bootstrap() {
   applyTheme(state.theme, false);
+  applyUiPrefs(state.uiPrefs, { broadcast: false });
   setupCanvasInteractions();
   setupRightResizer();
   setupEvents();
@@ -2960,7 +3207,7 @@ async function bootstrap() {
   connectSSE();
 
   try {
-    await Promise.all([loadVaultList(), loadSystemInfo(), loadUpdaterStatus()]);
+    await Promise.all([loadVaultList(), loadSystemInfo(), loadUpdaterStatus(), loadUiPreferences()]);
     const initialRoute = parseRouteFromHash(window.location.hash);
     await applyRoute(initialRoute);
   } catch (err) {

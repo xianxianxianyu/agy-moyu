@@ -47,6 +47,7 @@ import {
   renderRemoteMoyuScript,
 } from "./lib/remote-client.mjs";
 import { getSystemStatus, scanOrcaBots } from "./lib/system-info.mjs";
+import { readUiPreferences, updateUiPreferences } from "./lib/ui-preferences.mjs";
 import { expandHome, isValidSlug, VaultManager } from "./lib/vault-store.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -66,13 +67,24 @@ const MIME_TYPES = {
   ".ico": "image/x-icon",
 };
 
-function sendJson(res, statusCode, data) {
+function sendJson(res, statusCode, data, extraHeaders = {}) {
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
+    ...extraHeaders,
   });
   res.end(body);
+}
+
+function buildUiPrefsCorsHeaders(req) {
+  const origin = req.headers?.origin ? String(req.headers.origin) : "*";
+  return {
+    "Access-Control-Allow-Origin": origin,
+    Vary: "Origin",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+  };
 }
 
 function sendError(res, err) {
@@ -207,6 +219,7 @@ export async function createConsoleServer(options = {}) {
   const updaterFetchImpl = options.updaterFetchImpl || globalThis.fetch;
   const ballEnv = options.ballEnv || updaterEnv || process.env;
   const ballServiceDir = String(options.ballServiceDir || updaterServiceDir || "");
+  const uiEnv = options.uiEnv || options.ballEnv || options.updaterEnv || process.env;
   const host = options.host || "127.0.0.1";
   const requestedPort = options.port !== undefined ? Number(options.port) : 3847;
   const watchEnabled = options.watch !== false;
@@ -818,6 +831,70 @@ export async function createConsoleServer(options = {}) {
         serviceDir: ballServiceDir,
       });
       sendJson(res, 200, status);
+      return;
+    }
+
+    // Persistent UI & typography preferences (~/.moyu/config.json -> ui)
+    if (pathname === "/api/ui/preferences") {
+      const corsHeaders = buildUiPrefsCorsHeaders(req);
+      if (method === "OPTIONS") {
+        res.writeHead(204, {
+          "Cache-Control": "no-store",
+          ...corsHeaders,
+        });
+        res.end();
+        return;
+      }
+      if (method === "GET") {
+        const prefs = readUiPreferences({ env: uiEnv });
+        sendJson(res, 200, { ok: true, ...prefs }, corsHeaders);
+        return;
+      }
+      if (method === "POST") {
+        const body = await readJsonBody(req);
+        const hasAny =
+          body.fontSize !== undefined ||
+          body.flowchartView !== undefined ||
+          body.quickStage2Size !== undefined ||
+          body.reset === true;
+        if (!hasAny) {
+          sendJson(
+            res,
+            400,
+            {
+              ok: false,
+              error: "Expected fontSize, flowchartView, quickStage2Size, or reset in request body.",
+            },
+            corsHeaders,
+          );
+          return;
+        }
+        try {
+          const updated = updateUiPreferences(body, { env: uiEnv });
+          broadcast({
+            type: "ui-preferences-changed",
+            preferences: {
+              fontSize: updated.fontSize,
+              flowchartView: updated.flowchartView,
+              quickStage2Size: updated.quickStage2Size,
+            },
+            timestamp: new Date().toISOString(),
+          });
+          sendJson(res, 200, { ok: true, ...updated }, corsHeaders);
+        } catch (err) {
+          sendJson(
+            res,
+            400,
+            {
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            },
+            corsHeaders,
+          );
+        }
+        return;
+      }
+      sendJson(res, 405, { ok: false, error: `Method not allowed: ${method}` }, corsHeaders);
       return;
     }
 

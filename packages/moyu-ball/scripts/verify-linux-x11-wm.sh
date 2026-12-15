@@ -52,12 +52,17 @@ class MockHubHandler(http.server.BaseHTTPRequestHandler):
     .quick-shell[data-expand-dir="left"] { flex-direction: row-reverse; }
     .quick-shell[data-expand-dir="right"] { flex-direction: row; }
     .quick-sidebar-card { width: 248px; height: 420px; flex: 0 0 248px; background: #ffffff; border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; }
-    .quick-detail-card { width: 528px; height: 468px; flex: 0 0 528px; background: #f8fafc; border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; }
+    .quick-shell[data-quick-stage="detail"] .quick-sidebar-card { height: calc(100vh - 24px); }
+    .quick-detail-card { flex: 1 1 auto; width: auto; min-width: 0; height: calc(100vh - 24px); background: #f8fafc; border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; }
     .quick-shell[data-quick-stage="list"] .quick-detail-card { display: none; }
     .mock-header { height: 48px; line-height: 48px; padding: 0 12px; font-weight: 600; border-bottom: 1px solid #e2e8f0; }
+    .mock-detail-bar { height: 48px; display: flex; border-bottom: 1px solid #e2e8f0; flex-shrink: 0; }
+    .mock-detail-bar button { flex: 1 1 50%; height: 100%; border: 0; font-size: 13px; font-weight: 600; cursor: pointer; }
+    #mock-resize-btn { background: #e0f2fe; color: #075985; border-right: 1px solid #bae6fd; }
+    #mock-move-btn { background: #ede9fe; color: #5b21b6; }
     #mock-playbook-item { height: 192px; width: 100%; border: 0; background: #eef2ff; color: #1e293b; font-size: 14px; cursor: pointer; }
     #mock-bridge-close { height: 150px; width: 100%; border: 0; background: #fee2e2; color: #991b1b; font-size: 13px; cursor: pointer; }
-    #mock-flow-node { width: 100%; height: 100%; border: 0; background: #ecfdf5; color: #065f46; font-size: 15px; font-weight: 600; cursor: pointer; }
+    #mock-flow-node { flex: 1 1 auto; width: 100%; border: 0; background: #ecfdf5; color: #065f46; font-size: 15px; font-weight: 600; cursor: pointer; }
   </style>
 </head>
 <body>
@@ -68,6 +73,10 @@ class MockHubHandler(http.server.BaseHTTPRequestHandler):
       <button id="mock-bridge-close" type="button">Bridge Close</button>
     </aside>
     <section id="quick-detail-card" class="quick-detail-card">
+      <div class="mock-detail-bar">
+        <button id="mock-resize-btn" type="button">Resize 960x620</button>
+        <button id="mock-move-btn" type="button">Move (-20, -16)</button>
+      </div>
       <button id="mock-flow-node" type="button">Step 1 · Copy Node Prompt</button>
     </section>
   </div>
@@ -115,6 +124,18 @@ class MockHubHandler(http.server.BaseHTTPRequestHandler):
           const nativeOk = layout && layout.stage === 'detail' ? 1 : 0;
           if (layout) applyLayout(layout);
           report('step=stage2&native_ok=' + nativeOk);
+        });
+      });
+
+      document.getElementById('mock-resize-btn').addEventListener('click', () => {
+        invoke('ball_resize_quick_window', { width: 960, height: 620, anchorRight: true }).then(() => {
+          report('step=resize_clicked');
+        });
+      });
+
+      document.getElementById('mock-move-btn').addEventListener('click', () => {
+        invoke('ball_move_quick_window', { dx: -20, dy: -16 }).then(() => {
+          report('step=move_clicked');
         });
       });
 
@@ -509,7 +530,7 @@ try:
         time.sleep(0.1)
     assert "step=ready" in read_mock_log(), f"FAIL: mock quick page did not become ready:\n{read_mock_log()}"
 
-    # 4. Click Playbook item inside Stage 1 -> expands leftward to Stage 2 (808x492) with stationary right edge
+    # 4. Click Playbook item inside Stage 1 -> expands leftward to Stage 2 (880x564) with stationary right edge
     run(["xdotool", "mousemove", "--sync", str(stage1_x + 136), str(stage1_y + 180), "click", "1"], check=True)
     time.sleep(0.55)
 
@@ -529,24 +550,69 @@ try:
         quick_stage2["w"],
         quick_stage2["h"],
     )
-    assert stage2_w == 808 and stage2_h == 492, (
-        f"FAIL: expected Stage 2 size 808x492, got {stage2_w}x{stage2_h}"
+    assert stage2_w == 880 and stage2_h == 564, (
+        f"FAIL: expected Stage 2 size 880x564, got {stage2_w}x{stage2_h}"
     )
     stage2_right = stage2_x + stage2_w
     assert stage2_x >= 0, f"FAIL: Stage 2 clipped off left edge: x={stage2_x}"
     assert abs(stage2_right - stage1_right) <= 4, (
         f"FAIL: Stage 2 right edge drifted on leftward expansion: stage1_right={stage1_right}, stage2_right={stage2_right}"
     )
-    assert "808 by 492" in quick_stage2_prop, (
-        f"FAIL: WM_NORMAL_HINTS did not update to 808 by 492:\n{compact_xprop(quick_stage2_prop)}"
+    assert "880 by 564" in quick_stage2_prop, (
+        f"FAIL: WM_NORMAL_HINTS did not update to 880 by 564:\n{compact_xprop(quick_stage2_prop)}"
     )
     assert "step=stage2&native_ok=1" in read_mock_log(), (
         f"FAIL: ball_set_quick_stage did not resolve Stage 2 layout over native Tauri IPC:\n{read_mock_log()}"
     )
 
-    # 5. Click Flowchart node in newly expanded Stage 2 panel -> copies & collapses quick while orb stays visible/on-top
-    node_click_x = stage2_x + 200
-    node_click_y = stage2_y + 200
+    # 4b. Resize Stage 2 to 960x620 keeping right edge anchored
+    run(["xdotool", "mousemove", "--sync", str(stage2_x + 120), str(stage2_y + 36), "click", "1"], check=True)
+    time.sleep(0.45)
+
+    quick_resized = get_wininfo(quick_info["wid"])
+    assert quick_resized and quick_resized["map_state"] == "IsViewable", (
+        f"FAIL: quick auto-hid during Stage 2 resize: {quick_resized}"
+    )
+    quick_resized_prop = get_xprop(quick_info["wid"])
+    rx, ry, rw, rh = (
+        quick_resized["x"],
+        quick_resized["y"],
+        quick_resized["w"],
+        quick_resized["h"],
+    )
+    assert rw == 960 and rh == 620, (
+        f"FAIL: expected resized Stage 2 size 960x620, got {rw}x{rh}"
+    )
+    assert "960 by 620" in quick_resized_prop, (
+        f"FAIL: WM_NORMAL_HINTS did not update to 960 by 620:\n{compact_xprop(quick_resized_prop)}"
+    )
+    assert abs((rx + rw) - stage1_right) <= 4, (
+        f"FAIL: Stage 2 right edge drifted on resize: stage1_right={stage1_right}, resized_right={rx + rw}"
+    )
+    assert "step=resize_clicked" in read_mock_log(), (
+        f"FAIL: resize click did not execute:\n{read_mock_log()}"
+    )
+
+    # 4c. Move resized Stage 2 by (-20, -16) while remaining visible & sized 960x620
+    run(["xdotool", "mousemove", "--sync", str(rx + 460), str(ry + 36), "click", "1"], check=True)
+    time.sleep(0.4)
+
+    quick_moved = get_wininfo(quick_info["wid"])
+    assert quick_moved and quick_moved["map_state"] == "IsViewable", (
+        f"FAIL: quick auto-hid during Stage 2 move: {quick_moved}"
+    )
+    mx, my, mw, mh = quick_moved["x"], quick_moved["y"], quick_moved["w"], quick_moved["h"]
+    assert mw == 960 and mh == 620, f"FAIL: Stage 2 size changed during move: {mw}x{mh}"
+    assert abs(mx - (rx - 20)) <= 4 and abs(my - (ry - 16)) <= 4, (
+        f"FAIL: Stage 2 did not move by (-20, -16): before=({rx},{ry}), after=({mx},{my})"
+    )
+    assert "step=move_clicked" in read_mock_log(), (
+        f"FAIL: move click did not execute:\n{read_mock_log()}"
+    )
+
+    # 5. Click Flowchart node in moved/resized Stage 2 panel -> copies & collapses quick while orb stays visible/on-top
+    node_click_x = mx + 200
+    node_click_y = my + 240
     assert node_click_x < stage1_x, (
         f"FAIL: node click x={node_click_x} is not inside expanded leftward Stage 2 area (< {stage1_x})"
     )
@@ -569,7 +635,7 @@ try:
         f"FAIL: orb disappeared after Stage 2 copy collapse: {ball_after_copy}"
     )
 
-    # 6. Re-open Stage 1 (proving 808x492 -> 272x444 shrink) and verify origin-agnostic title bridge close
+    # 6. Re-open Stage 1 (proving 960x620 -> 272x444 shrink) and verify origin-agnostic title bridge close
     time.sleep(0.4)
     reopened = None
     run(["xdotool", "mousemove", "--sync", str(click_x), str(click_y), "click", "1"], check=True)

@@ -40,13 +40,19 @@ pub(crate) const QUICK_BLEED: f64 = 12.0;
 pub(crate) const QUICK_GAP: f64 = 8.0;
 pub(crate) const QUICK_SIDEBAR_W: f64 = 248.0;
 pub(crate) const QUICK_SIDEBAR_H: f64 = 420.0;
-pub(crate) const QUICK_DETAIL_W: f64 = 528.0;
-pub(crate) const QUICK_DETAIL_H: f64 = 468.0;
+pub(crate) const QUICK_DETAIL_W: f64 = 600.0;
+pub(crate) const QUICK_DETAIL_H: f64 = 540.0;
 pub(crate) const QUICK_W1: f64 = QUICK_SIDEBAR_W + QUICK_BLEED * 2.0; // 272
 pub(crate) const QUICK_H1: f64 = QUICK_SIDEBAR_H + QUICK_BLEED * 2.0; // 444
-pub(crate) const QUICK_DELTA_W: f64 = QUICK_GAP + QUICK_DETAIL_W; // 536
-pub(crate) const QUICK_W2: f64 = QUICK_SIDEBAR_W + QUICK_GAP + QUICK_DETAIL_W + QUICK_BLEED * 2.0; // 808
-pub(crate) const QUICK_H2: f64 = QUICK_DETAIL_H + QUICK_BLEED * 2.0; // 492
+#[cfg(not(target_os = "linux"))]
+pub(crate) const QUICK_DELTA_W: f64 = QUICK_GAP + QUICK_DETAIL_W; // 608
+pub(crate) const QUICK_W2: f64 = QUICK_SIDEBAR_W + QUICK_GAP + QUICK_DETAIL_W + QUICK_BLEED * 2.0; // 880
+pub(crate) const QUICK_H2: f64 = QUICK_DETAIL_H + QUICK_BLEED * 2.0; // 564
+pub(crate) const QUICK_MIN_W2: f64 = 680.0;
+pub(crate) const QUICK_MAX_W2: f64 = 1440.0;
+pub(crate) const QUICK_MIN_H2: f64 = 440.0;
+pub(crate) const QUICK_MAX_H2: f64 = 960.0;
+pub(crate) const QUICK_WORKAREA_MARGIN: f64 = 16.0;
 
 const MAIN_W_LOGICAL: f64 = 1280.0;
 const MAIN_H_LOGICAL: f64 = 840.0;
@@ -106,7 +112,32 @@ const QUICK_BRIDGE_INIT_SCRIPT: &str = r#"
   function sendNative(cmd, args) {
     if (!cmd || typeof cmd !== 'string') return;
     seq += 1;
-    queue.push({ seq: seq, cmd: cmd, args: args && typeof args === 'object' ? args : {} });
+    var cleanArgs = args && typeof args === 'object' ? args : {};
+    if (queue.length > 0) {
+      var tail = queue[queue.length - 1];
+      if (tail && tail.cmd === cmd) {
+        if (cmd === 'ball_move_quick_window') {
+          tail.args = {
+            dx: (Number(tail.args && tail.args.dx) || 0) + (Number(cleanArgs.dx) || 0),
+            dy: (Number(tail.args && tail.args.dy) || 0) + (Number(cleanArgs.dy) || 0)
+          };
+          tail.seq = seq;
+          if (!pumpTimer) {
+            pump();
+          }
+          return;
+        }
+        if (cmd === 'ball_resize_quick_window') {
+          tail.args = cleanArgs;
+          tail.seq = seq;
+          if (!pumpTimer) {
+            pump();
+          }
+          return;
+        }
+      }
+    }
+    queue.push({ seq: seq, cmd: cmd, args: cleanArgs });
     if (!pumpTimer) {
       pump();
     }
@@ -251,6 +282,7 @@ pub(crate) struct BallState {
     #[cfg(target_os = "linux")]
     pub(crate) quick_anchor_stage1_x: Mutex<Option<i32>>,
     pub(crate) last_ball_pos: Mutex<Option<(f64, f64)>>,
+    pub(crate) last_quick_rect: Mutex<Option<(f64, f64, f64, f64)>>,
 }
 
 #[derive(Serialize)]
@@ -309,6 +341,52 @@ fn resolve_config_path(moyu_home: &PathBuf) -> PathBuf {
 fn read_config_json(config_path: &PathBuf) -> Option<Value> {
     let raw = fs::read_to_string(config_path).ok()?;
     serde_json::from_str::<Value>(&raw).ok()
+}
+
+fn read_saved_stage2_size() -> Option<(f64, f64)> {
+    let config_path = resolve_config_path(&resolve_moyu_home());
+    let cfg = read_config_json(&config_path)?;
+    let size = cfg.get("ui")?.get("quickStage2Size")?.as_object()?;
+    let w = size.get("width")?.as_f64()?;
+    let h = size.get("height")?.as_f64()?;
+    if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
+        Some((w, h))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn clamp_stage2_size(
+    desired_w: f64,
+    desired_h: f64,
+    wa_w: f64,
+    wa_h: f64,
+) -> (f64, f64) {
+    let max_w = if wa_w.is_finite() && wa_w > 0.0 {
+        (wa_w - QUICK_WORKAREA_MARGIN)
+            .min(QUICK_MAX_W2)
+            .max(QUICK_MIN_W2.min(wa_w))
+    } else {
+        QUICK_MAX_W2
+    };
+    let max_h = if wa_h.is_finite() && wa_h > 0.0 {
+        (wa_h - QUICK_WORKAREA_MARGIN)
+            .min(QUICK_MAX_H2)
+            .max(QUICK_MIN_H2.min(wa_h))
+    } else {
+        QUICK_MAX_H2
+    };
+    let min_w = QUICK_MIN_W2.min(max_w);
+    let min_h = QUICK_MIN_H2.min(max_h);
+    (
+        desired_w.round().clamp(min_w, max_w),
+        desired_h.round().clamp(min_h, max_h),
+    )
+}
+
+pub(crate) fn resolve_stage2_size(wa_w: f64, wa_h: f64) -> (f64, f64) {
+    let (desired_w, desired_h) = read_saved_stage2_size().unwrap_or((QUICK_W2, QUICK_H2));
+    clamp_stage2_size(desired_w, desired_h, wa_w, wa_h)
 }
 
 fn clean_url(raw: &str) -> Option<String> {
@@ -552,12 +630,14 @@ fn snap_ball_to_edge(app: &AppHandle) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn compute_quick_geometry(
+fn compute_quick_geometry_with_size(
     wa: LogicalRect,
     ball_x: f64,
     ball_y: f64,
     stage: QuickStage,
+    stage2_size: (f64, f64),
 ) -> QuickGeometry {
+    let (w2, h2) = clamp_stage2_size(stage2_size.0, stage2_size.1, wa.w, wa.h);
     let orb_x = ball_x + ORB_INSET;
     let orb_y = ball_y + ORB_INSET;
     let orb_cx = orb_x + ORB_DIAMETER / 2.0;
@@ -580,22 +660,23 @@ fn compute_quick_geometry(
 
     let right_room = (wa.x + wa.w) - (sidebar_win_x + QUICK_W1);
     let (expand_dir, stage2_x) = if right_room < QUICK_DELTA_W || orb_cx >= wa.x + wa.w / 2.0 {
+        let right_edge = sidebar_win_x + QUICK_W1;
         (
             "left",
-            clamp_range(sidebar_win_x - QUICK_DELTA_W, wa.x, wa.x + wa.w - QUICK_W2),
+            clamp_range(right_edge - w2, wa.x, wa.x + wa.w - w2),
         )
     } else {
         (
             "right",
-            clamp_range(sidebar_win_x, wa.x, wa.x + wa.w - QUICK_W2),
+            clamp_range(sidebar_win_x, wa.x, wa.x + wa.w - w2),
         )
     };
 
     let stage2_y = if anchor_v == "below" {
-        clamp_range(below_top_y, wa.y, wa.y + wa.h - QUICK_H2)
+        clamp_range(below_top_y, wa.y, wa.y + wa.h - h2)
     } else {
-        let above_y2 = orb_top - QUICK_GAP + QUICK_BLEED - QUICK_H2;
-        clamp_range(above_y2, wa.y, wa.y + wa.h - QUICK_H2)
+        let above_y2 = orb_top - QUICK_GAP + QUICK_BLEED - h2;
+        clamp_range(above_y2, wa.y, wa.y + wa.h - h2)
     };
 
     let rect = match stage {
@@ -608,8 +689,8 @@ fn compute_quick_geometry(
         QuickStage::Detail => LogicalRect {
             x: stage2_x,
             y: stage2_y,
-            w: QUICK_W2,
-            h: QUICK_H2,
+            w: w2,
+            h: h2,
         },
     };
 
@@ -626,6 +707,7 @@ fn compute_quick_geometry(
 #[cfg(not(target_os = "linux"))]
 fn compute_quick_geometry_for_app(app: &AppHandle, stage: QuickStage) -> QuickGeometry {
     let Some(mon) = active_monitor_for_ball(app) else {
+        let (w2, h2) = resolve_stage2_size(1440.0, 900.0);
         let rect = match stage {
             QuickStage::List => LogicalRect {
                 x: 80.0,
@@ -636,8 +718,8 @@ fn compute_quick_geometry_for_app(app: &AppHandle, stage: QuickStage) -> QuickGe
             QuickStage::Detail => LogicalRect {
                 x: 80.0,
                 y: 80.0,
-                w: QUICK_W2,
-                h: QUICK_H2,
+                w: w2,
+                h: h2,
             },
         };
         return QuickGeometry {
@@ -650,8 +732,16 @@ fn compute_quick_geometry_for_app(app: &AppHandle, stage: QuickStage) -> QuickGe
     };
 
     let wa = monitor_work_area_logical(&mon);
+    let stage2_size = resolve_stage2_size(wa.w, wa.h);
     let (ball_x, ball_y) = ball_pos_logical(app, Some(&mon));
-    compute_quick_geometry(wa, ball_x, ball_y, stage)
+    compute_quick_geometry_with_size(wa, ball_x, ball_y, stage, stage2_size)
+}
+
+pub(crate) fn store_last_quick_rect(app: &AppHandle, x: f64, y: f64, w: f64, h: f64) {
+    let state = app.state::<BallState>();
+    if let Ok(mut guard) = state.last_quick_rect.lock() {
+        *guard = Some((x, y, w, h));
+    };
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -664,6 +754,50 @@ fn apply_quick_frame(quick: &WebviewWindow, rect: LogicalRect) {
     {
         let _ = quick.set_size(LogicalSize::new(rect.w, rect.h));
         let _ = quick.set_position(LogicalPosition::new(rect.x, rect.y));
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn current_quick_rect_non_linux(app: &AppHandle, quick: &WebviewWindow) -> LogicalRect {
+    let state = app.state::<BallState>();
+    if let Ok(guard) = state.last_quick_rect.lock() {
+        if let Some((x, y, w, h)) = *guard {
+            return LogicalRect { x, y, w, h };
+        }
+    };
+    let scale = quick.scale_factor().map(safe_scale).unwrap_or(1.0);
+    if let (Ok(pos), Ok(size)) = (quick.outer_position(), quick.outer_size()) {
+        return LogicalRect {
+            x: pos.x as f64 / scale,
+            y: pos.y as f64 / scale,
+            w: size.width as f64 / scale,
+            h: size.height as f64 / scale,
+        };
+    }
+    let stage = state
+        .quick_stage
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(QuickStage::List);
+    compute_quick_geometry_for_app(app, stage).rect
+}
+
+#[cfg(not(target_os = "linux"))]
+fn quick_work_area_non_linux(app: &AppHandle, quick: &WebviewWindow) -> LogicalRect {
+    let mon = quick
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| active_monitor_for_ball(app));
+    if let Some(m) = mon {
+        monitor_work_area_logical(&m)
+    } else {
+        LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1440.0,
+            h: 900.0,
+        }
     }
 }
 
@@ -714,6 +848,7 @@ fn set_quick_stage_impl(app: &AppHandle, stage: &str) -> QuickLayoutPayload {
         if let Ok(mut layout) = state.quick_layout.lock() {
             *layout = geom.layout.clone();
         }
+        store_last_quick_rect(app, geom.rect.x, geom.rect.y, geom.rect.w, geom.rect.h);
 
         if let Some(quick) = app.get_webview_window("quick") {
             apply_quick_frame(&quick, geom.rect);
@@ -765,6 +900,68 @@ fn set_pinned_impl(app: &AppHandle, pinned: bool) {
     state.pinned.store(pinned, Ordering::SeqCst);
 }
 
+fn move_quick_window_impl(app: &AppHandle, dx: f64, dy: f64) {
+    if !dx.is_finite() || !dy.is_finite() {
+        return;
+    }
+    suppress_blur_for(app, BLUR_SUPPRESS_RESIZE_MS);
+
+    #[cfg(target_os = "linux")]
+    {
+        linux::move_quick_window_linux(app, dx, dy);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let Some(quick) = app.get_webview_window("quick") else {
+            return;
+        };
+        let cur = current_quick_rect_non_linux(app, &quick);
+        let wa = quick_work_area_non_linux(app, &quick);
+        let next = LogicalRect {
+            x: clamp_range(cur.x + dx, wa.x, wa.x + wa.w - cur.w),
+            y: clamp_range(cur.y + dy, wa.y, wa.y + wa.h - cur.h),
+            w: cur.w,
+            h: cur.h,
+        };
+        store_last_quick_rect(app, next.x, next.y, next.w, next.h);
+        apply_quick_frame(&quick, next);
+    }
+}
+
+fn resize_quick_window_impl(app: &AppHandle, width: f64, height: f64, anchor_right: bool) {
+    if !width.is_finite() || !height.is_finite() {
+        return;
+    }
+    suppress_blur_for(app, BLUR_SUPPRESS_RESIZE_MS);
+
+    #[cfg(target_os = "linux")]
+    {
+        linux::resize_quick_window_linux(app, width, height, anchor_right);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let Some(quick) = app.get_webview_window("quick") else {
+            return;
+        };
+        let cur = current_quick_rect_non_linux(app, &quick);
+        let wa = quick_work_area_non_linux(app, &quick);
+        let (new_w, new_h) = clamp_stage2_size(width, height, wa.w, wa.h);
+        let raw_x = if anchor_right {
+            cur.x + cur.w - new_w
+        } else {
+            cur.x
+        };
+        let next = LogicalRect {
+            x: clamp_range(raw_x, wa.x, wa.x + wa.w - new_w),
+            y: clamp_range(cur.y, wa.y, wa.y + wa.h - new_h),
+            w: new_w,
+            h: new_h,
+        };
+        store_last_quick_rect(app, next.x, next.y, next.w, next.h);
+        apply_quick_frame(&quick, next);
+    }
+}
+
 fn parse_quick_bridge_title(title: &str) -> Option<(u64, &str, &str)> {
     let rest = title.strip_prefix(QUICK_BRIDGE_PREFIX)?;
     let (seq_raw, after_seq) = rest.split_once(':')?;
@@ -807,6 +1004,24 @@ fn handle_quick_bridge_title(webview_win: &WebviewWindow, title: &str) {
         }
         "ball_hide_quick" => {
             hide_quick_window(app, true);
+        }
+        "ball_move_quick_window" => {
+            let dx = args.get("dx").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let dy = args.get("dy").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            move_quick_window_impl(app, dx, dy);
+        }
+        "ball_resize_quick_window" => {
+            if let (Some(width), Some(height)) = (
+                args.get("width").and_then(|v| v.as_f64()),
+                args.get("height").and_then(|v| v.as_f64()),
+            ) {
+                let anchor_right = args
+                    .get("anchorRight")
+                    .or_else(|| args.get("anchor_right"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                resize_quick_window_impl(app, width, height, anchor_right);
+            }
         }
         _ => {}
     }
@@ -960,6 +1175,7 @@ fn show_quick_window(app: &AppHandle) {
         if let Ok(mut layout) = state.quick_layout.lock() {
             *layout = geom.layout.clone();
         }
+        store_last_quick_rect(app, geom.rect.x, geom.rect.y, geom.rect.w, geom.rect.h);
 
         apply_quick_frame(&quick, geom.rect);
 
@@ -1000,6 +1216,7 @@ fn hide_quick_window(app: &AppHandle, restore_focus: bool) {
             if let Ok(mut layout) = state.quick_layout.lock() {
                 *layout = geom.layout.clone();
             }
+            store_last_quick_rect(app, geom.rect.x, geom.rect.y, geom.rect.w, geom.rect.h);
             apply_quick_frame(&quick, geom.rect);
             emit_quick_reset(app);
             emit_quick_layout(app, &geom.layout);
@@ -1200,6 +1417,16 @@ fn ball_set_pinned(app: AppHandle, pinned: bool) {
 }
 
 #[tauri::command]
+fn ball_move_quick_window(app: AppHandle, dx: f64, dy: f64) {
+    move_quick_window_impl(&app, dx, dy);
+}
+
+#[tauri::command]
+fn ball_resize_quick_window(app: AppHandle, width: f64, height: f64, anchor_right: bool) {
+    resize_quick_window_impl(&app, width, height, anchor_right);
+}
+
+#[tauri::command]
 fn ball_start_drag(app: AppHandle) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -1270,6 +1497,7 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             quick_anchor_stage1_x: Mutex::new(None),
             last_ball_pos: Mutex::new(None),
+            last_quick_rect: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             ball_toggle_quick,
@@ -1282,6 +1510,8 @@ pub fn run() {
             ball_open_settings,
             ball_notify_copied,
             ball_set_pinned,
+            ball_move_quick_window,
+            ball_resize_quick_window,
             ball_snap_edge,
             ball_show_menu,
             ball_get_config,
@@ -1390,7 +1620,9 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_quick_bridge_title;
+    use super::{clamp_stage2_size, parse_quick_bridge_title, QUICK_H2, QUICK_W2};
+    #[cfg(not(target_os = "linux"))]
+    use super::{compute_quick_geometry_with_size, LogicalRect, QuickStage};
     use serde_json::Value;
     use tauri::utils::url::UrlPattern;
 
@@ -1401,6 +1633,71 @@ mod tests {
         assert_eq!(
             parse_quick_bridge_title(r#"__MOYU_IPC__:12:ball_set_quick_stage:{"stage":"detail"}"#),
             Some((12, "ball_set_quick_stage", r#"{"stage":"detail"}"#))
+        );
+        assert_eq!(
+            parse_quick_bridge_title(
+                r#"__MOYU_IPC__:15:ball_resize_quick_window:{"width":960,"height":620,"anchorRight":true}"#
+            ),
+            Some((
+                15,
+                "ball_resize_quick_window",
+                r#"{"width":960,"height":620,"anchorRight":true}"#
+            ))
+        );
+        assert_eq!(
+            parse_quick_bridge_title(r#"__MOYU_IPC__:16:ball_move_quick_window:{"dx":-20,"dy":12}"#),
+            Some((16, "ball_move_quick_window", r#"{"dx":-20,"dy":12}"#))
+        );
+    }
+
+    #[test]
+    fn clamps_stage2_size_to_workarea_and_bounds() {
+        assert_eq!(clamp_stage2_size(QUICK_W2, QUICK_H2, 1440.0, 900.0), (880.0, 564.0));
+        assert_eq!(clamp_stage2_size(2000.0, 1200.0, 1920.0, 1080.0), (1440.0, 960.0));
+        assert_eq!(clamp_stage2_size(400.0, 300.0, 1440.0, 900.0), (680.0, 440.0));
+        assert_eq!(clamp_stage2_size(880.0, 564.0, 800.0, 520.0), (784.0, 504.0));
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn compute_quick_geometry_keeps_right_edge_anchored_on_custom_width() {
+        let wa = LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1440.0,
+            h: 900.0,
+        };
+        let list_geom = compute_quick_geometry_with_size(
+            wa,
+            1380.0,
+            250.0,
+            QuickStage::List,
+            (QUICK_W2, QUICK_H2),
+        );
+        let default_detail = compute_quick_geometry_with_size(
+            wa,
+            1380.0,
+            250.0,
+            QuickStage::Detail,
+            (QUICK_W2, QUICK_H2),
+        );
+        let wide_detail = compute_quick_geometry_with_size(
+            wa,
+            1380.0,
+            250.0,
+            QuickStage::Detail,
+            (960.0, 620.0),
+        );
+        assert_eq!(default_detail.layout.expand_dir, "left");
+        assert_eq!(default_detail.rect.w, 880.0);
+        assert_eq!(default_detail.rect.h, 564.0);
+        assert_eq!(
+            (default_detail.rect.x + default_detail.rect.w).round(),
+            (list_geom.rect.x + list_geom.rect.w).round()
+        );
+        assert_eq!(
+            (wide_detail.rect.x + wide_detail.rect.w).round(),
+            (list_geom.rect.x + list_geom.rect.w).round()
         );
     }
 

@@ -22,13 +22,15 @@ import { basename, join, resolve } from 'node:path';
 
 export const VALID_THEMES = ['auto', 'light', 'dark'];
 export const VALID_FONTS = ['system', 'sans-cn', 'mono', 'serif'];
+export const VALID_FLOWCHART_VIEWS = ['readable', 'fit'];
 export const MIN_FONT_SIZE = 12;
-export const MAX_FONT_SIZE = 16;
+export const MAX_FONT_SIZE = 22;
 
 export const DEFAULT_UI_SETTINGS = {
   themeMode: 'auto',
   fontFamily: 'system',
   fontSize: 14,
+  flowchartView: 'readable',
 };
 
 export const EMPTY_USAGE = {
@@ -96,7 +98,10 @@ export function normalizeUiSettings(rawUi = {}) {
   const fontSize = Number.isFinite(parsedSize)
     ? Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, Math.round(parsedSize)))
     : DEFAULT_UI_SETTINGS.fontSize;
-  return { themeMode, fontFamily, fontSize };
+  const flowchartView = VALID_FLOWCHART_VIEWS.includes(rawUi.flowchartView)
+    ? rawUi.flowchartView
+    : DEFAULT_UI_SETTINGS.flowchartView;
+  return { themeMode, fontFamily, fontSize, flowchartView };
 }
 
 export function readUserConfig(overrideDir) {

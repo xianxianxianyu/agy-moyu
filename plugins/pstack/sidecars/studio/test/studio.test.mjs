@@ -926,13 +926,59 @@ test('quick-copy mode (?mode=quick): concise node/playbook prompts, quickCopy SV
   assert.match(appSource, /ball:quick-reset/);
   assert.match(appSource, /collapse-quick-detail/);
   assert.match(appSource, /close-quick-window/);
+  assert.match(appSource, /ball_move_quick_window/);
+  assert.match(appSource, /ball_resize_quick_window/);
+  assert.match(appSource, /flowchart-viewport/);
+  assert.match(appSource, /flowchart-hud/);
   assert.match(appSource, /type:\s*'moyu-ball-copied'/);
+  assert.doesNotMatch(appSource, /[\u{1F300}-\u{1FAFF}]/u);
 
   const cssSource = readFileSync(join(DEFAULT_PLUGIN_ROOT, 'sidecars/studio/frontend/styles.css'), 'utf-8');
   const quickCssSlice = cssSource.slice(cssSource.indexOf('moyu Quick-Copy Mode'));
   assert.match(quickCssSlice, /width:\s*248px;\s*\n\s*height:\s*420px;/);
-  assert.match(quickCssSlice, /width:\s*528px;\s*\n\s*height:\s*468px;/);
+  assert.match(quickCssSlice, /\.quick-detail-card\s*\{[\s\S]*?flex:\s*1 1 auto;[\s\S]*?height:\s*calc\(100vh - 24px\);/);
+  assert.match(quickCssSlice, /\.quick-resize-edge/);
+  assert.match(quickCssSlice, /\.quick-resize-corner/);
   assert.match(quickCssSlice, /\.quick-shell\[data-expand-dir="left"\]\s*\{\s*\n\s*flex-direction:\s*row-reverse;/);
   assert.match(quickCssSlice, /\.quick-shell\[data-expand-dir="right"\]\s*\{\s*\n\s*flex-direction:\s*row;/);
   assert.doesNotMatch(quickCssSlice, /backdrop-filter/i);
+});
+
+test('flowchart SVG scales typography & box geometry cleanly from 12px to 22px (default 14px) with zero overflow', () => {
+  const catalog = buildCatalog(DEFAULT_PLUGIN_ROOT);
+  const bugFix = catalog.playbooks.find((p) => p.id === 'bug-fix');
+  assert.ok(bugFix);
+
+  const svgDefault = renderFlowchartSvg(bugFix.graph);
+  assert.match(svgDefault, /--fc-title-size:15px/);
+  assert.match(svgDefault, /--fc-sub-size:14px/);
+  assert.match(svgDefault, /--fc-badge-size:12\.5px/);
+
+  for (const pb of catalog.playbooks) {
+    const l12 = layoutFlowchart(pb.graph, { fontSize: 12 });
+    const l14 = layoutFlowchart(pb.graph, { fontSize: 14 });
+    const l18 = layoutFlowchart(pb.graph, { fontSize: 18 });
+    const l22 = layoutFlowchart(pb.graph, { fontSize: 22 });
+
+    assert.ok(l14.width >= l12.width && l18.width > l14.width && l22.width > l18.width, `${pb.id}: SVG width should grow monotonically with fontSize`);
+    assert.ok(l14.height >= l12.height && l18.height > l14.height && l22.height > l18.height, `${pb.id}: SVG height should grow monotonically with fontSize`);
+
+    for (let i = 0; i < l14.nodes.length; i += 1) {
+      const n14 = l14.nodes[i];
+      const n18 = l18.nodes[i];
+      const n22 = l22.nodes[i];
+      assert.ok(n18.w > n14.w && n22.w > n18.w, `${pb.id}/${n14.id}: node width must grow`);
+      assert.ok(n14.h >= 54 && n18.h > n14.h && n22.h > n18.h, `${pb.id}/${n14.id}: node height must grow`);
+      for (const node of [l12.nodes[i], n14, n18, n22]) {
+        for (const cr of node.chipRows) {
+          assert.ok(cr.totalW <= node.w - 16, `${pb.id}/${node.id}: chip row overflowed node width (${cr.totalW} > ${node.w - 16})`);
+        }
+        assert.ok(node.lines.length >= 1, `${pb.id}/${node.id}: missing wrapped label lines`);
+        assert.ok(node.h >= 44 && node.w >= 160, `${pb.id}/${node.id}: undersized node box ${node.w}x${node.h}`);
+      }
+    }
+
+    const svg18 = renderFlowchartSvg(pb.graph, { fontSize: 18 });
+    assert.match(svg18, new RegExp(`width="${l18.width}" height="${l18.height}"`));
+  }
 });

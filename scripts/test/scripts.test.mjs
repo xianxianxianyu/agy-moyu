@@ -3518,14 +3518,22 @@ describe('moyu ball multi-platform companion CLI', () => {
     assert.match(linuxRs, /apply_quick_geometry_linux/);
     assert.match(linuxRs, /set_geometry_hints/);
     assert.match(linuxRs, /move_resize/);
+    assert.match(linuxRs, /move_quick_window_linux/);
+    assert.match(linuxRs, /resize_quick_window_linux/);
     assert.match(linuxRs, /popup_at_rect/);
     assert.match(linuxRs, /timeout_add_local/);
     assert.doesNotMatch(linuxRs, /Moyu\s*Ball|moyu-ball/i);
+
+    const permissionsToml = readFileSync(path.join(tauriDir, 'permissions', 'ball-commands.toml'), 'utf8');
+    assert.match(permissionsToml, /"ball_move_quick_window"/);
+    assert.match(permissionsToml, /"ball_resize_quick_window"/);
 
     const libRs = readFileSync(path.join(tauriDir, 'src', 'lib.rs'), 'utf8');
     assert.match(libRs, /mod linux;/);
     assert.match(libRs, /BLUR_SUPPRESS_SHOW_MS:\s*u64\s*=\s*360/);
     assert.match(libRs, /ball_start_drag/);
+    assert.match(libRs, /ball_move_quick_window/);
+    assert.match(libRs, /ball_resize_quick_window/);
     assert.match(libRs, /popup_menu_at/);
     assert.match(libRs, /on_document_title_changed/);
     assert.match(libRs, /__MOYU_QUICK_BRIDGE__/);
@@ -3536,6 +3544,8 @@ describe('moyu ball multi-platform companion CLI', () => {
     );
     assert.match(appJs, /__MOYU_QUICK_BRIDGE__/);
     assert.match(appJs, /moyu:quick-layout/);
+    assert.match(appJs, /ball_move_quick_window/);
+    assert.match(appJs, /ball_resize_quick_window/);
 
     const ballHtml = readFileSync(path.join(repoRoot, 'packages', 'moyu-ball', 'ui', 'ball.html'), 'utf8');
     assert.match(ballHtml, /ball_start_drag/);
@@ -3555,7 +3565,10 @@ describe('moyu ball multi-platform companion CLI', () => {
     );
     assert.match(verifyScript, /_NET_WM_WINDOW_TYPE_DOCK/);
     assert.match(verifyScript, /_NET_CLIENT_LIST_STACKING/);
-    assert.match(verifyScript, /808 by 492/);
+    assert.match(verifyScript, /880 by 564/);
+    assert.match(verifyScript, /960 by 620/);
+    assert.match(verifyScript, /ball_resize_quick_window/);
+    assert.match(verifyScript, /ball_move_quick_window/);
     assert.match(verifyScript, /step=stage2&native_ok=1/);
     assert.doesNotMatch(verifyScript, /Moyu\s*Ball|moyu-ball\.(?:AppImage|exe|desktop)|\/usr\/bin\/moyu-ball/i);
   });
