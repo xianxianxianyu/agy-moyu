@@ -134,6 +134,21 @@ def get_wininfo(wid):
 def get_xprop(wid):
     return run(["xprop", "-id", wid]).stdout
 
+def compact_xprop(raw):
+    out = []
+    skip_icon = False
+    for line in raw.splitlines():
+        if line.startswith("_NET_WM_ICON"):
+            out.append("_NET_WM_ICON(CARDINAL) = <omitted>")
+            skip_icon = True
+            continue
+        if skip_icon:
+            if line.startswith("\t") or not line.strip():
+                continue
+            skip_icon = False
+        out.append(line)
+    return "\n".join(out)
+
 def find_moyu_windows():
     res = run(["xdotool", "search", "--onlyvisible", "--name", "^moyu$"])
     wids = [line.strip() for line in res.stdout.splitlines() if line.strip()]
@@ -145,7 +160,7 @@ def find_moyu_windows():
             infos.append(info)
     return infos
 
-def query_x11_stacking_top_level():
+def query_x11_stacking_top_level(target_wids):
     libx11 = ctypes.CDLL("libX11.so.6")
     libx11.XOpenDisplay.argtypes = [ctypes.c_char_p]
     libx11.XOpenDisplay.restype = ctypes.c_void_p
@@ -211,7 +226,7 @@ def query_x11_stacking_top_level():
                 cur = int(p_ret.value)
             return cur
 
-        return root_children, top_ancestor
+        return root_children, {w: top_ancestor(w) for w in target_wids}
     finally:
         libx11.XCloseDisplay(dpy)
 
@@ -249,11 +264,17 @@ ball_prop = get_xprop(ball_wid)
 print("=== BALL XWININFO ===")
 print(ball_info["raw"].strip())
 print("=== BALL XPROP ===")
-print(ball_prop.strip())
+print(compact_xprop(ball_prop))
 
 assert "_NET_WM_WINDOW_TYPE_DOCK" in ball_prop, f"Missing _NET_WM_WINDOW_TYPE_DOCK on {ball_wid}"
 assert "_NET_WM_STATE_ABOVE" in ball_prop, f"Missing _NET_WM_STATE_ABOVE on {ball_wid}"
-assert "_NET_WM_STATE_STICKY" in ball_prop, f"Missing _NET_WM_STATE_STICKY on {ball_wid}"
+assert (
+    "_NET_WM_STATE_STICKY" in ball_prop
+    or "_NET_WM_DESKTOP(CARDINAL) = 4294967295" in ball_prop
+), f"Missing EWMH sticky/all-desktops property on {ball_wid}"
+assert "Client accepts input or input focus: False" in ball_prop, (
+    f"Expected non-focusing orb window on {ball_wid}"
+)
 
 # Let WebKitGTK finish wiring ball.html event listeners before click assertions
 time.sleep(1.5)
@@ -301,9 +322,9 @@ try:
             f"FAIL: orb ({ball_wid}@{ball_idx}) is below OtherApp ({other_wid}@{other_idx}) in _NET_CLIENT_LIST_STACKING"
         )
     else:
-        root_children_bt, top_ancestor = query_x11_stacking_top_level()
-        ball_top = top_ancestor(ball_int)
-        other_top = top_ancestor(other_int)
+        root_children_bt, ancestors = query_x11_stacking_top_level([ball_int, other_int])
+        ball_top = ancestors[ball_int]
+        other_top = ancestors[other_int]
         print(f"XQueryTree (bottom-to-top): {[hex(w) for w in root_children_bt]}")
         print(f"Top-level ancestors: ball={hex(ball_top)}, other={hex(other_top)}")
         assert ball_top in root_children_bt and other_top in root_children_bt
@@ -342,7 +363,7 @@ try:
     print("=== QUICK XWININFO ===")
     print(quick_settled["raw"].strip())
     print("=== QUICK XPROP ===")
-    print(quick_prop.strip())
+    print(compact_xprop(quick_prop))
 
     qx, qy, qw, qh = quick_settled["x"], quick_settled["y"], quick_settled["w"], quick_settled["h"]
     assert qw == 272 and qh == 444, f"Unexpected quick size: {qw}x{qh}"
@@ -388,6 +409,11 @@ try:
             assert abs(ninfo["y"] - by) < 350
 
     print("PASS: All Linux X11 WM orb stacking, focus survival, and quick positioning checks succeeded.")
+except AssertionError:
+    moyu_log = os.path.join(tmp_dir, "moyu.log")
+    if os.path.exists(moyu_log):
+        print("moyu.log:\n" + open(moyu_log, encoding="utf-8", errors="replace").read())
+    raise
 finally:
     other_proc.terminate()
     try:
