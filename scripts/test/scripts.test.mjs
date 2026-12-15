@@ -3374,6 +3374,14 @@ describe('moyu ball multi-platform companion CLI', () => {
 
     const capJson = JSON.parse(readFileSync(path.join(tauriDir, 'capabilities', 'default.json'), 'utf8'));
     assert.ok(capJson.permissions.includes('core:window:allow-set-size'));
+    assert.ok(capJson.permissions.includes('allow-ball-commands'));
+    for (const pat of ['http://*/*', 'https://*/*', 'http://*:*/*', 'https://*:*/*']) {
+      assert.ok(capJson.remote.urls.includes(pat), `missing remote url pattern: ${pat}`);
+    }
+    const ballPermToml = readFileSync(path.join(tauriDir, 'permissions', 'ball-commands.toml'), 'utf8');
+    assert.match(ballPermToml, /identifier\s*=\s*"allow-ball-commands"/);
+    assert.match(ballPermToml, /"ball_set_quick_stage"/);
+    assert.match(ballPermToml, /"ball_notify_copied"/);
 
     const macosRs = readFileSync(path.join(tauriDir, 'src', 'macos.rs'), 'utf8');
     assert.match(macosRs, /#!\[allow\(unexpected_cfgs\)\]/);
@@ -3507,6 +3515,9 @@ describe('moyu ball multi-platform companion CLI', () => {
     assert.match(linuxRs, /connect_map_event/);
     assert.match(linuxRs, /connect_window_state_event/);
     assert.match(linuxRs, /WindowTypeHint::Utility/);
+    assert.match(linuxRs, /apply_quick_geometry_linux/);
+    assert.match(linuxRs, /set_geometry_hints/);
+    assert.match(linuxRs, /move_resize/);
     assert.match(linuxRs, /popup_at_rect/);
     assert.match(linuxRs, /timeout_add_local/);
     assert.doesNotMatch(linuxRs, /Moyu\s*Ball|moyu-ball/i);
@@ -3516,6 +3527,15 @@ describe('moyu ball multi-platform companion CLI', () => {
     assert.match(libRs, /BLUR_SUPPRESS_SHOW_MS:\s*u64\s*=\s*360/);
     assert.match(libRs, /ball_start_drag/);
     assert.match(libRs, /popup_menu_at/);
+    assert.match(libRs, /on_document_title_changed/);
+    assert.match(libRs, /__MOYU_QUICK_BRIDGE__/);
+
+    const appJs = readFileSync(
+      path.join(repoRoot, 'plugins', 'pstack', 'sidecars', 'studio', 'frontend', 'app.js'),
+      'utf8'
+    );
+    assert.match(appJs, /__MOYU_QUICK_BRIDGE__/);
+    assert.match(appJs, /moyu:quick-layout/);
 
     const ballHtml = readFileSync(path.join(repoRoot, 'packages', 'moyu-ball', 'ui', 'ball.html'), 'utf8');
     assert.match(ballHtml, /ball_start_drag/);
@@ -3535,6 +3555,8 @@ describe('moyu ball multi-platform companion CLI', () => {
     );
     assert.match(verifyScript, /_NET_WM_WINDOW_TYPE_DOCK/);
     assert.match(verifyScript, /_NET_CLIENT_LIST_STACKING/);
+    assert.match(verifyScript, /808 by 492/);
+    assert.match(verifyScript, /step=stage2&native_ok=1/);
     assert.doesNotMatch(verifyScript, /Moyu\s*Ball|moyu-ball\.(?:AppImage|exe|desktop)|\/usr\/bin\/moyu-ball/i);
   });
 });

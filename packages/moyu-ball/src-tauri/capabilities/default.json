@@ -8,11 +8,14 @@
     "urls": [
       "http://127.0.0.1:*/*",
       "http://localhost:*/*",
-      "https://*.ts.net/*",
-      "https://*.ts.net:*/*"
+      "http://*/*",
+      "https://*/*",
+      "http://*:*/*",
+      "https://*:*/*"
     ]
   },
   "permissions": [
+    "allow-ball-commands",
     "core:default",
     "core:window:allow-start-dragging",
     "core:window:allow-set-position",

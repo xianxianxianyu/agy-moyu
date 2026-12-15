@@ -630,12 +630,35 @@ function renderSkillPillWithHoverCard(s) {
   `;
 }
 
+function hasTauriBridge() {
+  return (
+    typeof window.__MOYU_QUICK_BRIDGE__?.invoke === 'function' ||
+    typeof window.__TAURI__?.core?.invoke === 'function'
+  );
+}
+
 function invokeTauri(cmd, args) {
+  const bridgeFn = window.__MOYU_QUICK_BRIDGE__?.invoke;
+  if (typeof bridgeFn === 'function') {
+    try {
+      return Promise.resolve(bridgeFn(cmd, args)).catch(() => null);
+    } catch {
+      return Promise.resolve(null);
+    }
+  }
   const fn = window.__TAURI__?.core?.invoke;
   if (typeof fn !== 'function') return Promise.resolve(null);
   try {
-    return Promise.resolve(fn(cmd, args)).catch(() => null);
+    return Promise.resolve(fn(cmd, args)).catch(() => {
+      if (typeof cmd === 'string' && cmd.startsWith('ball_')) {
+        window.__MOYU_QUICK_BRIDGE__?.send?.(cmd, args || {});
+      }
+      return null;
+    });
   } catch {
+    if (typeof cmd === 'string' && cmd.startsWith('ball_')) {
+      window.__MOYU_QUICK_BRIDGE__?.send?.(cmd, args || {});
+    }
     return Promise.resolve(null);
   }
 }
@@ -3258,7 +3281,7 @@ function notifyBallCopied({ playbookId, nodeId = null, text = '' }) {
   } catch {
     // Ignore
   }
-  if (window.__TAURI__?.core?.invoke) {
+  if (hasTauriBridge()) {
     const delayMs = state.quickPinned ? 0 : 220;
     setTimeout(() => {
       void invokeTauri('ball_notify_copied', {
@@ -4072,17 +4095,28 @@ async function init() {
       if (state.themeMode === 'auto') applyThemeAttr();
     });
 
+    let lastQuickResetAt = 0;
+    const handleQuickReset = () => {
+      const now = Date.now();
+      if (now - lastQuickResetAt < 80) return;
+      lastQuickResetAt = now;
+      resetQuickToList();
+    };
+
     const tauriListen = window.__TAURI__?.event?.listen;
     if (typeof tauriListen === 'function') {
       void tauriListen('ball:quick-layout', (ev) => {
         applyQuickLayoutPayload(ev?.payload);
       }).catch(() => {});
-      void tauriListen('ball:quick-reset', () => {
-        resetQuickToList();
-      }).catch(() => {});
+      void tauriListen('ball:quick-reset', handleQuickReset).catch(() => {});
     }
 
-    if (isTauriShell) {
+    window.addEventListener('moyu:quick-layout', (ev) => {
+      applyQuickLayoutPayload(ev?.detail);
+    });
+    window.addEventListener('moyu:quick-reset', handleQuickReset);
+
+    if (isTauriShell || hasTauriBridge()) {
       void invokeTauri('ball_get_quick_layout').then((layout) => {
         if (layout) applyQuickLayoutPayload(layout);
       });

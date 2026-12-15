@@ -5,7 +5,7 @@ mod linux;
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -52,14 +52,127 @@ const MAIN_W_LOGICAL: f64 = 1280.0;
 const MAIN_H_LOGICAL: f64 = 840.0;
 
 #[cfg(target_os = "linux")]
-const BLUR_SUPPRESS_RESIZE_MS: u64 = 360;
+pub(crate) const BLUR_SUPPRESS_RESIZE_MS: u64 = 360;
 #[cfg(not(target_os = "linux"))]
-const BLUR_SUPPRESS_RESIZE_MS: u64 = 180;
+pub(crate) const BLUR_SUPPRESS_RESIZE_MS: u64 = 180;
 #[cfg(target_os = "linux")]
 const BLUR_SUPPRESS_SHOW_MS: u64 = 360;
 #[cfg(not(target_os = "linux"))]
 const BLUR_SUPPRESS_SHOW_MS: u64 = 220;
 const BLUR_ORB_RACE_MS: u64 = 260;
+const QUICK_BRIDGE_PREFIX: &str = "__MOYU_IPC__:";
+
+const QUICK_BRIDGE_INIT_SCRIPT: &str = r#"
+(function () {
+  if (window !== window.top || window.__MOYU_QUICK_BRIDGE__) return;
+
+  var PREFIX = '__MOYU_IPC__:';
+  var seq = 0;
+  var queue = [];
+  var pumpTimer = null;
+  var restoreTimer = null;
+  var lastSavedTitle = 'moyu';
+
+  function isBridgeTitle(val) {
+    return typeof val === 'string' && val.indexOf(PREFIX) === 0;
+  }
+
+  function pump() {
+    if (queue.length === 0) {
+      pumpTimer = null;
+      return;
+    }
+    var msg = queue.shift();
+    var currentTitle = typeof document.title === 'string' ? document.title : '';
+    if (currentTitle && !isBridgeTitle(currentTitle)) {
+      lastSavedTitle = currentTitle;
+    }
+    var marker = PREFIX + msg.seq + ':' + msg.cmd + ':' + JSON.stringify(msg.args || {});
+    document.title = marker;
+    if (restoreTimer) clearTimeout(restoreTimer);
+    restoreTimer = setTimeout(function () {
+      if (document.title === marker) {
+        document.title = lastSavedTitle || 'moyu';
+      }
+    }, 180);
+
+    if (queue.length > 0) {
+      pumpTimer = setTimeout(pump, 24);
+    } else {
+      pumpTimer = null;
+    }
+  }
+
+  function sendNative(cmd, args) {
+    if (!cmd || typeof cmd !== 'string') return;
+    seq += 1;
+    queue.push({ seq: seq, cmd: cmd, args: args && typeof args === 'object' ? args : {} });
+    if (!pumpTimer) {
+      pump();
+    }
+  }
+
+  var rawInvoke = null;
+  function captureRawInvoke() {
+    var fn = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
+    if (typeof fn === 'function' && !fn.__moyuWrapped) {
+      rawInvoke = fn;
+    }
+    return rawInvoke;
+  }
+
+  function bridgeInvoke(cmd, args) {
+    var nativeFn = captureRawInvoke();
+    if (typeof nativeFn === 'function') {
+      try {
+        return Promise.resolve(nativeFn(cmd, args)).catch(function () {
+          if (typeof cmd === 'string' && cmd.indexOf('ball_') === 0) {
+            sendNative(cmd, args || {});
+          }
+          return null;
+        });
+      } catch (_err) {
+        if (typeof cmd === 'string' && cmd.indexOf('ball_') === 0) {
+          sendNative(cmd, args || {});
+        }
+        return Promise.resolve(null);
+      }
+    }
+    if (typeof cmd === 'string' && cmd.indexOf('ball_') === 0) {
+      sendNative(cmd, args || {});
+    }
+    return Promise.resolve(null);
+  }
+  bridgeInvoke.__moyuWrapped = true;
+
+  function patchTauriGlobal() {
+    var fn = captureRawInvoke();
+    if (!fn) return;
+    try {
+      window.__TAURI__.core.invoke = bridgeInvoke;
+    } catch (_err) {
+      // Ignore frozen __TAURI__ objects
+    }
+  }
+
+  patchTauriGlobal();
+  if (!rawInvoke) {
+    document.addEventListener('DOMContentLoaded', patchTauriGlobal, { once: true });
+  }
+
+  window.__MOYU_QUICK_BRIDGE__ = {
+    send: sendNative,
+    invoke: bridgeInvoke,
+    emitFromNative: function (eventName, payload) {
+      try {
+        window.dispatchEvent(new CustomEvent(eventName, { detail: payload }));
+      } catch (_err) {
+        // Ignore
+      }
+    }
+  };
+})();
+"#;
 
 #[cfg(target_os = "macos")]
 const MACOS_BALL_LEVEL: isize = 1000;
@@ -128,6 +241,7 @@ pub(crate) struct BallState {
     pid_file: PathBuf,
     pinned: AtomicBool,
     exiting: AtomicBool,
+    last_quick_bridge_seq: AtomicU64,
     pub(crate) quick_stage: Mutex<QuickStage>,
     pub(crate) quick_layout: Mutex<QuickLayoutPayload>,
     blur_suppress_until: Mutex<Option<Instant>>,
@@ -553,11 +667,149 @@ fn apply_quick_frame(quick: &WebviewWindow, rect: LogicalRect) {
     }
 }
 
-fn suppress_blur_for(app: &AppHandle, ms: u64) {
+pub(crate) fn suppress_blur_for(app: &AppHandle, ms: u64) {
     let state = app.state::<BallState>();
     if let Ok(mut guard) = state.blur_suppress_until.lock() {
         *guard = Some(Instant::now() + Duration::from_millis(ms));
     };
+}
+
+pub(crate) fn emit_quick_layout(app: &AppHandle, layout: &QuickLayoutPayload) {
+    let _ = app.emit_to("quick", "ball:quick-layout", layout.clone());
+    if let (Some(quick), Ok(payload_json)) = (
+        app.get_webview_window("quick"),
+        serde_json::to_string(layout),
+    ) {
+        let js = format!(
+            "window.__MOYU_QUICK_BRIDGE__?.emitFromNative?.('moyu:quick-layout', {});",
+            payload_json
+        );
+        let _ = quick.eval(js);
+    }
+}
+
+pub(crate) fn emit_quick_reset(app: &AppHandle) {
+    let _ = app.emit_to("quick", "ball:quick-reset", ());
+    if let Some(quick) = app.get_webview_window("quick") {
+        let _ = quick.eval("window.__MOYU_QUICK_BRIDGE__?.emitFromNative?.('moyu:quick-reset', null);");
+    }
+}
+
+fn set_quick_stage_impl(app: &AppHandle, stage: &str) -> QuickLayoutPayload {
+    let next_stage = QuickStage::from_str(stage);
+    let state = app.state::<BallState>();
+    if let Ok(mut guard) = state.quick_stage.lock() {
+        *guard = next_stage;
+    }
+
+    suppress_blur_for(app, BLUR_SUPPRESS_RESIZE_MS);
+
+    #[cfg(target_os = "linux")]
+    {
+        linux::resize_quick_stage_linux(app, next_stage)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let geom = compute_quick_geometry_for_app(app, next_stage);
+        if let Ok(mut layout) = state.quick_layout.lock() {
+            *layout = geom.layout.clone();
+        }
+
+        if let Some(quick) = app.get_webview_window("quick") {
+            apply_quick_frame(&quick, geom.rect);
+            #[cfg(target_os = "macos")]
+            macos::apply_macos_overlay(&quick, MACOS_QUICK_LEVEL, true);
+            #[cfg(not(target_os = "macos"))]
+            let _ = quick.set_always_on_top(true);
+
+            emit_quick_layout(app, &geom.layout);
+        }
+
+        geom.layout
+    }
+}
+
+fn get_quick_layout_impl(app: &AppHandle) -> QuickLayoutPayload {
+    let state = app.state::<BallState>();
+    let current_stage = state
+        .quick_stage
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(QuickStage::List);
+    #[cfg(target_os = "linux")]
+    {
+        linux::get_quick_layout_linux(app, current_stage)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let geom = compute_quick_geometry_for_app(app, current_stage);
+        if let Ok(mut layout) = state.quick_layout.lock() {
+            *layout = geom.layout.clone();
+        }
+        geom.layout
+    }
+}
+
+fn notify_copied_impl(app: &AppHandle, pinned: Option<bool>) {
+    let state = app.state::<BallState>();
+    let _ = app.emit_to("ball", "ball:copied-pulse", ());
+    let _ = app.emit_to("ball", "ball:copied", ());
+    let keep_open = pinned.unwrap_or_else(|| state.pinned.load(Ordering::SeqCst));
+    if !keep_open {
+        hide_quick_window(app, true);
+    }
+}
+
+fn set_pinned_impl(app: &AppHandle, pinned: bool) {
+    let state = app.state::<BallState>();
+    state.pinned.store(pinned, Ordering::SeqCst);
+}
+
+fn parse_quick_bridge_title(title: &str) -> Option<(u64, &str, &str)> {
+    let rest = title.strip_prefix(QUICK_BRIDGE_PREFIX)?;
+    let (seq_raw, after_seq) = rest.split_once(':')?;
+    let seq = seq_raw.parse::<u64>().ok()?;
+    let (cmd, payload_raw) = after_seq.split_once(':')?;
+    Some((seq, cmd, payload_raw))
+}
+
+fn handle_quick_bridge_title(webview_win: &WebviewWindow, title: &str) {
+    let Some((seq, cmd, payload_raw)) = parse_quick_bridge_title(title) else {
+        return;
+    };
+    let app = webview_win.app_handle();
+    let state = app.state::<BallState>();
+    if state.last_quick_bridge_seq.swap(seq, Ordering::SeqCst) == seq {
+        return;
+    }
+
+    let args: Value = serde_json::from_str(payload_raw).unwrap_or(Value::Null);
+    match cmd {
+        "ball_set_quick_stage" => {
+            let stage = args
+                .get("stage")
+                .and_then(|v| v.as_str())
+                .unwrap_or("list");
+            let _ = set_quick_stage_impl(app, stage);
+        }
+        "ball_get_quick_layout" => {
+            let layout = get_quick_layout_impl(app);
+            emit_quick_layout(app, &layout);
+        }
+        "ball_notify_copied" => {
+            let pinned = args.get("pinned").and_then(|v| v.as_bool());
+            notify_copied_impl(app, pinned);
+        }
+        "ball_set_pinned" => {
+            if let Some(pinned) = args.get("pinned").and_then(|v| v.as_bool()) {
+                set_pinned_impl(app, pinned);
+            }
+        }
+        "ball_hide_quick" => {
+            hide_quick_window(app, true);
+        }
+        _ => {}
+    }
 }
 
 fn is_blur_suppressed(app: &AppHandle) -> bool {
@@ -645,6 +897,10 @@ fn ensure_quick_window(app: &AppHandle) -> Option<WebviewWindow> {
         .background_color(Color(0, 0, 0, 0))
         .focused(false)
         .visible(false)
+        .initialization_script(QUICK_BRIDGE_INIT_SCRIPT)
+        .on_document_title_changed(|webview_win, title| {
+            handle_quick_bridge_title(&webview_win, &title);
+        })
         .on_page_load(|webview_win, payload| {
             if matches!(payload.event(), PageLoadEvent::Finished) {
                 #[cfg(target_os = "macos")]
@@ -656,7 +912,7 @@ fn ensure_quick_window(app: &AppHandle) -> Option<WebviewWindow> {
 
                 let app_handle = webview_win.app_handle();
                 if let Ok(layout) = app_handle.state::<BallState>().quick_layout.lock() {
-                    let _ = app_handle.emit_to("quick", "ball:quick-layout", layout.clone());
+                    emit_quick_layout(app_handle, &layout);
                 };
             }
         })
@@ -717,8 +973,8 @@ fn show_quick_window(app: &AppHandle) {
         }
         reassert_ball_overlay(app);
 
-        let _ = app.emit_to("quick", "ball:quick-reset", ());
-        let _ = app.emit_to("quick", "ball:quick-layout", geom.layout.clone());
+        emit_quick_reset(app);
+        emit_quick_layout(app, &geom.layout);
         let _ = app.emit_to("ball", "ball:quick-visibility", true);
 
         let _ = quick.show();
@@ -745,8 +1001,8 @@ fn hide_quick_window(app: &AppHandle, restore_focus: bool) {
                 *layout = geom.layout.clone();
             }
             apply_quick_frame(&quick, geom.rect);
-            let _ = app.emit_to("quick", "ball:quick-reset", ());
-            let _ = app.emit_to("quick", "ball:quick-layout", geom.layout.clone());
+            emit_quick_reset(app);
+            emit_quick_layout(app, &geom.layout);
         }
 
         let _ = app.emit_to("ball", "ball:quick-visibility", false);
@@ -907,59 +1163,12 @@ fn ball_prepare_drag(app: AppHandle) {
 
 #[tauri::command]
 fn ball_set_quick_stage(app: AppHandle, stage: String) -> QuickLayoutPayload {
-    let next_stage = QuickStage::from_str(&stage);
-    let state = app.state::<BallState>();
-    if let Ok(mut guard) = state.quick_stage.lock() {
-        *guard = next_stage;
-    }
-
-    suppress_blur_for(&app, BLUR_SUPPRESS_RESIZE_MS);
-
-    #[cfg(target_os = "linux")]
-    {
-        linux::resize_quick_stage_linux(&app, next_stage)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let geom = compute_quick_geometry_for_app(&app, next_stage);
-        if let Ok(mut layout) = state.quick_layout.lock() {
-            *layout = geom.layout.clone();
-        }
-
-        if let Some(quick) = app.get_webview_window("quick") {
-            apply_quick_frame(&quick, geom.rect);
-            #[cfg(target_os = "macos")]
-            macos::apply_macos_overlay(&quick, MACOS_QUICK_LEVEL, true);
-            #[cfg(not(target_os = "macos"))]
-            let _ = quick.set_always_on_top(true);
-
-            let _ = app.emit_to("quick", "ball:quick-layout", geom.layout.clone());
-        }
-
-        geom.layout
-    }
+    set_quick_stage_impl(&app, &stage)
 }
 
 #[tauri::command]
 fn ball_get_quick_layout(app: AppHandle) -> QuickLayoutPayload {
-    let state = app.state::<BallState>();
-    let current_stage = state
-        .quick_stage
-        .lock()
-        .map(|g| *g)
-        .unwrap_or(QuickStage::List);
-    #[cfg(target_os = "linux")]
-    {
-        linux::get_quick_layout_linux(&app, current_stage)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let geom = compute_quick_geometry_for_app(&app, current_stage);
-        if let Ok(mut layout) = state.quick_layout.lock() {
-            *layout = geom.layout.clone();
-        }
-        geom.layout
-    }
+    get_quick_layout_impl(&app)
 }
 
 #[tauri::command]
@@ -982,19 +1191,12 @@ fn ball_notify_copied(
     _node_id: Option<String>,
     pinned: Option<bool>,
 ) {
-    let state = app.state::<BallState>();
-    let _ = app.emit_to("ball", "ball:copied-pulse", ());
-    let _ = app.emit_to("ball", "ball:copied", ());
-    let keep_open = pinned.unwrap_or_else(|| state.pinned.load(Ordering::SeqCst));
-    if !keep_open {
-        hide_quick_window(&app, true);
-    }
+    notify_copied_impl(&app, pinned);
 }
 
 #[tauri::command]
 fn ball_set_pinned(app: AppHandle, pinned: bool) {
-    let state = app.state::<BallState>();
-    state.pinned.store(pinned, Ordering::SeqCst);
+    set_pinned_impl(&app, pinned);
 }
 
 #[tauri::command]
@@ -1058,6 +1260,7 @@ pub fn run() {
             pid_file,
             pinned: AtomicBool::new(false),
             exiting: AtomicBool::new(false),
+            last_quick_bridge_seq: AtomicU64::new(0),
             quick_stage: Mutex::new(QuickStage::List),
             quick_layout: Mutex::new(QuickLayoutPayload::default()),
             blur_suppress_until: Mutex::new(None),
@@ -1183,4 +1386,57 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_quick_bridge_title;
+    use serde_json::Value;
+    use tauri::utils::url::UrlPattern;
+
+    #[test]
+    fn parses_quick_bridge_title_and_ignores_regular_titles() {
+        assert_eq!(parse_quick_bridge_title("moyu"), None);
+        assert_eq!(parse_quick_bridge_title("__MOYU_IPC__:bad:cmd:{}"), None);
+        assert_eq!(
+            parse_quick_bridge_title(r#"__MOYU_IPC__:12:ball_set_quick_stage:{"stage":"detail"}"#),
+            Some((12, "ball_set_quick_stage", r#"{"stage":"detail"}"#))
+        );
+    }
+
+    #[test]
+    fn remote_capability_patterns_match_local_lan_and_tailscale_origins() {
+        let cap: Value = serde_json::from_str(include_str!("../capabilities/default.json"))
+            .expect("valid default capability JSON");
+        let urls = cap["remote"]["urls"]
+            .as_array()
+            .expect("remote.urls array");
+        let patterns: Vec<UrlPattern> = urls
+            .iter()
+            .map(|entry| {
+                entry
+                    .as_str()
+                    .expect("string pattern")
+                    .parse::<UrlPattern>()
+                    .expect("valid UrlPattern")
+            })
+            .collect();
+
+        let origins = [
+            "http://127.0.0.1:3847/studio/pstack/?mode=quick&shell=tauri",
+            "http://localhost:3847/studio/pstack/?mode=quick&shell=tauri",
+            "http://100.64.0.12:3847/studio/pstack/?mode=quick&shell=tauri",
+            "http://mac-mini:3847/studio/pstack/?mode=quick&shell=tauri",
+            "https://mac-mini.tail8ad092.ts.net:3847/studio/pstack/?mode=quick&shell=tauri",
+            "https://mac-mini.tail8ad092.ts.net/studio/pstack/?mode=quick&shell=tauri",
+        ];
+
+        for raw in origins {
+            let parsed = url::Url::parse(raw).expect("valid origin url");
+            assert!(
+                patterns.iter().any(|p| p.test(&parsed)),
+                "remote.urls should match {raw}"
+            );
+        }
+    }
 }

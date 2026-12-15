@@ -1,0 +1,18 @@
+[[permission]]
+identifier = "allow-ball-commands"
+description = "Allows moyu orb and quick-copy panel commands from local and configured remote Hub windows."
+commands.allow = [
+  "ball_toggle_quick",
+  "ball_hide_quick",
+  "ball_prepare_drag",
+  "ball_start_drag",
+  "ball_set_quick_stage",
+  "ball_get_quick_layout",
+  "ball_open_main",
+  "ball_open_settings",
+  "ball_notify_copied",
+  "ball_set_pinned",
+  "ball_snap_edge",
+  "ball_show_menu",
+  "ball_get_config"
+]

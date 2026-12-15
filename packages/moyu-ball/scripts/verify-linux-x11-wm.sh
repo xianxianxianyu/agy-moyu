@@ -33,12 +33,120 @@ log_path = sys.argv[1]
 
 class MockHubHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = (
-            "<!doctype html><html><head><meta charset='utf-8'><title>moyu mock</title></head>"
-            "<body style='margin:0;background:transparent;'>"
-            "<div id='studio-root'><input id='quick-search-input' type='text' />"
-            "<div class='quick-card'>pstack quick mock</div></div></body></html>"
-        ).encode("utf-8")
+        if self.path.startswith("/event"):
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(f"EVENT {self.path}\n")
+            self.send_response(204)
+            self.end_headers()
+            return
+
+        body = """<!doctype html>
+<html data-mode="quick" data-shell="tauri" data-quick-stage="list" data-expand-dir="left" data-anchor-v="below">
+<head>
+  <meta charset="utf-8" />
+  <title>moyu</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; font-family: sans-serif; }
+    .quick-shell { width: 100%; height: 100%; display: flex; gap: 8px; padding: 12px; align-items: flex-start; justify-content: flex-start; }
+    .quick-shell[data-expand-dir="left"] { flex-direction: row-reverse; }
+    .quick-shell[data-expand-dir="right"] { flex-direction: row; }
+    .quick-sidebar-card { width: 248px; height: 420px; flex: 0 0 248px; background: #ffffff; border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; }
+    .quick-detail-card { width: 528px; height: 468px; flex: 0 0 528px; background: #f8fafc; border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; }
+    .quick-shell[data-quick-stage="list"] .quick-detail-card { display: none; }
+    .mock-header { height: 48px; line-height: 48px; padding: 0 12px; font-weight: 600; border-bottom: 1px solid #e2e8f0; }
+    #mock-playbook-item { height: 192px; width: 100%; border: 0; background: #eef2ff; color: #1e293b; font-size: 14px; cursor: pointer; }
+    #mock-bridge-close { height: 150px; width: 100%; border: 0; background: #fee2e2; color: #991b1b; font-size: 13px; cursor: pointer; }
+    #mock-flow-node { width: 100%; height: 100%; border: 0; background: #ecfdf5; color: #065f46; font-size: 15px; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div id="quick-shell" class="quick-shell" data-quick-stage="list" data-expand-dir="left" data-anchor-v="below">
+    <aside id="quick-sidebar-card" class="quick-sidebar-card">
+      <div class="mock-header">Playbooks</div>
+      <button id="mock-playbook-item" type="button">轻量联网速查</button>
+      <button id="mock-bridge-close" type="button">Bridge Close</button>
+    </aside>
+    <section id="quick-detail-card" class="quick-detail-card">
+      <button id="mock-flow-node" type="button">Step 1 · Copy Node Prompt</button>
+    </section>
+  </div>
+  <script>
+    (function () {
+      const shell = document.getElementById('quick-shell');
+      const root = document.documentElement;
+      const report = (q) => fetch('/event?' + q, { keepalive: true }).catch(() => {});
+      const rawTauriInvoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
+      const invoke = (cmd, args) => {
+        const fn = (window.__MOYU_QUICK_BRIDGE__ && window.__MOYU_QUICK_BRIDGE__.invoke) || rawTauriInvoke;
+        return typeof fn === 'function' ? Promise.resolve(fn(cmd, args)).catch(() => null) : Promise.resolve(null);
+      };
+
+      function applyLayout(payload) {
+        if (!payload || typeof payload !== 'object') return;
+        const dir = payload.expandDir === 'right' ? 'right' : 'left';
+        const anchorV = payload.anchorV === 'above' ? 'above' : 'below';
+        const stage = payload.stage === 'detail' ? 'detail' : 'list';
+        root.setAttribute('data-expand-dir', dir);
+        root.setAttribute('data-anchor-v', anchorV);
+        root.setAttribute('data-quick-stage', stage);
+        shell.setAttribute('data-expand-dir', dir);
+        shell.setAttribute('data-anchor-v', anchorV);
+        shell.setAttribute('data-quick-stage', stage);
+        report('step=layout&stage=' + encodeURIComponent(stage) + '&dir=' + encodeURIComponent(dir));
+      }
+
+      function resetToList() {
+        root.setAttribute('data-quick-stage', 'list');
+        shell.setAttribute('data-quick-stage', 'list');
+      }
+
+      if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
+        window.__TAURI__.event.listen('ball:quick-layout', (ev) => applyLayout(ev && ev.payload)).catch(() => {});
+        window.__TAURI__.event.listen('ball:quick-reset', resetToList).catch(() => {});
+      }
+      window.addEventListener('moyu:quick-layout', (ev) => applyLayout(ev && ev.detail));
+      window.addEventListener('moyu:quick-reset', resetToList);
+
+      document.getElementById('mock-playbook-item').addEventListener('click', () => {
+        root.setAttribute('data-quick-stage', 'detail');
+        shell.setAttribute('data-quick-stage', 'detail');
+        invoke('ball_set_quick_stage', { stage: 'detail' }).then((layout) => {
+          const nativeOk = layout && layout.stage === 'detail' ? 1 : 0;
+          if (layout) applyLayout(layout);
+          report('step=stage2&native_ok=' + nativeOk);
+        });
+      });
+
+      document.getElementById('mock-flow-node').addEventListener('click', () => {
+        report('step=node_clicked');
+        setTimeout(() => {
+          invoke('ball_notify_copied', {
+            text: 'mock prompt',
+            playbookId: 'quick-research',
+            nodeId: 'step-1',
+            pinned: false
+          });
+        }, 220);
+      });
+
+      document.getElementById('mock-bridge-close').addEventListener('click', () => {
+        report('step=bridge_close_clicked');
+        if (window.__MOYU_QUICK_BRIDGE__ && typeof window.__MOYU_QUICK_BRIDGE__.send === 'function') {
+          window.__MOYU_QUICK_BRIDGE__.send('ball_hide_quick', {});
+        } else {
+          invoke('ball_hide_quick');
+        }
+      });
+
+      invoke('ball_get_quick_layout').then((layout) => {
+        if (layout) applyLayout(layout);
+        report('step=ready&has_tauri=' + (typeof rawTauriInvoke === 'function' ? 1 : 0));
+      });
+    })();
+  </script>
+</body>
+</html>""".encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -367,6 +475,8 @@ try:
 
     qx, qy, qw, qh = quick_settled["x"], quick_settled["y"], quick_settled["w"], quick_settled["h"]
     assert qw == 272 and qh == 444, f"Unexpected quick size: {qw}x{qh}"
+    stage1_x, stage1_y = qx, qy
+    stage1_right = stage1_x + qw
 
     screen_center_x = (1440 - 272) // 2
     assert abs(qx - screen_center_x) > 200, (
@@ -387,9 +497,124 @@ try:
     assert v_dist <= 30, f"FAIL: quick vertical distance from orb too large: {v_dist}px"
     assert h_dist <= 30, f"FAIL: quick horizontal alignment with orb too large: {h_dist}px"
 
-    # 4. Blur quick via OtherApp click, verify orb stays visible, then check right-click menu anchor
+    mock_log_path = os.path.join(tmp_dir, "mock-hub.log")
+    def read_mock_log():
+        if not os.path.exists(mock_log_path):
+            return ""
+        return open(mock_log_path, encoding="utf-8", errors="replace").read()
+
+    for _ in range(30):
+        if "step=ready" in read_mock_log():
+            break
+        time.sleep(0.1)
+    assert "step=ready" in read_mock_log(), f"FAIL: mock quick page did not become ready:\n{read_mock_log()}"
+
+    # 4. Click Playbook item inside Stage 1 -> expands leftward to Stage 2 (808x492) with stationary right edge
+    run(["xdotool", "mousemove", "--sync", str(stage1_x + 136), str(stage1_y + 180), "click", "1"], check=True)
+    time.sleep(0.55)
+
+    quick_stage2 = get_wininfo(quick_info["wid"])
+    assert quick_stage2 and quick_stage2["map_state"] == "IsViewable", (
+        f"FAIL: quick auto-hid during Stage 1 -> Stage 2 expansion: {quick_stage2}"
+    )
+    quick_stage2_prop = get_xprop(quick_info["wid"])
+    print("=== QUICK STAGE 2 XWININFO ===")
+    print(quick_stage2["raw"].strip())
+    print("=== QUICK STAGE 2 XPROP ===")
+    print(compact_xprop(quick_stage2_prop))
+
+    stage2_x, stage2_y, stage2_w, stage2_h = (
+        quick_stage2["x"],
+        quick_stage2["y"],
+        quick_stage2["w"],
+        quick_stage2["h"],
+    )
+    assert stage2_w == 808 and stage2_h == 492, (
+        f"FAIL: expected Stage 2 size 808x492, got {stage2_w}x{stage2_h}"
+    )
+    stage2_right = stage2_x + stage2_w
+    assert stage2_x >= 0, f"FAIL: Stage 2 clipped off left edge: x={stage2_x}"
+    assert abs(stage2_right - stage1_right) <= 4, (
+        f"FAIL: Stage 2 right edge drifted on leftward expansion: stage1_right={stage1_right}, stage2_right={stage2_right}"
+    )
+    assert "808 by 492" in quick_stage2_prop, (
+        f"FAIL: WM_NORMAL_HINTS did not update to 808 by 492:\n{compact_xprop(quick_stage2_prop)}"
+    )
+    assert "step=stage2&native_ok=1" in read_mock_log(), (
+        f"FAIL: ball_set_quick_stage did not resolve Stage 2 layout over native Tauri IPC:\n{read_mock_log()}"
+    )
+
+    # 5. Click Flowchart node in newly expanded Stage 2 panel -> copies & collapses quick while orb stays visible/on-top
+    node_click_x = stage2_x + 200
+    node_click_y = stage2_y + 200
+    assert node_click_x < stage1_x, (
+        f"FAIL: node click x={node_click_x} is not inside expanded leftward Stage 2 area (< {stage1_x})"
+    )
+    run(["xdotool", "mousemove", "--sync", str(node_click_x), str(node_click_y), "click", "1"], check=True)
+
+    collapsed = False
+    for _ in range(25):
+        st = get_wininfo(quick_info["wid"])
+        if not st or st["map_state"] != "IsViewable":
+            collapsed = True
+            break
+        time.sleep(0.1)
+    assert collapsed, f"FAIL: quick did not hide after Stage 2 node click: {get_wininfo(quick_info['wid'])}"
+    assert "step=node_clicked" in read_mock_log(), (
+        f"FAIL: expanded Stage 2 WebKitGTK viewport missed click at ({node_click_x},{node_click_y}):\n{read_mock_log()}"
+    )
+
+    ball_after_copy = get_wininfo(ball_wid)
+    assert ball_after_copy and ball_after_copy["map_state"] == "IsViewable", (
+        f"FAIL: orb disappeared after Stage 2 copy collapse: {ball_after_copy}"
+    )
+
+    # 6. Re-open Stage 1 (proving 808x492 -> 272x444 shrink) and verify origin-agnostic title bridge close
+    time.sleep(0.4)
+    reopened = None
+    run(["xdotool", "mousemove", "--sync", str(click_x), str(click_y), "click", "1"], check=True)
+    for _ in range(25):
+        st = get_wininfo(quick_info["wid"])
+        if st and st["map_state"] == "IsViewable":
+            reopened = st
+            break
+        time.sleep(0.1)
+    assert reopened, "FAIL: quick did not reopen after Stage 2 collapse"
+    time.sleep(0.45)
+    reopened = get_wininfo(quick_info["wid"])
+    assert reopened and reopened["map_state"] == "IsViewable", f"FAIL: reopened quick auto-hid: {reopened}"
+    assert reopened["w"] == 272 and reopened["h"] == 444, (
+        f"FAIL: quick did not shrink back to Stage 1 272x444: {reopened['w']}x{reopened['h']}"
+    )
+
+    run(["xdotool", "mousemove", "--sync", str(reopened["x"] + 136), str(reopened["y"] + 330), "click", "1"], check=True)
+    bridge_closed = False
+    for _ in range(25):
+        st = get_wininfo(quick_info["wid"])
+        if not st or st["map_state"] != "IsViewable":
+            bridge_closed = True
+            break
+        time.sleep(0.1)
+    assert bridge_closed, f"FAIL: origin-agnostic bridge failed to close quick: {get_wininfo(quick_info['wid'])}"
+    assert "step=bridge_close_clicked" in read_mock_log(), (
+        f"FAIL: bridge close button did not receive click:\n{read_mock_log()}"
+    )
+
+    # 7. Re-open quick, blur via OtherApp click, verify quick hides & orb stays visible, then check right-click menu anchor
+    time.sleep(0.4)
+    run(["xdotool", "mousemove", "--sync", str(click_x), str(click_y), "click", "1"], check=True)
+    for _ in range(25):
+        st = get_wininfo(quick_info["wid"])
+        if st and st["map_state"] == "IsViewable":
+            break
+        time.sleep(0.1)
+    time.sleep(0.5)
     run(["xdotool", "mousemove", "--sync", str(other_x + 40), str(other_y + 40), "click", "1"], check=True)
     time.sleep(0.4)
+    blur_state = get_wininfo(quick_info["wid"])
+    assert not blur_state or blur_state["map_state"] != "IsViewable", (
+        f"FAIL: quick failed to auto-hide on OtherApp blur: {blur_state}"
+    )
     ball_after_blur = get_wininfo(ball_wid)
     assert ball_after_blur and ball_after_blur["map_state"] == "IsViewable", (
         f"FAIL: orb disappeared after clicking OtherApp to dismiss quick: {ball_after_blur}"
@@ -408,11 +633,19 @@ try:
             assert abs((ninfo["x"] + ninfo["w"] / 2) - (bx + 29)) < 350
             assert abs(ninfo["y"] - by) < 350
 
-    print("PASS: All Linux X11 WM orb stacking, focus survival, and quick positioning checks succeeded.")
+    print(
+        f"Verified Stage 1 -> Stage 2 expansion: "
+        f"stage1=({stage1_x},{stage1_y},272x444,right={stage1_right}) -> "
+        f"stage2=({stage2_x},{stage2_y},{stage2_w}x{stage2_h},right={stage2_right})"
+    )
+    print("PASS: All Linux X11 WM orb stacking, focus survival, Stage 1->2 expansion, and quick collapse checks succeeded.")
 except AssertionError:
     moyu_log = os.path.join(tmp_dir, "moyu.log")
     if os.path.exists(moyu_log):
         print("moyu.log:\n" + open(moyu_log, encoding="utf-8", errors="replace").read())
+    mock_log = os.path.join(tmp_dir, "mock-hub.log")
+    if os.path.exists(mock_log):
+        print("mock-hub.log:\n" + open(mock_log, encoding="utf-8", errors="replace").read())
     raise
 finally:
     other_proc.terminate()

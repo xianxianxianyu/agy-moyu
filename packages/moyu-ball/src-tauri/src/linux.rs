@@ -5,10 +5,11 @@ use std::time::{Duration, Instant};
 use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, WebviewWindow};
 
 use crate::{
-    handle_menu_action, BallState, QuickLayoutPayload, QuickStage, BALL_WIN_SIZE, ORB_DIAMETER,
+    emit_quick_layout, emit_quick_reset, handle_menu_action, suppress_blur_for, BallState,
+    QuickLayoutPayload, QuickStage, BALL_WIN_SIZE, BLUR_SUPPRESS_RESIZE_MS, ORB_DIAMETER,
     ORB_INSET, ORB_SNAP_THRESHOLD, QUICK_BLEED, QUICK_DELTA_W, QUICK_GAP, QUICK_H1, QUICK_H2,
     QUICK_W1, QUICK_W2,
 };
@@ -502,39 +503,67 @@ fn compute_linux_quick_geom(app: &AppHandle, stage: QuickStage) -> LinuxQuickGeo
     LinuxQuickGeom { x, y, w, h, layout }
 }
 
-fn apply_quick_linux_geometry(
-    quick_gtk: &gtk::ApplicationWindow,
-    ball_gtk: Option<&gtk::ApplicationWindow>,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    show_and_focus: bool,
-) {
-    let gen = QUICK_GEOM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+fn apply_quick_geometry_linux(quick: &WebviewWindow, x: i32, y: i32, w: i32, h: i32) {
+    let Ok(quick_gtk) = quick.gtk_window() else {
+        return;
+    };
 
-    apply_quick_utility_hints(quick_gtk, ball_gtk);
+    let geom = gdk::Geometry::new(
+        w,
+        h,
+        w,
+        h,
+        w,
+        h,
+        0,
+        0,
+        0.0,
+        0.0,
+        gdk::Gravity::NorthWest,
+    );
+    let geom_mask = gdk::WindowHints::MIN_SIZE
+        | gdk::WindowHints::MAX_SIZE
+        | gdk::WindowHints::BASE_SIZE
+        | gdk::WindowHints::WIN_GRAVITY;
+
+    // Allow programmatic grow and shrink in both directions while keeping WM_NORMAL_HINTS locked to (w, h).
+    quick_gtk.set_resizable(true);
+    quick_gtk.set_geometry_hints(None::<&gtk::Widget>, Some(&geom), geom_mask);
     quick_gtk.set_size_request(w, h);
+    for child in quick_gtk.children() {
+        child.set_size_request(w, h);
+        if let Ok(container) = child.downcast::<gtk::Container>() {
+            for inner in container.children() {
+                inner.set_size_request(w, h);
+            }
+        }
+    }
     quick_gtk.set_default_size(w, h);
     quick_gtk.resize(w, h);
     quick_gtk.move_(x, y);
+    let _ = quick.set_size(Size::Logical(LogicalSize::new(w as f64, h as f64)));
 
-    if show_and_focus {
-        quick_gtk.show_all();
-        apply_quick_utility_hints(quick_gtk, ball_gtk);
-        quick_gtk.set_size_request(w, h);
-        quick_gtk.resize(w, h);
-        quick_gtk.move_(x, y);
-        quick_gtk.present();
+    if let Some(gdk_win) = quick_gtk.window() {
+        // Update GDK/X11 hints before move_resize so X11 delivers an atomic XMoveResizeWindow(x, y, w, h).
+        gdk_win.set_geometry_hints(&geom, geom_mask);
+        gdk_win.move_resize(x, y, w, h);
     }
+    quick_gtk.queue_resize();
+}
 
-    let quick_timer = quick_gtk.clone();
+fn schedule_quick_geometry_reconfirm(quick: &WebviewWindow, gen: u64, x: i32, y: i32, w: i32, h: i32) {
+    let quick_timer = quick.clone();
     glib::timeout_add_local_once(Duration::from_millis(24), move || {
-        if QUICK_GEOM_GEN.load(Ordering::SeqCst) == gen && quick_timer.is_visible() {
-            quick_timer.resize(w, h);
-            quick_timer.move_(x, y);
-            quick_timer.set_keep_above(true);
-            quick_timer.stick();
+        if QUICK_GEOM_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let Ok(quick_gtk) = quick_timer.gtk_window() else {
+            return;
+        };
+        if quick_gtk.is_visible() {
+            apply_quick_geometry_linux(&quick_timer, x, y, w, h);
+            quick_gtk.set_keep_above(true);
+            quick_gtk.stick();
         }
     });
 }
@@ -543,24 +572,23 @@ pub(crate) fn show_and_position_quick_linux(app: &AppHandle, quick: &WebviewWind
     let app_handle = app.clone();
     let quick_win = quick.clone();
     run_on_gtk_main(app, move || {
+        let gen = QUICK_GEOM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         let geom = compute_linux_quick_geom(&app_handle, QuickStage::List);
-        let _ = app_handle.emit_to("quick", "ball:quick-reset", ());
-        let _ = app_handle.emit_to("quick", "ball:quick-layout", geom.layout.clone());
+        emit_quick_reset(&app_handle);
+        emit_quick_layout(&app_handle, &geom.layout);
         let _ = app_handle.emit_to("ball", "ball:quick-visibility", true);
 
         if let Ok(quick_gtk) = quick_win.gtk_window() {
             let ball_gtk = app_handle
                 .get_webview_window("ball")
                 .and_then(|b| b.gtk_window().ok());
-            apply_quick_linux_geometry(
-                &quick_gtk,
-                ball_gtk.as_ref(),
-                geom.x,
-                geom.y,
-                geom.w,
-                geom.h,
-                true,
-            );
+            apply_quick_utility_hints(&quick_gtk, ball_gtk.as_ref());
+            apply_quick_geometry_linux(&quick_win, geom.x, geom.y, geom.w, geom.h);
+            quick_gtk.show_all();
+            apply_quick_utility_hints(&quick_gtk, ball_gtk.as_ref());
+            apply_quick_geometry_linux(&quick_win, geom.x, geom.y, geom.w, geom.h);
+            quick_gtk.present();
+            schedule_quick_geometry_reconfirm(&quick_win, gen, geom.x, geom.y, geom.w, geom.h);
             if let Some(b) = ball_gtk.as_ref() {
                 apply_ball_dock_hints(b);
             }
@@ -574,24 +602,26 @@ pub(crate) fn resize_quick_stage_linux(
 ) -> QuickLayoutPayload {
     let app_handle = app.clone();
     run_on_gtk_main_sync(app, move || {
+        suppress_blur_for(&app_handle, BLUR_SUPPRESS_RESIZE_MS);
+        let gen = QUICK_GEOM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         let geom = compute_linux_quick_geom(&app_handle, stage);
         if let Some(quick_win) = app_handle.get_webview_window("quick") {
             if let Ok(quick_gtk) = quick_win.gtk_window() {
                 let ball_gtk = app_handle
                     .get_webview_window("ball")
                     .and_then(|b| b.gtk_window().ok());
-                let is_vis = quick_gtk.is_visible();
-                apply_quick_linux_geometry(
-                    &quick_gtk,
-                    ball_gtk.as_ref(),
-                    geom.x,
-                    geom.y,
-                    geom.w,
-                    geom.h,
-                    is_vis,
-                );
+                apply_quick_utility_hints(&quick_gtk, ball_gtk.as_ref());
+                apply_quick_geometry_linux(&quick_win, geom.x, geom.y, geom.w, geom.h);
+                if quick_gtk.is_visible() {
+                    quick_gtk.set_keep_above(true);
+                    quick_gtk.stick();
+                    quick_gtk.present();
+                    schedule_quick_geometry_reconfirm(
+                        &quick_win, gen, geom.x, geom.y, geom.w, geom.h,
+                    );
+                }
             }
-            let _ = app_handle.emit_to("quick", "ball:quick-layout", geom.layout.clone());
+            emit_quick_layout(&app_handle, &geom.layout);
         }
         geom.layout
     })
@@ -629,12 +659,9 @@ pub(crate) fn hide_quick_linux(app: &AppHandle) {
                     .get_webview_window("ball")
                     .and_then(|b| b.gtk_window().ok());
                 apply_quick_utility_hints(&quick_gtk, ball_gtk.as_ref());
-                quick_gtk.set_size_request(geom.w, geom.h);
-                quick_gtk.set_default_size(geom.w, geom.h);
-                quick_gtk.resize(geom.w, geom.h);
-                quick_gtk.move_(geom.x, geom.y);
-                let _ = app_handle.emit_to("quick", "ball:quick-reset", ());
-                let _ = app_handle.emit_to("quick", "ball:quick-layout", geom.layout);
+                apply_quick_geometry_linux(&quick_win, geom.x, geom.y, geom.w, geom.h);
+                emit_quick_reset(&app_handle);
+                emit_quick_layout(&app_handle, &geom.layout);
             }
         }
         let _ = app_handle.emit_to("ball", "ball:quick-visibility", false);
