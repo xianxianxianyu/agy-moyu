@@ -28,6 +28,8 @@ import {
   LEGACY_BALL_WINDOWS_STARTUP_FILE,
   parseLegacyBallProcessPids,
   resolveBallHubUrl,
+  startBall,
+  stopBall,
 } from '../lib/ball-cli.mjs';
 import {
   buildLaunchAgentPlist,
@@ -2983,7 +2985,26 @@ describe('moyu ball multi-platform companion CLI', () => {
       assert.match(desktop, /\[Desktop Entry\]/);
       assert.match(desktop, /^Name=moyu$/m);
       assert.doesNotMatch(desktop, /Name=Moyu Ball/);
+      assert.match(desktop, /GDK_BACKEND=x11/);
       assert.match(desktop, /MOYU_BALL_HUB_URL="http:\/\/127\.0\.0\.1:3847"/);
+
+      const desktopWaylandOverride = buildBallLinuxDesktopEntry({
+        binaryPath: '/opt/moyu/moyu-desktop',
+        hubUrl: 'http://127.0.0.1:3847',
+        shortcut: 'Alt+P',
+        moyuHome,
+        env: { DISPLAY: ':0', MOYU_FORCE_WAYLAND: '1' },
+      });
+      assert.doesNotMatch(desktopWaylandOverride, /GDK_BACKEND=x11/);
+
+      const desktopNoDisplay = buildBallLinuxDesktopEntry({
+        binaryPath: '/opt/moyu/moyu-desktop',
+        hubUrl: 'http://127.0.0.1:3847',
+        shortcut: 'Alt+P',
+        moyuHome,
+        env: {},
+      });
+      assert.doesNotMatch(desktopNoDisplay, /GDK_BACKEND=x11/);
 
       const winCmd = buildBallWindowsStartupScript({
         binaryPath: 'C:\\moyu\\moyu-desktop.exe',
@@ -3388,5 +3409,132 @@ describe('moyu ball multi-platform companion CLI', () => {
     assert.match(workflow, /^name:\s*Release moyu$/m);
     assert.match(workflow, /name:\s*moyu-\$\{\{\s*matrix\.label\s*\}\}/);
     assert.doesNotMatch(workflow, /Moyu\s*Ball|moyu-ball-\$\{/i);
+  });
+
+  it('passes GDK_BACKEND=x11 on Linux unless MOYU_FORCE_WAYLAND is set and wires native GTK3/GDK3 + X11 WM verification', async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-linux-env-'));
+    let spawnedPid = null;
+    try {
+      const moyuHome = path.join(tmp, 'moyu-home');
+      const mockEnvDump = path.join(tmp, 'mock-linux-env.json');
+      const mockBin = path.join(tmp, 'mock-moyu-linux');
+      mkdirSync(moyuHome, { recursive: true });
+      writeFileSync(
+        mockBin,
+        [
+          '#!/bin/sh',
+          `printf '{"GDK_BACKEND":"%s","DISPLAY":"%s"}' "$GDK_BACKEND" "$DISPLAY" > ${JSON.stringify(mockEnvDump)}`,
+          'sleep 15 &',
+          'child=$!',
+          "trap 'kill $child 2>/dev/null; exit 0' TERM INT",
+          'wait $child',
+        ].join('\n'),
+        { mode: 0o755 }
+      );
+
+      const linuxBaseEnv = {
+        ...process.env,
+        HOME: tmp,
+        MOYU_HOME: moyuHome,
+        MOYU_BALL_BIN: mockBin,
+        MOYU_BALL_SKIP_SYSTEM_SCAN: '1',
+        DISPLAY: ':99',
+      };
+      delete linuxBaseEnv.GDK_BACKEND;
+      delete linuxBaseEnv.MOYU_FORCE_WAYLAND;
+
+      const x11Res = startBall({ env: linuxBaseEnv, platform: 'linux', repoRoot });
+      assert.equal(x11Res.ok, true);
+      spawnedPid = x11Res.pid;
+
+      const deadline = Date.now() + 8000;
+      while (!existsSync(mockEnvDump) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      const dumpedX11 = JSON.parse(readFileSync(mockEnvDump, 'utf8'));
+      assert.equal(dumpedX11.GDK_BACKEND, 'x11');
+      assert.equal(dumpedX11.DISPLAY, ':99');
+
+      await stopBall({ env: linuxBaseEnv, platform: 'linux', repoRoot });
+      spawnedPid = null;
+      rmSync(mockEnvDump, { force: true });
+
+      const waylandRes = startBall({
+        env: { ...linuxBaseEnv, MOYU_FORCE_WAYLAND: '1' },
+        platform: 'linux',
+        repoRoot,
+      });
+      assert.equal(waylandRes.ok, true);
+      spawnedPid = waylandRes.pid;
+
+      const deadline2 = Date.now() + 8000;
+      while (!existsSync(mockEnvDump) && Date.now() < deadline2) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      const dumpedWayland = JSON.parse(readFileSync(mockEnvDump, 'utf8'));
+      assert.equal(dumpedWayland.GDK_BACKEND, '');
+
+      await stopBall({ env: linuxBaseEnv, platform: 'linux', repoRoot });
+      spawnedPid = null;
+    } finally {
+      if (spawnedPid) {
+        try {
+          process.kill(spawnedPid, 'SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+      rmSync(tmp, { recursive: true, force: true });
+    }
+
+    const tauriDir = path.join(repoRoot, 'packages', 'moyu-ball', 'src-tauri');
+    const mainRs = readFileSync(path.join(tauriDir, 'src', 'main.rs'), 'utf8');
+    assert.match(mainRs, /MOYU_FORCE_WAYLAND/);
+    assert.match(mainRs, /std::env::set_var\("GDK_BACKEND",\s*"x11"\)/);
+
+    const cargoToml = readFileSync(path.join(tauriDir, 'Cargo.toml'), 'utf8');
+    assert.match(cargoToml, /\[target\.'cfg\(target_os = "linux"\)'\.dependencies\]/);
+    assert.match(cargoToml, /gtk\s*=\s*\{\s*version\s*=\s*"0\.19",\s*features\s*=\s*\["v3_24"\]\s*\}/);
+    assert.match(cargoToml, /gdk\s*=\s*"0\.19"/);
+    assert.match(cargoToml, /glib\s*=\s*"0\.22"/);
+
+    const linuxRs = readFileSync(path.join(tauriDir, 'src', 'linux.rs'), 'utf8');
+    assert.match(linuxRs, /WindowTypeHint::Dock/);
+    assert.match(linuxRs, /set_accept_focus\(false\)/);
+    assert.match(linuxRs, /set_focus_on_map\(false\)/);
+    assert.match(linuxRs, /set_keep_above\(true\)/);
+    assert.match(linuxRs, /\.stick\(\)/);
+    assert.match(linuxRs, /connect_map_event/);
+    assert.match(linuxRs, /connect_window_state_event/);
+    assert.match(linuxRs, /WindowTypeHint::Utility/);
+    assert.match(linuxRs, /popup_at_rect/);
+    assert.match(linuxRs, /timeout_add_local/);
+    assert.doesNotMatch(linuxRs, /Moyu\s*Ball|moyu-ball/i);
+
+    const libRs = readFileSync(path.join(tauriDir, 'src', 'lib.rs'), 'utf8');
+    assert.match(libRs, /mod linux;/);
+    assert.match(libRs, /BLUR_SUPPRESS_SHOW_MS:\s*u64\s*=\s*360/);
+    assert.match(libRs, /ball_start_drag/);
+    assert.match(libRs, /popup_menu_at/);
+
+    const ballHtml = readFileSync(path.join(repoRoot, 'packages', 'moyu-ball', 'ui', 'ball.html'), 'utf8');
+    assert.match(ballHtml, /ball_start_drag/);
+    assert.match(ballHtml, /ball:drag-ended/);
+    assert.match(ballHtml, /ball_show_menu',\s*\{\s*x:\s*e\.clientX,\s*y:\s*e\.clientY\s*\}/);
+
+    const workflow = readFileSync(path.join(repoRoot, '.github', 'workflows', 'release-ball.yml'), 'utf8');
+    assert.match(workflow, /xvfb/);
+    assert.match(workflow, /openbox/);
+    assert.match(workflow, /x11-utils/);
+    assert.match(workflow, /xdotool/);
+    assert.match(workflow, /verify-linux-x11-wm\.sh/);
+
+    const verifyScript = readFileSync(
+      path.join(repoRoot, 'packages', 'moyu-ball', 'scripts', 'verify-linux-x11-wm.sh'),
+      'utf8'
+    );
+    assert.match(verifyScript, /_NET_WM_WINDOW_TYPE_DOCK/);
+    assert.match(verifyScript, /_NET_CLIENT_LIST_STACKING/);
+    assert.doesNotMatch(verifyScript, /Moyu\s*Ball|moyu-ball\.(?:AppImage|exe|desktop)|\/usr\/bin\/moyu-ball/i);
   });
 });

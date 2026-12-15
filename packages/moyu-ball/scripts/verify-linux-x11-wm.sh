@@ -1,0 +1,398 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+BIN_PATH="${MOYU_BIN:-$ROOT_DIR/packages/moyu-ball/src-tauri/target/release/moyu-desktop}"
+
+if [[ ! -x "$BIN_PATH" ]]; then
+  FOUND_BIN="$(find "$ROOT_DIR/packages/moyu-ball/src-tauri/target" -maxdepth 3 -type f -name moyu-desktop 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$FOUND_BIN" && -x "$FOUND_BIN" ]]; then
+    BIN_PATH="$FOUND_BIN"
+  else
+    echo "ERROR: moyu-desktop binary not found at $BIN_PATH" >&2
+    exit 1
+  fi
+fi
+
+TMP_DIR="$(mktemp -d)"
+MOCK_PID=""
+cleanup() {
+  if [[ -n "$MOCK_PID" ]]; then
+    kill "$MOCK_PID" 2>/dev/null || true
+    wait "$MOCK_PID" 2>/dev/null || true
+  fi
+  rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
+
+python3 - <<'PY' "$TMP_DIR/mock-hub.log" &
+import http.server
+import sys
+
+log_path = sys.argv[1]
+
+class MockHubHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = (
+            "<!doctype html><html><head><meta charset='utf-8'><title>moyu mock</title></head>"
+            "<body style='margin:0;background:transparent;'>"
+            "<div id='studio-root'><input id='quick-search-input' type='text' />"
+            "<div class='quick-card'>pstack quick mock</div></div></body></html>"
+        ).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt, *args):
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(f"{self.address_string()} - {fmt % args}\n")
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 3847), MockHubHandler)
+server.serve_forever()
+PY
+MOCK_PID=$!
+
+python3 - <<'PY'
+import time
+import urllib.request
+
+for _ in range(40):
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:3847/studio/pstack/?mode=quick", timeout=1) as resp:
+            if resp.status == 200:
+                break
+    except Exception:
+        time.sleep(0.1)
+else:
+    raise SystemExit("Mock hub failed to start on 127.0.0.1:3847")
+PY
+
+dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" bash -s "$BIN_PATH" "$TMP_DIR" <<'INNER'
+set -euo pipefail
+
+BIN_PATH="$1"
+TMP_DIR="$2"
+export MOYU_HOME="$TMP_DIR/moyu-home"
+export MOYU_BALL_HUB_URL="http://127.0.0.1:3847"
+export WEBKIT_DISABLE_DMABUF_RENDERER=1
+export LIBGL_ALWAYS_SOFTWARE=1
+mkdir -p "$MOYU_HOME"
+
+openbox --sm-disable >"$TMP_DIR/openbox.log" 2>&1 &
+OPENBOX_PID=$!
+
+for _ in $(seq 1 50); do
+  if xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q "window id # 0x"; then
+    break
+  fi
+  sleep 0.1
+done
+
+"$BIN_PATH" >"$TMP_DIR/moyu.log" 2>&1 &
+APP_PID=$!
+
+cleanup_inner() {
+  kill "$APP_PID" 2>/dev/null || true
+  kill "$OPENBOX_PID" 2>/dev/null || true
+}
+trap cleanup_inner EXIT
+
+python3 - <<'PY' "$TMP_DIR"
+import ctypes
+import os
+import re
+import subprocess
+import sys
+import time
+
+tmp_dir = sys.argv[1]
+
+def run(cmd, check=False):
+    return subprocess.run(cmd, text=True, capture_output=True, check=check)
+
+def get_wininfo(wid):
+    res = run(["xwininfo", "-id", wid])
+    if res.returncode != 0:
+        return None
+    out = res.stdout
+    def parse_int(pattern):
+        m = re.search(pattern, out)
+        return int(m.group(1)) if m else None
+    m_state = re.search(r"Map State:\s*(\S+)", out)
+    return {
+        "wid": wid,
+        "x": parse_int(r"Absolute upper-left X:\s*(-?\d+)"),
+        "y": parse_int(r"Absolute upper-left Y:\s*(-?\d+)"),
+        "w": parse_int(r"Width:\s*(\d+)"),
+        "h": parse_int(r"Height:\s*(\d+)"),
+        "map_state": m_state.group(1) if m_state else "",
+        "raw": out,
+    }
+
+def get_xprop(wid):
+    return run(["xprop", "-id", wid]).stdout
+
+def find_moyu_windows():
+    res = run(["xdotool", "search", "--onlyvisible", "--name", "^moyu$"])
+    wids = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+    infos = []
+    for raw_id in wids:
+        hex_id = hex(int(raw_id))
+        info = get_wininfo(hex_id)
+        if info and info["map_state"] == "IsViewable":
+            infos.append(info)
+    return infos
+
+def query_x11_stacking_top_level():
+    libx11 = ctypes.CDLL("libX11.so.6")
+    libx11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    libx11.XOpenDisplay.restype = ctypes.c_void_p
+    libx11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+    libx11.XDefaultRootWindow.restype = ctypes.c_ulong
+    libx11.XQueryTree.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
+        ctypes.POINTER(ctypes.c_uint),
+    ]
+    libx11.XQueryTree.restype = ctypes.c_int
+    libx11.XFree.argtypes = [ctypes.c_void_p]
+    libx11.XFree.restype = ctypes.c_int
+    libx11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    libx11.XCloseDisplay.restype = ctypes.c_int
+
+    dpy = libx11.XOpenDisplay(None)
+    if not dpy:
+        raise RuntimeError("XOpenDisplay returned NULL")
+    try:
+        root = libx11.XDefaultRootWindow(dpy)
+        root_ret = ctypes.c_ulong()
+        parent_ret = ctypes.c_ulong()
+        children_ptr = ctypes.POINTER(ctypes.c_ulong)()
+        nchildren = ctypes.c_uint()
+        ok = libx11.XQueryTree(
+            dpy,
+            root,
+            ctypes.byref(root_ret),
+            ctypes.byref(parent_ret),
+            ctypes.byref(children_ptr),
+            ctypes.byref(nchildren),
+        )
+        if not ok:
+            raise RuntimeError("XQueryTree(root) failed")
+        root_children = [int(children_ptr[i]) for i in range(nchildren.value)]
+        if children_ptr:
+            libx11.XFree(children_ptr)
+
+        def top_ancestor(wid_int):
+            cur = wid_int
+            for _ in range(32):
+                r_ret = ctypes.c_ulong()
+                p_ret = ctypes.c_ulong()
+                c_ptr = ctypes.POINTER(ctypes.c_ulong)()
+                n_ch = ctypes.c_uint()
+                if not libx11.XQueryTree(
+                    dpy,
+                    cur,
+                    ctypes.byref(r_ret),
+                    ctypes.byref(p_ret),
+                    ctypes.byref(c_ptr),
+                    ctypes.byref(n_ch),
+                ):
+                    break
+                if c_ptr:
+                    libx11.XFree(c_ptr)
+                if p_ret.value == 0 or p_ret.value == root:
+                    break
+                cur = int(p_ret.value)
+            return cur
+
+        return root_children, top_ancestor
+    finally:
+        libx11.XCloseDisplay(dpy)
+
+def list_root_children_xwininfo():
+    children_out = run(["xwininfo", "-root", "-children"]).stdout
+    root_children = []
+    in_children = False
+    for line in children_out.splitlines():
+        if re.search(r"\bchildren:", line):
+            in_children = True
+            continue
+        if in_children:
+            m = re.match(r"^\s*(0x[0-9a-fA-F]+)\b", line)
+            if m:
+                root_children.append(int(m.group(1), 16))
+    return root_children
+
+# 1. Wait for 58x58 orb window to map
+ball_info = None
+for _ in range(80):
+    for info in find_moyu_windows():
+        if info["w"] == 58 and info["h"] == 58:
+            ball_info = info
+            break
+    if ball_info:
+        break
+    time.sleep(0.25)
+
+if not ball_info:
+    print("moyu.log:\n" + open(os.path.join(tmp_dir, "moyu.log")).read())
+    raise SystemExit("FAIL: moyu 58x58 orb window did not map")
+
+ball_wid = ball_info["wid"]
+ball_prop = get_xprop(ball_wid)
+print("=== BALL XWININFO ===")
+print(ball_info["raw"].strip())
+print("=== BALL XPROP ===")
+print(ball_prop.strip())
+
+assert "_NET_WM_WINDOW_TYPE_DOCK" in ball_prop, f"Missing _NET_WM_WINDOW_TYPE_DOCK on {ball_wid}"
+assert "_NET_WM_STATE_ABOVE" in ball_prop, f"Missing _NET_WM_STATE_ABOVE on {ball_wid}"
+assert "_NET_WM_STATE_STICKY" in ball_prop, f"Missing _NET_WM_STATE_STICKY on {ball_wid}"
+
+# Let WebKitGTK finish wiring ball.html event listeners before click assertions
+time.sleep(1.5)
+
+# 2. Spawn overlapping normal X11 client window, focus/click it, verify orb survives on top
+bx, by = ball_info["x"], ball_info["y"]
+other_x = max(0, bx - 300)
+other_y = max(0, by - 120)
+other_proc = subprocess.Popen(
+    ["xlogo", "-geometry", f"400x400+{other_x}+{other_y}", "-title", "OtherApp"],
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+)
+
+try:
+    other_wid = None
+    for _ in range(40):
+        res = run(["xdotool", "search", "--onlyvisible", "--name", "^OtherApp$"])
+        lines = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+        if lines:
+            other_wid = hex(int(lines[0]))
+            break
+        time.sleep(0.15)
+    assert other_wid, "FAIL: OtherApp window failed to appear"
+
+    run(["xdotool", "windowactivate", str(int(other_wid, 16))], check=True)
+    run(["xdotool", "mousemove", "--sync", str(other_x + 40), str(other_y + 40), "click", "1"], check=True)
+    time.sleep(0.6)
+
+    ball_after_focus = get_wininfo(ball_wid)
+    assert ball_after_focus and ball_after_focus["map_state"] == "IsViewable", (
+        f"FAIL: orb disappeared after focusing OtherApp: {ball_after_focus}"
+    )
+
+    ball_int = int(ball_wid, 16)
+    other_int = int(other_wid, 16)
+    stacking_raw = run(["xprop", "-root", "_NET_CLIENT_LIST_STACKING"]).stdout
+    stacking_ids = [int(w, 16) for w in re.findall(r"0x[0-9a-fA-F]+", stacking_raw)]
+    print("=== _NET_CLIENT_LIST_STACKING ===")
+    print(stacking_raw.strip())
+    if ball_int in stacking_ids and other_int in stacking_ids:
+        ball_idx = stacking_ids.index(ball_int)
+        other_idx = stacking_ids.index(other_int)
+        assert ball_idx > other_idx, (
+            f"FAIL: orb ({ball_wid}@{ball_idx}) is below OtherApp ({other_wid}@{other_idx}) in _NET_CLIENT_LIST_STACKING"
+        )
+    else:
+        root_children_bt, top_ancestor = query_x11_stacking_top_level()
+        ball_top = top_ancestor(ball_int)
+        other_top = top_ancestor(other_int)
+        print(f"XQueryTree (bottom-to-top): {[hex(w) for w in root_children_bt]}")
+        print(f"Top-level ancestors: ball={hex(ball_top)}, other={hex(other_top)}")
+        assert ball_top in root_children_bt and other_top in root_children_bt
+        assert root_children_bt.index(ball_top) > root_children_bt.index(other_top), (
+            f"FAIL: orb ({hex(ball_top)}) is below OtherApp ({hex(other_top)}) in XQueryTree bottom-to-top stacking"
+        )
+
+    # 3. Single-click center of orb -> quick (272x444) opens right next to orb
+    quick_info = None
+    click_x = bx + 29
+    click_y = by + 29
+    for attempt in range(2):
+        run(["xdotool", "mousemove", "--sync", str(click_x), str(click_y), "click", "1"], check=True)
+        for _ in range(20):
+            for info in find_moyu_windows():
+                if info["w"] == 272 and info["h"] == 444:
+                    quick_info = info
+                    break
+            if quick_info:
+                break
+            time.sleep(0.2)
+        if quick_info:
+            break
+
+    if not quick_info:
+        print("moyu.log:\n" + open(os.path.join(tmp_dir, "moyu.log")).read())
+        raise SystemExit("FAIL: quick (272x444) did not map after clicking orb")
+
+    # Wait past Linux 360ms blur-suppression & 24ms WM settle timer to prove quick stays open & anchored
+    time.sleep(0.6)
+    quick_settled = get_wininfo(quick_info["wid"])
+    assert quick_settled and quick_settled["map_state"] == "IsViewable", (
+        f"FAIL: quick auto-hid prematurely after opening: {quick_settled}"
+    )
+    quick_prop = get_xprop(quick_info["wid"])
+    print("=== QUICK XWININFO ===")
+    print(quick_settled["raw"].strip())
+    print("=== QUICK XPROP ===")
+    print(quick_prop.strip())
+
+    qx, qy, qw, qh = quick_settled["x"], quick_settled["y"], quick_settled["w"], quick_settled["h"]
+    assert qw == 272 and qh == 444, f"Unexpected quick size: {qw}x{qh}"
+
+    screen_center_x = (1440 - 272) // 2
+    assert abs(qx - screen_center_x) > 200, (
+        f"FAIL: quick appears screen-centered at x={qx} (center={screen_center_x})"
+    )
+
+    v_dist = min(
+        abs((qy + 12) - (by + 48)),
+        abs((by + 10) - (qy + qh - 12)),
+        abs(qy - (by + 48)),
+        abs(by - (qy + qh)),
+    )
+    h_dist = min(
+        abs((qx + qw - 12) - (bx + 48)),
+        abs((qx + 12) - (bx + 10)),
+    )
+    print(f"Verified adjacency metrics: ball=({bx},{by}) quick=({qx},{qy},{qw}x{qh}) v_dist={v_dist}px h_dist={h_dist}px")
+    assert v_dist <= 30, f"FAIL: quick vertical distance from orb too large: {v_dist}px"
+    assert h_dist <= 30, f"FAIL: quick horizontal alignment with orb too large: {h_dist}px"
+
+    # 4. Blur quick via OtherApp click, verify orb stays visible, then check right-click menu anchor
+    run(["xdotool", "mousemove", "--sync", str(other_x + 40), str(other_y + 40), "click", "1"], check=True)
+    time.sleep(0.4)
+    ball_after_blur = get_wininfo(ball_wid)
+    assert ball_after_blur and ball_after_blur["map_state"] == "IsViewable", (
+        f"FAIL: orb disappeared after clicking OtherApp to dismiss quick: {ball_after_blur}"
+    )
+
+    before_tree = set(list_root_children_xwininfo())
+    run(["xdotool", "mousemove", "--sync", str(click_x), str(click_y), "click", "3"], check=True)
+    time.sleep(0.4)
+    after_children = list_root_children_xwininfo()
+    new_windows = [hex(w) for w in after_children if w not in before_tree]
+    for nw in new_windows:
+        ninfo = get_wininfo(nw)
+        if ninfo and ninfo["map_state"] == "IsViewable" and ninfo["w"] >= 100 and ninfo["h"] >= 60:
+            print(f"Context menu window: {nw} at ({ninfo['x']},{ninfo['y']}) size={ninfo['w']}x{ninfo['h']}")
+            assert not (ninfo["x"] == 0 and ninfo["y"] == 0), "FAIL: context menu anchored at (0,0)"
+            assert abs((ninfo["x"] + ninfo["w"] / 2) - (bx + 29)) < 350
+            assert abs(ninfo["y"] - by) < 350
+
+    print("PASS: All Linux X11 WM orb stacking, focus survival, and quick positioning checks succeeded.")
+finally:
+    other_proc.terminate()
+    try:
+        other_proc.wait(timeout=3)
+    except Exception:
+        other_proc.kill()
+PY
+INNER

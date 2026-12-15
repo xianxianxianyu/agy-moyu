@@ -68,7 +68,13 @@ jobs:
             librsvg2-dev \
             patchelf \
             libssl-dev \
-            build-essential
+            build-essential \
+            xvfb \
+            openbox \
+            x11-utils \
+            x11-apps \
+            xdotool \
+            dbus-x11
 
       - name: Install Tauri CLI in packages/moyu-ball
         working-directory: packages/moyu-ball
@@ -92,6 +98,10 @@ jobs:
         if: "!startsWith(github.ref, 'refs/tags/ball-v') && inputs.release_tag == ''"
         working-directory: packages/moyu-ball
         run: npx tauri build ${{ matrix.args }}
+
+      - name: Verify Linux X11 WM orb stacking and quick panel positioning
+        if: matrix.platform == 'ubuntu-22.04'
+        run: bash packages/moyu-ball/scripts/verify-linux-x11-wm.sh
 
       - name: Upload built bundle artifacts
         if: "!startsWith(github.ref, 'refs/tags/ball-v') && inputs.release_tag == ''"

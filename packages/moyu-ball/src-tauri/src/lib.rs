@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+mod linux;
 
 use std::fs;
 use std::path::PathBuf;
@@ -13,11 +15,15 @@ use tauri::menu::{Menu, MenuBuilder, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::PageLoadEvent;
 use tauri::window::Color;
-#[cfg(not(target_os = "macos"))]
-use tauri::{LogicalPosition, LogicalSize};
+#[cfg(not(target_os = "linux"))]
+use tauri::LogicalPosition;
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+use tauri::LogicalSize;
+#[cfg(not(target_os = "linux"))]
+use tauri::Monitor;
 use tauri::{
-    AppHandle, Emitter, Manager, Monitor, RunEvent, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use url::Url;
@@ -25,27 +31,33 @@ use url::Url;
 const DEFAULT_HUB_URL: &str = "http://127.0.0.1:3847";
 const DEFAULT_SHORTCUT: &str = "Alt+P";
 
-const BALL_WIN_SIZE: f64 = 58.0;
-const ORB_INSET: f64 = 10.0;
-const ORB_DIAMETER: f64 = 38.0;
-const ORB_SNAP_THRESHOLD: f64 = 44.0;
+pub(crate) const BALL_WIN_SIZE: f64 = 58.0;
+pub(crate) const ORB_INSET: f64 = 10.0;
+pub(crate) const ORB_DIAMETER: f64 = 38.0;
+pub(crate) const ORB_SNAP_THRESHOLD: f64 = 44.0;
 
-const QUICK_BLEED: f64 = 12.0;
-const QUICK_GAP: f64 = 8.0;
-const QUICK_SIDEBAR_W: f64 = 248.0;
-const QUICK_SIDEBAR_H: f64 = 420.0;
-const QUICK_DETAIL_W: f64 = 528.0;
-const QUICK_DETAIL_H: f64 = 468.0;
-const QUICK_W1: f64 = QUICK_SIDEBAR_W + QUICK_BLEED * 2.0; // 272
-const QUICK_H1: f64 = QUICK_SIDEBAR_H + QUICK_BLEED * 2.0; // 444
-const QUICK_DELTA_W: f64 = QUICK_GAP + QUICK_DETAIL_W; // 536
-const QUICK_W2: f64 = QUICK_SIDEBAR_W + QUICK_GAP + QUICK_DETAIL_W + QUICK_BLEED * 2.0; // 808
-const QUICK_H2: f64 = QUICK_DETAIL_H + QUICK_BLEED * 2.0; // 492
+pub(crate) const QUICK_BLEED: f64 = 12.0;
+pub(crate) const QUICK_GAP: f64 = 8.0;
+pub(crate) const QUICK_SIDEBAR_W: f64 = 248.0;
+pub(crate) const QUICK_SIDEBAR_H: f64 = 420.0;
+pub(crate) const QUICK_DETAIL_W: f64 = 528.0;
+pub(crate) const QUICK_DETAIL_H: f64 = 468.0;
+pub(crate) const QUICK_W1: f64 = QUICK_SIDEBAR_W + QUICK_BLEED * 2.0; // 272
+pub(crate) const QUICK_H1: f64 = QUICK_SIDEBAR_H + QUICK_BLEED * 2.0; // 444
+pub(crate) const QUICK_DELTA_W: f64 = QUICK_GAP + QUICK_DETAIL_W; // 536
+pub(crate) const QUICK_W2: f64 = QUICK_SIDEBAR_W + QUICK_GAP + QUICK_DETAIL_W + QUICK_BLEED * 2.0; // 808
+pub(crate) const QUICK_H2: f64 = QUICK_DETAIL_H + QUICK_BLEED * 2.0; // 492
 
 const MAIN_W_LOGICAL: f64 = 1280.0;
 const MAIN_H_LOGICAL: f64 = 840.0;
 
+#[cfg(target_os = "linux")]
+const BLUR_SUPPRESS_RESIZE_MS: u64 = 360;
+#[cfg(not(target_os = "linux"))]
 const BLUR_SUPPRESS_RESIZE_MS: u64 = 180;
+#[cfg(target_os = "linux")]
+const BLUR_SUPPRESS_SHOW_MS: u64 = 360;
+#[cfg(not(target_os = "linux"))]
 const BLUR_SUPPRESS_SHOW_MS: u64 = 220;
 const BLUR_ORB_RACE_MS: u64 = 260;
 
@@ -55,20 +67,20 @@ const MACOS_BALL_LEVEL: isize = 1000;
 const MACOS_QUICK_LEVEL: isize = 1001;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum QuickStage {
+pub(crate) enum QuickStage {
     List,
     Detail,
 }
 
 impl QuickStage {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             QuickStage::List => "list",
             QuickStage::Detail => "detail",
         }
     }
 
-    fn from_str(raw: &str) -> Self {
+    pub(crate) fn from_str(raw: &str) -> Self {
         if raw.trim().eq_ignore_ascii_case("detail") {
             QuickStage::Detail
         } else {
@@ -77,6 +89,7 @@ impl QuickStage {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 #[derive(Copy, Clone, Debug)]
 struct LogicalRect {
     x: f64,
@@ -87,10 +100,10 @@ struct LogicalRect {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct QuickLayoutPayload {
-    stage: String,
-    expand_dir: String,
-    anchor_v: String,
+pub(crate) struct QuickLayoutPayload {
+    pub(crate) stage: String,
+    pub(crate) expand_dir: String,
+    pub(crate) anchor_v: String,
 }
 
 impl Default for QuickLayoutPayload {
@@ -103,24 +116,27 @@ impl Default for QuickLayoutPayload {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 struct QuickGeometry {
     rect: LogicalRect,
     layout: QuickLayoutPayload,
 }
 
-struct BallState {
+pub(crate) struct BallState {
     hub_url: String,
     shortcut: String,
     pid_file: PathBuf,
     pinned: AtomicBool,
     exiting: AtomicBool,
-    quick_stage: Mutex<QuickStage>,
-    quick_layout: Mutex<QuickLayoutPayload>,
+    pub(crate) quick_stage: Mutex<QuickStage>,
+    pub(crate) quick_layout: Mutex<QuickLayoutPayload>,
     blur_suppress_until: Mutex<Option<Instant>>,
     last_blur_hide_at: Mutex<Option<Instant>>,
     #[cfg(target_os = "macos")]
     prev_app_pid: Mutex<Option<i32>>,
-    last_ball_pos: Mutex<Option<(f64, f64)>>,
+    #[cfg(target_os = "linux")]
+    pub(crate) quick_anchor_stage1_x: Mutex<Option<i32>>,
+    pub(crate) last_ball_pos: Mutex<Option<(f64, f64)>>,
 }
 
 #[derive(Serialize)]
@@ -254,6 +270,7 @@ fn cleanup_pid_file(pid_file: &PathBuf) {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn safe_scale(scale: f64) -> f64 {
     if scale.is_finite() && scale > 0.0 {
         scale
@@ -262,10 +279,12 @@ fn safe_scale(scale: f64) -> f64 {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn clamp_range(val: f64, min: f64, max: f64) -> f64 {
     val.clamp(min, max.max(min))
 }
 
+#[cfg(not(target_os = "linux"))]
 fn monitor_work_area_logical(mon: &Monitor) -> LogicalRect {
     let scale = safe_scale(mon.scale_factor());
     let wa = mon.work_area();
@@ -277,6 +296,7 @@ fn monitor_work_area_logical(mon: &Monitor) -> LogicalRect {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn active_monitor_for_ball(app: &AppHandle) -> Option<Monitor> {
     if let Some(ball) = app.get_webview_window("ball") {
         if let Ok(Some(mon)) = ball.current_monitor() {
@@ -291,6 +311,7 @@ fn active_monitor_for_ball(app: &AppHandle) -> Option<Monitor> {
     app.primary_monitor().ok().flatten()
 }
 
+#[cfg(not(target_os = "linux"))]
 fn ball_pos_logical(app: &AppHandle, mon: Option<&Monitor>) -> (f64, f64) {
     let fallback_scale = mon.map(|m| safe_scale(m.scale_factor())).unwrap_or(1.0);
     if let Some(ball) = app.get_webview_window("ball") {
@@ -317,6 +338,7 @@ fn ball_pos_logical(app: &AppHandle, mon: Option<&Monitor>) -> (f64, f64) {
     (100.0, 100.0)
 }
 
+#[cfg(not(target_os = "linux"))]
 fn apply_ball_position_logical(app: &AppHandle, ball: &WebviewWindow, x: f64, y: f64) {
     if let Ok(mut guard) = app.state::<BallState>().last_ball_pos.lock() {
         *guard = Some((x, y));
@@ -332,19 +354,27 @@ fn apply_ball_position_logical(app: &AppHandle, ball: &WebviewWindow, x: f64, y:
 }
 
 fn reassert_ball_overlay(app: &AppHandle) {
-    let Some(ball) = app.get_webview_window("ball") else {
-        return;
-    };
-    #[cfg(target_os = "macos")]
+    #[cfg(target_os = "linux")]
     {
-        macos::apply_macos_overlay(&ball, MACOS_BALL_LEVEL, true);
+        linux::reassert_ball_overlay_linux(app);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_os = "linux"))]
     {
-        let _ = ball.set_always_on_top(true);
+        let Some(ball) = app.get_webview_window("ball") else {
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        {
+            macos::apply_macos_overlay(&ball, MACOS_BALL_LEVEL, true);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = ball.set_always_on_top(true);
+        }
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn position_ball_initial(app: &AppHandle, ball: &WebviewWindow) {
     let mon = ball
         .current_monitor()
@@ -365,41 +395,49 @@ fn position_ball_initial(app: &AppHandle, ball: &WebviewWindow) {
 }
 
 fn snap_ball_to_edge(app: &AppHandle) {
-    let Some(ball) = app.get_webview_window("ball") else {
-        return;
-    };
-    let mon = ball
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| app.primary_monitor().ok().flatten());
-    let Some(mon) = mon else {
-        return;
-    };
-    let wa = monitor_work_area_logical(&mon);
-    let (ball_x, ball_y) = ball_pos_logical(app, Some(&mon));
+    #[cfg(target_os = "linux")]
+    {
+        linux::snap_ball_to_edge_linux(app);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let Some(ball) = app.get_webview_window("ball") else {
+            return;
+        };
+        let mon = ball
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| app.primary_monitor().ok().flatten());
+        let Some(mon) = mon else {
+            return;
+        };
+        let wa = monitor_work_area_logical(&mon);
+        let (ball_x, ball_y) = ball_pos_logical(app, Some(&mon));
 
-    let orb_left = ball_x + ORB_INSET;
-    let orb_right = ball_x + ORB_INSET + ORB_DIAMETER;
-    let dist_left = orb_left - wa.x;
-    let dist_right = (wa.x + wa.w) - orb_right;
+        let orb_left = ball_x + ORB_INSET;
+        let orb_right = ball_x + ORB_INSET + ORB_DIAMETER;
+        let dist_left = orb_left - wa.x;
+        let dist_right = (wa.x + wa.w) - orb_right;
 
-    let left_snap_x = wa.x;
-    let right_snap_x = (wa.x + wa.w - BALL_WIN_SIZE).max(wa.x);
+        let left_snap_x = wa.x;
+        let right_snap_x = (wa.x + wa.w - BALL_WIN_SIZE).max(wa.x);
 
-    let target_x = if dist_left <= ORB_SNAP_THRESHOLD && dist_left <= dist_right {
-        left_snap_x
-    } else if dist_right <= ORB_SNAP_THRESHOLD {
-        right_snap_x
-    } else {
-        clamp_range(ball_x, left_snap_x, right_snap_x)
-    };
-    let target_y = clamp_range(ball_y, wa.y, wa.y + wa.h - BALL_WIN_SIZE);
+        let target_x = if dist_left <= ORB_SNAP_THRESHOLD && dist_left <= dist_right {
+            left_snap_x
+        } else if dist_right <= ORB_SNAP_THRESHOLD {
+            right_snap_x
+        } else {
+            clamp_range(ball_x, left_snap_x, right_snap_x)
+        };
+        let target_y = clamp_range(ball_y, wa.y, wa.y + wa.h - BALL_WIN_SIZE);
 
-    apply_ball_position_logical(app, &ball, target_x, target_y);
-    reassert_ball_overlay(app);
+        apply_ball_position_logical(app, &ball, target_x, target_y);
+        reassert_ball_overlay(app);
+    }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn compute_quick_geometry(
     wa: LogicalRect,
     ball_x: f64,
@@ -471,6 +509,7 @@ fn compute_quick_geometry(
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn compute_quick_geometry_for_app(app: &AppHandle, stage: QuickStage) -> QuickGeometry {
     let Some(mon) = active_monitor_for_ball(app) else {
         let rect = match stage {
@@ -501,6 +540,7 @@ fn compute_quick_geometry_for_app(app: &AppHandle, stage: QuickStage) -> QuickGe
     compute_quick_geometry(wa, ball_x, ball_y, stage)
 }
 
+#[cfg(not(target_os = "linux"))]
 fn apply_quick_frame(quick: &WebviewWindow, rect: LogicalRect) {
     #[cfg(target_os = "macos")]
     {
@@ -532,7 +572,7 @@ fn create_ball_window(app: &AppHandle) -> Option<WebviewWindow> {
     if let Some(win) = app.get_webview_window("ball") {
         return Some(win);
     }
-    let win = WebviewWindowBuilder::new(app, "ball", WebviewUrl::App("ball.html".into()))
+    let builder = WebviewWindowBuilder::new(app, "ball", WebviewUrl::App("ball.html".into()))
         .title("moyu")
         .inner_size(BALL_WIN_SIZE, BALL_WIN_SIZE)
         .resizable(false)
@@ -544,22 +584,39 @@ fn create_ball_window(app: &AppHandle) -> Option<WebviewWindow> {
         .skip_taskbar(true)
         .accept_first_mouse(true)
         .background_color(Color(0, 0, 0, 0))
-        .focused(false)
-        .visible(true)
+        .focused(false);
+    #[cfg(target_os = "linux")]
+    let builder = builder.focusable(false).visible(false);
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.visible(true);
+
+    let win = builder
         .on_page_load(|webview_win, payload| {
             if matches!(payload.event(), PageLoadEvent::Finished) {
                 #[cfg(target_os = "macos")]
                 macos::apply_macos_overlay(&webview_win, MACOS_BALL_LEVEL, true);
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(target_os = "linux")]
+                linux::reassert_ball_overlay_linux(webview_win.app_handle());
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                 let _ = webview_win.set_always_on_top(true);
             }
         })
         .build()
         .ok()?;
 
-    position_ball_initial(app, &win);
     #[cfg(target_os = "macos")]
-    macos::apply_macos_overlay(&win, MACOS_BALL_LEVEL, true);
+    {
+        position_ball_initial(app, &win);
+        macos::apply_macos_overlay(&win, MACOS_BALL_LEVEL, true);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::configure_ball_window(app, &win);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        position_ball_initial(app, &win);
+    }
     Some(win)
 }
 
@@ -592,7 +649,9 @@ fn ensure_quick_window(app: &AppHandle) -> Option<WebviewWindow> {
             if matches!(payload.event(), PageLoadEvent::Finished) {
                 #[cfg(target_os = "macos")]
                 macos::apply_macos_overlay(&webview_win, MACOS_QUICK_LEVEL, true);
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(target_os = "linux")]
+                linux::reassert_quick_overlay_linux(&webview_win);
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                 let _ = webview_win.set_always_on_top(true);
 
                 let app_handle = webview_win.app_handle();
@@ -606,6 +665,8 @@ fn ensure_quick_window(app: &AppHandle) -> Option<WebviewWindow> {
 
     #[cfg(target_os = "macos")]
     macos::apply_macos_overlay(&win, MACOS_QUICK_LEVEL, true);
+    #[cfg(target_os = "linux")]
+    linux::configure_quick_window(app, &win);
     Some(win)
 }
 
@@ -631,62 +692,78 @@ fn show_quick_window(app: &AppHandle) {
         *blur_ts = None;
     }
 
-    let geom = compute_quick_geometry_for_app(app, QuickStage::List);
-    if let Ok(mut layout) = state.quick_layout.lock() {
-        *layout = geom.layout.clone();
-    }
-
     suppress_blur_for(app, BLUR_SUPPRESS_SHOW_MS);
-    apply_quick_frame(&quick, geom.rect);
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_os = "linux")]
     {
-        macos::apply_macos_overlay(&quick, MACOS_QUICK_LEVEL, true);
+        linux::show_and_position_quick_linux(app, &quick);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_os = "linux"))]
     {
-        let _ = quick.set_always_on_top(true);
-    }
-    reassert_ball_overlay(app);
-
-    let _ = app.emit_to("quick", "ball:quick-reset", ());
-    let _ = app.emit_to("quick", "ball:quick-layout", geom.layout.clone());
-    let _ = app.emit_to("ball", "ball:quick-visibility", true);
-
-    let _ = quick.show();
-    let _ = quick.set_focus();
-}
-
-fn hide_quick_window(app: &AppHandle, restore_focus: bool) {
-    let state = app.state::<BallState>();
-    if let Some(quick) = app.get_webview_window("quick") {
-        let _ = quick.hide();
-        if let Ok(mut stage) = state.quick_stage.lock() {
-            *stage = QuickStage::List;
-        }
         let geom = compute_quick_geometry_for_app(app, QuickStage::List);
         if let Ok(mut layout) = state.quick_layout.lock() {
             *layout = geom.layout.clone();
         }
+
         apply_quick_frame(&quick, geom.rect);
-        let _ = app.emit_to("quick", "ball:quick-reset", ());
-        let _ = app.emit_to("quick", "ball:quick-layout", geom.layout.clone());
-    }
 
-    let _ = app.emit_to("ball", "ball:quick-visibility", false);
-
-    if restore_focus {
         #[cfg(target_os = "macos")]
         {
-            if let Ok(mut guard) = state.prev_app_pid.lock() {
-                if let Some(pid) = guard.take() {
-                    macos::activate_pid(app, pid);
-                }
-            };
+            macos::apply_macos_overlay(&quick, MACOS_QUICK_LEVEL, true);
         }
-    }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = quick.set_always_on_top(true);
+        }
+        reassert_ball_overlay(app);
 
-    reassert_ball_overlay(app);
+        let _ = app.emit_to("quick", "ball:quick-reset", ());
+        let _ = app.emit_to("quick", "ball:quick-layout", geom.layout.clone());
+        let _ = app.emit_to("ball", "ball:quick-visibility", true);
+
+        let _ = quick.show();
+        let _ = quick.set_focus();
+    }
+}
+
+fn hide_quick_window(app: &AppHandle, restore_focus: bool) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = restore_focus;
+        linux::hide_quick_linux(app);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let state = app.state::<BallState>();
+        if let Some(quick) = app.get_webview_window("quick") {
+            let _ = quick.hide();
+            if let Ok(mut stage) = state.quick_stage.lock() {
+                *stage = QuickStage::List;
+            }
+            let geom = compute_quick_geometry_for_app(app, QuickStage::List);
+            if let Ok(mut layout) = state.quick_layout.lock() {
+                *layout = geom.layout.clone();
+            }
+            apply_quick_frame(&quick, geom.rect);
+            let _ = app.emit_to("quick", "ball:quick-reset", ());
+            let _ = app.emit_to("quick", "ball:quick-layout", geom.layout.clone());
+        }
+
+        let _ = app.emit_to("ball", "ball:quick-visibility", false);
+
+        if restore_focus {
+            #[cfg(target_os = "macos")]
+            {
+                if let Ok(mut guard) = state.prev_app_pid.lock() {
+                    if let Some(pid) = guard.take() {
+                        macos::activate_pid(app, pid);
+                    }
+                };
+            }
+        }
+
+        reassert_ball_overlay(app);
+    }
 }
 
 fn toggle_quick_window(app: &AppHandle) {
@@ -727,6 +804,7 @@ fn open_main_window(app: &AppHandle, hash_route: Option<&str>) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+        reassert_ball_overlay(app);
         return;
     }
 
@@ -741,6 +819,7 @@ fn open_main_window(app: &AppHandle, hash_route: Option<&str>) {
     {
         let _ = win.show();
         let _ = win.set_focus();
+        reassert_ball_overlay(app);
     }
 }
 
@@ -750,8 +829,13 @@ fn toggle_ball_visibility(app: &AppHandle) {
             hide_quick_window(app, false);
             let _ = ball.hide();
         } else {
-            let _ = ball.show();
-            reassert_ball_overlay(app);
+            #[cfg(target_os = "linux")]
+            linux::show_ball_linux(app);
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = ball.show();
+                reassert_ball_overlay(app);
+            }
         }
     }
 }
@@ -774,7 +858,7 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .build()
 }
 
-fn handle_menu_action(app: &AppHandle, id: &str) {
+pub(crate) fn handle_menu_action(app: &AppHandle, id: &str) {
     match id {
         "open_main" => {
             hide_quick_window(app, false);
@@ -784,6 +868,12 @@ fn handle_menu_action(app: &AppHandle, id: &str) {
         "open_settings" => {
             hide_quick_window(app, false);
             open_main_window(app, Some("#/settings"));
+        }
+        "hide_ball" => {
+            hide_quick_window(app, false);
+            if let Some(ball) = app.get_webview_window("ball") {
+                let _ = ball.hide();
+            }
         }
         "toggle_ball" => toggle_ball_visibility(app),
         "quit" => {
@@ -825,22 +915,29 @@ fn ball_set_quick_stage(app: AppHandle, stage: String) -> QuickLayoutPayload {
 
     suppress_blur_for(&app, BLUR_SUPPRESS_RESIZE_MS);
 
-    let geom = compute_quick_geometry_for_app(&app, next_stage);
-    if let Ok(mut layout) = state.quick_layout.lock() {
-        *layout = geom.layout.clone();
+    #[cfg(target_os = "linux")]
+    {
+        linux::resize_quick_stage_linux(&app, next_stage)
     }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let geom = compute_quick_geometry_for_app(&app, next_stage);
+        if let Ok(mut layout) = state.quick_layout.lock() {
+            *layout = geom.layout.clone();
+        }
 
-    if let Some(quick) = app.get_webview_window("quick") {
-        apply_quick_frame(&quick, geom.rect);
-        #[cfg(target_os = "macos")]
-        macos::apply_macos_overlay(&quick, MACOS_QUICK_LEVEL, true);
-        #[cfg(not(target_os = "macos"))]
-        let _ = quick.set_always_on_top(true);
+        if let Some(quick) = app.get_webview_window("quick") {
+            apply_quick_frame(&quick, geom.rect);
+            #[cfg(target_os = "macos")]
+            macos::apply_macos_overlay(&quick, MACOS_QUICK_LEVEL, true);
+            #[cfg(not(target_os = "macos"))]
+            let _ = quick.set_always_on_top(true);
 
-        let _ = app.emit_to("quick", "ball:quick-layout", geom.layout.clone());
+            let _ = app.emit_to("quick", "ball:quick-layout", geom.layout.clone());
+        }
+
+        geom.layout
     }
-
-    geom.layout
 }
 
 #[tauri::command]
@@ -851,11 +948,18 @@ fn ball_get_quick_layout(app: AppHandle) -> QuickLayoutPayload {
         .lock()
         .map(|g| *g)
         .unwrap_or(QuickStage::List);
-    let geom = compute_quick_geometry_for_app(&app, current_stage);
-    if let Ok(mut layout) = state.quick_layout.lock() {
-        *layout = geom.layout.clone();
+    #[cfg(target_os = "linux")]
+    {
+        linux::get_quick_layout_linux(&app, current_stage)
     }
-    geom.layout
+    #[cfg(not(target_os = "linux"))]
+    {
+        let geom = compute_quick_geometry_for_app(&app, current_stage);
+        if let Ok(mut layout) = state.quick_layout.lock() {
+            *layout = geom.layout.clone();
+        }
+        geom.layout
+    }
 }
 
 #[tauri::command]
@@ -894,15 +998,38 @@ fn ball_set_pinned(app: AppHandle, pinned: bool) {
 }
 
 #[tauri::command]
+fn ball_start_drag(app: AppHandle) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        linux::start_ball_drag(&app)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+#[tauri::command]
 fn ball_snap_edge(app: AppHandle) {
     snap_ball_to_edge(&app);
 }
 
 #[tauri::command]
-fn ball_show_menu(app: AppHandle) {
-    if let Some(ball) = app.get_webview_window("ball") {
-        if let Ok(menu) = build_app_menu(&app) {
-            let _ = ball.popup_menu(&menu);
+fn ball_show_menu(app: AppHandle, x: Option<f64>, y: Option<f64>) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (x, y);
+        linux::popup_ball_context_menu(&app);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if let Some(ball) = app.get_webview_window("ball") {
+            if let Ok(menu) = build_app_menu(&app) {
+                let anchor_x = x.unwrap_or(BALL_WIN_SIZE / 2.0);
+                let anchor_y = y.unwrap_or(BALL_WIN_SIZE / 2.0);
+                let _ = ball.popup_menu_at(&menu, LogicalPosition::new(anchor_x, anchor_y));
+            }
         }
     }
 }
@@ -937,12 +1064,15 @@ pub fn run() {
             last_blur_hide_at: Mutex::new(None),
             #[cfg(target_os = "macos")]
             prev_app_pid: Mutex::new(None),
+            #[cfg(target_os = "linux")]
+            quick_anchor_stage1_x: Mutex::new(None),
             last_ball_pos: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             ball_toggle_quick,
             ball_hide_quick,
             ball_prepare_drag,
+            ball_start_drag,
             ball_set_quick_stage,
             ball_get_quick_layout,
             ball_open_main,

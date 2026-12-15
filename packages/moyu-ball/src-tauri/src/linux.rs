@@ -1,0 +1,728 @@
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use gtk::gdk;
+use gtk::glib;
+use gtk::prelude::*;
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+
+use crate::{
+    handle_menu_action, BallState, QuickLayoutPayload, QuickStage, BALL_WIN_SIZE, ORB_DIAMETER,
+    ORB_INSET, ORB_SNAP_THRESHOLD, QUICK_BLEED, QUICK_DELTA_W, QUICK_GAP, QUICK_H1, QUICK_H2,
+    QUICK_W1, QUICK_W2,
+};
+
+const BALL_SIZE_I32: i32 = BALL_WIN_SIZE as i32; // 58
+const ORB_INSET_I32: i32 = ORB_INSET as i32; // 10
+const ORB_DIAMETER_I32: i32 = ORB_DIAMETER as i32; // 38
+const ORB_CENTER_OFFSET: i32 = BALL_SIZE_I32 / 2; // 29
+const ORB_SNAP_THRESHOLD_I32: i32 = ORB_SNAP_THRESHOLD as i32; // 44
+const QUICK_BLEED_I32: i32 = QUICK_BLEED as i32; // 12
+const QUICK_GAP_I32: i32 = QUICK_GAP as i32; // 8
+const QUICK_DELTA_W_I32: i32 = QUICK_DELTA_W as i32; // 536
+const QUICK_W1_I32: i32 = QUICK_W1 as i32; // 272
+const QUICK_H1_I32: i32 = QUICK_H1 as i32; // 444
+const QUICK_W2_I32: i32 = QUICK_W2 as i32; // 808
+const QUICK_H2_I32: i32 = QUICK_H2 as i32; // 492
+const EDGE_MARGIN_I32: i32 = 4;
+
+static DRAG_ACTIVE: AtomicBool = AtomicBool::new(false);
+static QUICK_GEOM_GEN: AtomicU64 = AtomicU64::new(0);
+static MENU_GEN: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    static ACTIVE_CONTEXT_MENU: RefCell<Option<gtk::Menu>> = const { RefCell::new(None) };
+}
+
+fn clamp_i32(val: i32, min: i32, max: i32) -> i32 {
+    val.clamp(min, max.max(min))
+}
+
+fn run_on_gtk_main<F: FnOnce() + Send + 'static>(app: &AppHandle, f: F) {
+    if glib::MainContext::default().is_owner() {
+        f();
+    } else {
+        let _ = app.run_on_main_thread(f);
+    }
+}
+
+fn run_on_gtk_main_sync<R: Send + 'static, F: FnOnce() -> R + Send + 'static>(
+    app: &AppHandle,
+    f: F,
+) -> Option<R> {
+    if glib::MainContext::default().is_owner() {
+        Some(f())
+    } else {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        if app
+            .run_on_main_thread(move || {
+                let _ = tx.send(f());
+            })
+            .is_err()
+        {
+            return None;
+        }
+        rx.recv().ok()
+    }
+}
+
+fn fallback_workarea() -> gdk::Rectangle {
+    gdk::Rectangle::new(0, 0, 1440, 900)
+}
+
+fn workarea_for_point(x: i32, y: i32) -> gdk::Rectangle {
+    let Some(display) = gdk::Display::default() else {
+        return fallback_workarea();
+    };
+    let monitor = display
+        .monitor_at_point(x, y)
+        .or_else(|| display.primary_monitor())
+        .or_else(|| display.monitor(0));
+    monitor
+        .map(|m| m.workarea())
+        .unwrap_or_else(fallback_workarea)
+}
+
+fn default_workarea() -> gdk::Rectangle {
+    let Some(display) = gdk::Display::default() else {
+        return fallback_workarea();
+    };
+    let monitor = display
+        .primary_monitor()
+        .or_else(|| display.monitor(0));
+    monitor
+        .map(|m| m.workarea())
+        .unwrap_or_else(fallback_workarea)
+}
+
+fn default_ball_coords(wa: gdk::Rectangle) -> (i32, i32) {
+    let init_x = (wa.x() + wa.width() - BALL_SIZE_I32).max(wa.x());
+    let init_y = clamp_i32(
+        wa.y() + (((wa.height() - BALL_SIZE_I32).max(0) as f64) * 0.28).round() as i32,
+        wa.y(),
+        wa.y() + wa.height() - BALL_SIZE_I32,
+    );
+    (init_x, init_y)
+}
+
+fn read_cached_ball_pos(app: &AppHandle) -> Option<(i32, i32)> {
+    let state = app.state::<BallState>();
+    let pos = state.last_ball_pos.lock().ok().and_then(|g| *g);
+    pos.map(|(x, y)| (x.round() as i32, y.round() as i32))
+}
+
+fn write_cached_ball_pos(app: &AppHandle, x: i32, y: i32) {
+    let state = app.state::<BallState>();
+    if let Ok(mut guard) = state.last_ball_pos.lock() {
+        *guard = Some((x as f64, y as f64));
+    };
+}
+
+fn read_ball_pos_logical(app: &AppHandle, ball_gtk: Option<&gtk::ApplicationWindow>) -> (i32, i32) {
+    if let Some(w) = ball_gtk {
+        if w.window().is_some() {
+            let (bx, by) = w.position();
+            write_cached_ball_pos(app, bx, by);
+            return (bx, by);
+        }
+    }
+    if let Some(pos) = read_cached_ball_pos(app) {
+        return pos;
+    }
+    default_ball_coords(default_workarea())
+}
+
+fn apply_ball_dock_hints(gtk_win: &gtk::ApplicationWindow) {
+    if !gtk_win.is_visible() {
+        gtk_win.set_decorated(false);
+        gtk_win.set_type_hint(gdk::WindowTypeHint::Dock);
+    }
+    gtk_win.set_accept_focus(false);
+    gtk_win.set_focus_on_map(false);
+    gtk_win.set_keep_above(true);
+    gtk_win.stick();
+    gtk_win.set_skip_taskbar_hint(true);
+    gtk_win.set_skip_pager_hint(true);
+    gtk_win.set_gravity(gdk::Gravity::NorthWest);
+}
+
+fn apply_quick_utility_hints(
+    quick_gtk: &gtk::ApplicationWindow,
+    ball_gtk: Option<&gtk::ApplicationWindow>,
+) {
+    if !quick_gtk.is_visible() {
+        quick_gtk.set_decorated(false);
+        quick_gtk.set_type_hint(gdk::WindowTypeHint::Utility);
+    }
+    if let Some(parent) = ball_gtk {
+        quick_gtk.set_transient_for(Some(parent));
+    }
+    quick_gtk.set_accept_focus(true);
+    quick_gtk.set_focus_on_map(true);
+    quick_gtk.set_keep_above(true);
+    quick_gtk.stick();
+    quick_gtk.set_skip_taskbar_hint(true);
+    quick_gtk.set_skip_pager_hint(true);
+    quick_gtk.set_gravity(gdk::Gravity::NorthWest);
+}
+
+pub(crate) fn configure_ball_window(app: &AppHandle, ball: &WebviewWindow) {
+    let app_handle = app.clone();
+    let ball_win = ball.clone();
+    run_on_gtk_main(app, move || {
+        let Ok(gtk_win) = ball_win.gtk_window() else {
+            return;
+        };
+
+        apply_ball_dock_hints(&gtk_win);
+        gtk_win.set_size_request(BALL_SIZE_I32, BALL_SIZE_I32);
+        gtk_win.set_default_size(BALL_SIZE_I32, BALL_SIZE_I32);
+
+        let (init_x, init_y) = read_cached_ball_pos(&app_handle)
+            .unwrap_or_else(|| default_ball_coords(default_workarea()));
+        write_cached_ball_pos(&app_handle, init_x, init_y);
+        gtk_win.move_(init_x, init_y);
+
+        let app_map = app_handle.clone();
+        gtk_win.connect_map_event(move |w, _| {
+            apply_ball_dock_hints(w);
+            let (bx, by) = read_cached_ball_pos(&app_map).unwrap_or((init_x, init_y));
+            w.move_(bx, by);
+            glib::Propagation::Proceed
+        });
+
+        let last_fix: Cell<Option<Instant>> = Cell::new(None);
+        gtk_win.connect_window_state_event(move |w, event| {
+            let state = event.new_window_state();
+            if w.is_visible()
+                && (state.contains(gdk::WindowState::ICONIFIED)
+                    || !state.contains(gdk::WindowState::ABOVE))
+            {
+                let should_fix = last_fix
+                    .get()
+                    .is_none_or(|ts| ts.elapsed() >= Duration::from_millis(80));
+                if should_fix {
+                    last_fix.set(Some(Instant::now()));
+                    w.deiconify();
+                    w.set_keep_above(true);
+                    w.stick();
+                }
+            }
+            glib::Propagation::Proceed
+        });
+
+        gtk_win.show_all();
+        gtk_win.move_(init_x, init_y);
+        gtk_win.set_keep_above(true);
+        gtk_win.stick();
+
+        let gtk_win_timer = gtk_win.clone();
+        let app_timer = app_handle.clone();
+        glib::timeout_add_local_once(Duration::from_millis(40), move || {
+            if gtk_win_timer.is_visible() {
+                let (bx, by) = read_cached_ball_pos(&app_timer).unwrap_or((init_x, init_y));
+                apply_ball_dock_hints(&gtk_win_timer);
+                gtk_win_timer.move_(bx, by);
+            }
+        });
+    });
+}
+
+pub(crate) fn reassert_ball_overlay_linux(app: &AppHandle) {
+    let app_handle = app.clone();
+    run_on_gtk_main(app, move || {
+        let Some(ball) = app_handle.get_webview_window("ball") else {
+            return;
+        };
+        let Ok(gtk_win) = ball.gtk_window() else {
+            return;
+        };
+        apply_ball_dock_hints(&gtk_win);
+        if gtk_win.is_visible() {
+            gtk_win.deiconify();
+        }
+    });
+}
+
+pub(crate) fn show_ball_linux(app: &AppHandle) {
+    let app_handle = app.clone();
+    run_on_gtk_main(app, move || {
+        let Some(ball) = app_handle.get_webview_window("ball") else {
+            return;
+        };
+        let Ok(gtk_win) = ball.gtk_window() else {
+            return;
+        };
+        let (bx, by) = read_cached_ball_pos(&app_handle)
+            .unwrap_or_else(|| default_ball_coords(default_workarea()));
+        apply_ball_dock_hints(&gtk_win);
+        gtk_win.move_(bx, by);
+        gtk_win.show_all();
+        gtk_win.move_(bx, by);
+        gtk_win.set_keep_above(true);
+        gtk_win.stick();
+    });
+}
+
+fn snap_gtk_ball_to_edge(
+    app: &AppHandle,
+    gtk_win: &gtk::ApplicationWindow,
+    cur_x: i32,
+    cur_y: i32,
+) {
+    let wa = workarea_for_point(cur_x + ORB_CENTER_OFFSET, cur_y + ORB_CENTER_OFFSET);
+    let orb_left = cur_x + ORB_INSET_I32;
+    let orb_right = cur_x + ORB_INSET_I32 + ORB_DIAMETER_I32;
+    let dist_left = orb_left - wa.x();
+    let dist_right = (wa.x() + wa.width()) - orb_right;
+
+    let left_snap_x = wa.x();
+    let right_snap_x = (wa.x() + wa.width() - BALL_SIZE_I32).max(wa.x());
+
+    let target_x = if dist_left <= ORB_SNAP_THRESHOLD_I32 && dist_left <= dist_right {
+        left_snap_x
+    } else if dist_right <= ORB_SNAP_THRESHOLD_I32 {
+        right_snap_x
+    } else {
+        clamp_i32(cur_x, left_snap_x, right_snap_x)
+    };
+    let target_y = clamp_i32(
+        cur_y,
+        wa.y(),
+        (wa.y() + wa.height() - BALL_SIZE_I32).max(wa.y()),
+    );
+
+    gtk_win.move_(target_x, target_y);
+    gtk_win.set_keep_above(true);
+    gtk_win.stick();
+    write_cached_ball_pos(app, target_x, target_y);
+}
+
+pub(crate) fn snap_ball_to_edge_linux(app: &AppHandle) {
+    let app_handle = app.clone();
+    run_on_gtk_main(app, move || {
+        let Some(ball) = app_handle.get_webview_window("ball") else {
+            return;
+        };
+        let Ok(gtk_win) = ball.gtk_window() else {
+            return;
+        };
+        let (bx, by) = read_ball_pos_logical(&app_handle, Some(&gtk_win));
+        snap_gtk_ball_to_edge(&app_handle, &gtk_win, bx, by);
+    });
+}
+
+pub(crate) fn start_ball_drag(app: &AppHandle) -> bool {
+    let app_handle = app.clone();
+    run_on_gtk_main_sync(app, move || {
+        if DRAG_ACTIVE.swap(true, Ordering::SeqCst) {
+            return true;
+        }
+        let Some(ball) = app_handle.get_webview_window("ball") else {
+            DRAG_ACTIVE.store(false, Ordering::SeqCst);
+            return false;
+        };
+        let Ok(gtk_win) = ball.gtk_window() else {
+            DRAG_ACTIVE.store(false, Ordering::SeqCst);
+            return false;
+        };
+        let Some(display) = gdk::Display::default() else {
+            DRAG_ACTIVE.store(false, Ordering::SeqCst);
+            return false;
+        };
+        let Some(pointer) = display.default_seat().and_then(|s| s.pointer()) else {
+            DRAG_ACTIVE.store(false, Ordering::SeqCst);
+            return false;
+        };
+
+        let (_, start_px, start_py) = pointer.position();
+        let (start_wx, start_wy) = read_ball_pos_logical(&app_handle, Some(&gtk_win));
+        let offset_x = start_px - start_wx;
+        let offset_y = start_py - start_wy;
+
+        let app_drag = app_handle.clone();
+        glib::timeout_add_local(Duration::from_millis(12), move || {
+            let (screen, px, py) = pointer.position();
+            let button1_down = screen
+                .root_window()
+                .map(|rw| {
+                    rw.device_position(&pointer)
+                        .3
+                        .contains(gdk::ModifierType::BUTTON1_MASK)
+                })
+                .unwrap_or(false);
+
+            let wa = workarea_for_point(px, py);
+            let max_x = (wa.x() + wa.width() - BALL_SIZE_I32).max(wa.x());
+            let max_y = (wa.y() + wa.height() - BALL_SIZE_I32).max(wa.y());
+            let clamped_x = clamp_i32(px - offset_x, wa.x(), max_x);
+            let clamped_y = clamp_i32(py - offset_y, wa.y(), max_y);
+
+            if button1_down && gtk_win.is_visible() {
+                gtk_win.move_(clamped_x, clamped_y);
+                write_cached_ball_pos(&app_drag, clamped_x, clamped_y);
+                glib::ControlFlow::Continue
+            } else {
+                snap_gtk_ball_to_edge(&app_drag, &gtk_win, clamped_x, clamped_y);
+                DRAG_ACTIVE.store(false, Ordering::SeqCst);
+                let _ = app_drag.emit_to("ball", "ball:drag-ended", ());
+                glib::ControlFlow::Break
+            }
+        });
+
+        true
+    })
+    .unwrap_or(false)
+}
+
+pub(crate) fn configure_quick_window(app: &AppHandle, quick: &WebviewWindow) {
+    let app_handle = app.clone();
+    let quick_win = quick.clone();
+    run_on_gtk_main(app, move || {
+        let Ok(quick_gtk) = quick_win.gtk_window() else {
+            return;
+        };
+        let ball_gtk = app_handle
+            .get_webview_window("ball")
+            .and_then(|b| b.gtk_window().ok());
+        apply_quick_utility_hints(&quick_gtk, ball_gtk.as_ref());
+
+        let app_map = app_handle.clone();
+        quick_gtk.connect_map_event(move |w, _| {
+            let ball_ref = app_map
+                .get_webview_window("ball")
+                .and_then(|b| b.gtk_window().ok());
+            apply_quick_utility_hints(w, ball_ref.as_ref());
+            glib::Propagation::Proceed
+        });
+    });
+}
+
+pub(crate) fn reassert_quick_overlay_linux(quick: &WebviewWindow) {
+    let app = quick.app_handle().clone();
+    let quick_win = quick.clone();
+    run_on_gtk_main(&app, move || {
+        let Ok(quick_gtk) = quick_win.gtk_window() else {
+            return;
+        };
+        let ball_gtk = app
+            .get_webview_window("ball")
+            .and_then(|b| b.gtk_window().ok());
+        apply_quick_utility_hints(&quick_gtk, ball_gtk.as_ref());
+    });
+}
+
+struct LinuxQuickGeom {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    layout: QuickLayoutPayload,
+}
+
+fn compute_linux_quick_geom(app: &AppHandle, stage: QuickStage) -> LinuxQuickGeom {
+    let ball_gtk = app
+        .get_webview_window("ball")
+        .and_then(|b| b.gtk_window().ok());
+    let (ball_x, ball_y) = read_ball_pos_logical(app, ball_gtk.as_ref());
+    let wa = workarea_for_point(ball_x + ORB_CENTER_OFFSET, ball_y + ORB_CENTER_OFFSET);
+
+    let side = if ball_x + ORB_CENTER_OFFSET > wa.x() + wa.width() / 2 {
+        "left"
+    } else {
+        "right"
+    };
+
+    let raw_x1 = if side == "left" {
+        ball_x + ORB_INSET_I32 + ORB_DIAMETER_I32 - (QUICK_W1_I32 - QUICK_BLEED_I32)
+    } else {
+        ball_x + ORB_INSET_I32 - QUICK_BLEED_I32
+    };
+    let stage1_x = clamp_i32(
+        raw_x1,
+        wa.x() + EDGE_MARGIN_I32,
+        wa.x() + wa.width() - QUICK_W1_I32 - EDGE_MARGIN_I32,
+    );
+
+    let state = app.state::<BallState>();
+    let anchor_stage1_x = if stage == QuickStage::List {
+        if let Ok(mut guard) = state.quick_anchor_stage1_x.lock() {
+            *guard = Some(stage1_x);
+        }
+        stage1_x
+    } else {
+        state
+            .quick_anchor_stage1_x
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .unwrap_or(stage1_x)
+    };
+
+    let (w, h, x) = match stage {
+        QuickStage::List => (QUICK_W1_I32, QUICK_H1_I32, stage1_x),
+        QuickStage::Detail => {
+            let raw_x2 = if side == "left" {
+                anchor_stage1_x - QUICK_DELTA_W_I32
+            } else {
+                anchor_stage1_x
+            };
+            let stage2_x = clamp_i32(
+                raw_x2,
+                wa.x() + EDGE_MARGIN_I32,
+                wa.x() + wa.width() - QUICK_W2_I32 - EDGE_MARGIN_I32,
+            );
+            (QUICK_W2_I32, QUICK_H2_I32, stage2_x)
+        }
+    };
+
+    let below_y = ball_y + ORB_INSET_I32 + ORB_DIAMETER_I32 + QUICK_GAP_I32 - QUICK_BLEED_I32;
+    let (anchor_v, raw_y) = if below_y + h <= wa.y() + wa.height() - EDGE_MARGIN_I32 {
+        ("below", below_y)
+    } else {
+        let above_y = ball_y + ORB_INSET_I32 - QUICK_GAP_I32 - (h - QUICK_BLEED_I32);
+        ("above", above_y)
+    };
+    let y = clamp_i32(
+        raw_y,
+        wa.y() + EDGE_MARGIN_I32,
+        wa.y() + wa.height() - h - EDGE_MARGIN_I32,
+    );
+
+    let layout = QuickLayoutPayload {
+        stage: stage.as_str().to_string(),
+        expand_dir: side.to_string(),
+        anchor_v: anchor_v.to_string(),
+    };
+    if let Ok(mut guard) = state.quick_layout.lock() {
+        *guard = layout.clone();
+    }
+
+    LinuxQuickGeom { x, y, w, h, layout }
+}
+
+fn apply_quick_linux_geometry(
+    quick_gtk: &gtk::ApplicationWindow,
+    ball_gtk: Option<&gtk::ApplicationWindow>,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    show_and_focus: bool,
+) {
+    let gen = QUICK_GEOM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+
+    apply_quick_utility_hints(quick_gtk, ball_gtk);
+    quick_gtk.set_size_request(w, h);
+    quick_gtk.set_default_size(w, h);
+    quick_gtk.resize(w, h);
+    quick_gtk.move_(x, y);
+
+    if show_and_focus {
+        quick_gtk.show_all();
+        apply_quick_utility_hints(quick_gtk, ball_gtk);
+        quick_gtk.set_size_request(w, h);
+        quick_gtk.resize(w, h);
+        quick_gtk.move_(x, y);
+        quick_gtk.present();
+    }
+
+    let quick_timer = quick_gtk.clone();
+    glib::timeout_add_local_once(Duration::from_millis(24), move || {
+        if QUICK_GEOM_GEN.load(Ordering::SeqCst) == gen && quick_timer.is_visible() {
+            quick_timer.resize(w, h);
+            quick_timer.move_(x, y);
+            quick_timer.set_keep_above(true);
+            quick_timer.stick();
+        }
+    });
+}
+
+pub(crate) fn show_and_position_quick_linux(app: &AppHandle, quick: &WebviewWindow) {
+    let app_handle = app.clone();
+    let quick_win = quick.clone();
+    run_on_gtk_main(app, move || {
+        let geom = compute_linux_quick_geom(&app_handle, QuickStage::List);
+        let _ = app_handle.emit_to("quick", "ball:quick-reset", ());
+        let _ = app_handle.emit_to("quick", "ball:quick-layout", geom.layout.clone());
+        let _ = app_handle.emit_to("ball", "ball:quick-visibility", true);
+
+        if let Ok(quick_gtk) = quick_win.gtk_window() {
+            let ball_gtk = app_handle
+                .get_webview_window("ball")
+                .and_then(|b| b.gtk_window().ok());
+            apply_quick_linux_geometry(
+                &quick_gtk,
+                ball_gtk.as_ref(),
+                geom.x,
+                geom.y,
+                geom.w,
+                geom.h,
+                true,
+            );
+            if let Some(b) = ball_gtk.as_ref() {
+                apply_ball_dock_hints(b);
+            }
+        }
+    });
+}
+
+pub(crate) fn resize_quick_stage_linux(
+    app: &AppHandle,
+    stage: QuickStage,
+) -> QuickLayoutPayload {
+    let app_handle = app.clone();
+    run_on_gtk_main_sync(app, move || {
+        let geom = compute_linux_quick_geom(&app_handle, stage);
+        if let Some(quick_win) = app_handle.get_webview_window("quick") {
+            if let Ok(quick_gtk) = quick_win.gtk_window() {
+                let ball_gtk = app_handle
+                    .get_webview_window("ball")
+                    .and_then(|b| b.gtk_window().ok());
+                let is_vis = quick_gtk.is_visible();
+                apply_quick_linux_geometry(
+                    &quick_gtk,
+                    ball_gtk.as_ref(),
+                    geom.x,
+                    geom.y,
+                    geom.w,
+                    geom.h,
+                    is_vis,
+                );
+            }
+            let _ = app_handle.emit_to("quick", "ball:quick-layout", geom.layout.clone());
+        }
+        geom.layout
+    })
+    .unwrap_or_else(|| QuickLayoutPayload {
+        stage: stage.as_str().to_string(),
+        ..QuickLayoutPayload::default()
+    })
+}
+
+pub(crate) fn get_quick_layout_linux(
+    app: &AppHandle,
+    stage: QuickStage,
+) -> QuickLayoutPayload {
+    let app_handle = app.clone();
+    run_on_gtk_main_sync(app, move || compute_linux_quick_geom(&app_handle, stage).layout)
+        .unwrap_or_else(|| QuickLayoutPayload {
+            stage: stage.as_str().to_string(),
+            ..QuickLayoutPayload::default()
+        })
+}
+
+pub(crate) fn hide_quick_linux(app: &AppHandle) {
+    let app_handle = app.clone();
+    run_on_gtk_main(app, move || {
+        QUICK_GEOM_GEN.fetch_add(1, Ordering::SeqCst);
+        let state = app_handle.state::<BallState>();
+        if let Ok(mut guard) = state.quick_stage.lock() {
+            *guard = QuickStage::List;
+        }
+        if let Some(quick_win) = app_handle.get_webview_window("quick") {
+            if let Ok(quick_gtk) = quick_win.gtk_window() {
+                quick_gtk.hide();
+                let geom = compute_linux_quick_geom(&app_handle, QuickStage::List);
+                let ball_gtk = app_handle
+                    .get_webview_window("ball")
+                    .and_then(|b| b.gtk_window().ok());
+                apply_quick_utility_hints(&quick_gtk, ball_gtk.as_ref());
+                quick_gtk.set_size_request(geom.w, geom.h);
+                quick_gtk.set_default_size(geom.w, geom.h);
+                quick_gtk.resize(geom.w, geom.h);
+                quick_gtk.move_(geom.x, geom.y);
+                let _ = app_handle.emit_to("quick", "ball:quick-reset", ());
+                let _ = app_handle.emit_to("quick", "ball:quick-layout", geom.layout);
+            }
+        }
+        let _ = app_handle.emit_to("ball", "ball:quick-visibility", false);
+        reassert_ball_overlay_linux(&app_handle);
+    });
+}
+
+pub(crate) fn popup_ball_context_menu(app: &AppHandle) {
+    let app_handle = app.clone();
+    run_on_gtk_main(app, move || {
+        let Some(ball) = app_handle.get_webview_window("ball") else {
+            return;
+        };
+        let Ok(ball_gtk) = ball.gtk_window() else {
+            return;
+        };
+        let Some(gdk_win) = ball_gtk.window() else {
+            return;
+        };
+
+        let menu = gtk::Menu::new();
+
+        let item_quick = gtk::MenuItem::with_label("快速复制 Playbook");
+        let app_quick = app_handle.clone();
+        item_quick.connect_activate(move |_| {
+            handle_menu_action(&app_quick, "quick_copy");
+        });
+        menu.append(&item_quick);
+
+        let item_main = gtk::MenuItem::with_label("打开主界面");
+        let app_main = app_handle.clone();
+        item_main.connect_activate(move |_| {
+            handle_menu_action(&app_main, "open_main");
+        });
+        menu.append(&item_main);
+
+        let item_settings = gtk::MenuItem::with_label("设置");
+        let app_settings = app_handle.clone();
+        item_settings.connect_activate(move |_| {
+            handle_menu_action(&app_settings, "open_settings");
+        });
+        menu.append(&item_settings);
+
+        let sep = gtk::SeparatorMenuItem::new();
+        menu.append(&sep);
+
+        let item_hide = gtk::MenuItem::with_label("隐藏悬浮球");
+        let app_hide = app_handle.clone();
+        item_hide.connect_activate(move |_| {
+            handle_menu_action(&app_hide, "hide_ball");
+        });
+        menu.append(&item_hide);
+
+        let menu_gen = MENU_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        menu.connect_selection_done(move |_| {
+            glib::idle_add_local_once(move || {
+                if MENU_GEN.load(Ordering::SeqCst) != menu_gen {
+                    return;
+                }
+                ACTIVE_CONTEXT_MENU.with(|slot| {
+                    if let Some(m) = slot.borrow_mut().take() {
+                        m.detach();
+                    }
+                });
+            });
+        });
+
+        ACTIVE_CONTEXT_MENU.with(|slot| {
+            if let Some(prev) = slot.borrow_mut().take() {
+                prev.popdown();
+                prev.detach();
+            }
+            *slot.borrow_mut() = Some(menu.clone());
+        });
+
+        menu.set_attach_widget(Some(&ball_gtk));
+        menu.show_all();
+        menu.popup_at_rect(
+            &gdk_win,
+            &gdk::Rectangle::new(
+                ORB_INSET_I32,
+                ORB_INSET_I32,
+                ORB_DIAMETER_I32,
+                ORB_DIAMETER_I32,
+            ),
+            gdk::Gravity::SouthWest,
+            gdk::Gravity::NorthWest,
+            None,
+        );
+    });
+}

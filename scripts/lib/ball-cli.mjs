@@ -510,9 +510,13 @@ export function buildBallLinuxDesktopEntry({
   hubUrl = DEFAULT_LOCAL_HUB_URL,
   shortcut = DEFAULT_BALL_SHORTCUT,
   moyuHome,
+  env = null,
 } = {}) {
   const q = (v) => String(v).replace(/"/g, '\\"');
-  const execLine = `env MOYU_HOME="${q(moyuHome || '~/.moyu')}" MOYU_BALL_HUB_URL="${q(hubUrl)}" MOYU_BALL_SHORTCUT="${q(shortcut)}" "${q(binaryPath)}"`;
+  const forceWayland = Boolean(env && String(env.MOYU_FORCE_WAYLAND || '').trim());
+  const hasDisplay = env ? Boolean(String(env.DISPLAY || '').trim()) : true;
+  const gdkBackendPrefix = !forceWayland && hasDisplay ? 'GDK_BACKEND=x11 ' : '';
+  const execLine = `env ${gdkBackendPrefix}MOYU_HOME="${q(moyuHome || '~/.moyu')}" MOYU_BALL_HUB_URL="${q(hubUrl)}" MOYU_BALL_SHORTCUT="${q(shortcut)}" "${q(binaryPath)}"`;
   return `[Desktop Entry]
 Type=Application
 Version=1.0
@@ -661,18 +665,26 @@ export function startBall({
 
   mkdirSync(path.dirname(paths.logFile), { recursive: true });
   mkdirSync(path.dirname(paths.pidFile), { recursive: true });
+  const childEnv = {
+    ...env,
+    MOYU_HOME: paths.moyuHome,
+    MOYU_BALL_HUB_URL: hubUrl,
+    MOYU_BALL_SHORTCUT: effectiveShortcut,
+  };
+  if (
+    platform === 'linux' &&
+    String(env?.DISPLAY || '').trim() &&
+    !String(env?.MOYU_FORCE_WAYLAND || '').trim()
+  ) {
+    childEnv.GDK_BACKEND = 'x11';
+  }
   const logFd = openSync(paths.logFile, 'a');
   let child;
   try {
     child = spawn(bin.binaryPath, [], {
       detached: true,
       stdio: ['ignore', logFd, logFd],
-      env: {
-        ...env,
-        MOYU_HOME: paths.moyuHome,
-        MOYU_BALL_HUB_URL: hubUrl,
-        MOYU_BALL_SHORTCUT: effectiveShortcut,
-      },
+      env: childEnv,
     });
     child.unref();
   } finally {
@@ -879,6 +891,7 @@ export function enableBallAutoStart({
       hubUrl,
       shortcut: effectiveShortcut,
       moyuHome: paths.moyuHome,
+      env,
     });
   }
 
