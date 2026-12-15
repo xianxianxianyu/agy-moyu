@@ -122,9 +122,17 @@ moyu update auto logs                 # 查看 ~/.moyu/logs/updater.log
 
 ## 跨平台桌面伴侣（`moyu`）
 
-原生 Tauri v2 桌面悬浮球 `moyu`（支持 macOS、Windows、Linux）允许你在任意应用前用 `⌥P` / `Alt+P` 或单击悬浮球快速复制 Playbook 节点 Prompt，或双击打开完整控制台。
+`moyu` 是基于 Tauri v2 的跨平台原生桌面端（支持 macOS、Windows 与 Linux），在桌面上以常驻悬浮球形式存在（完整架构与编译说明见 [`packages/moyu-ball/README.md`](packages/moyu-ball/README.md)）：
 
-- 安装、用法与自动更新详情见 [`packages/moyu-ball/README.md`](packages/moyu-ball/README.md)。
+- **无框透明悬浮球**：`38px` 墨玉悬浮球嵌入 `58×58` 全透明画布，隐藏于 `Cmd+Tab`、Dock 与任务栏之外（macOS 使用 `LSUIElement`、`NSWindowLevel` `1000`/`1001` 与 `FullScreenAuxiliary` 保持全屏应用之上；Linux 默认注入 `GDK_BACKEND=x11` 并使用 GTK3 `Dock`/`Utility` 窗口类型与 `popup_at_rect` 菜单；Windows 使用 `skipTaskbar` 与 `alwaysOnTop`）。拖拽可磁吸到屏幕左右边缘。
+- **两段式渐进交互**：单击悬浮球或按 `⌥P` / `Alt+P` 先展开 `248px` Playbook 侧栏（Stage 1）；点击任意 Playbook 后原子展开详情面板（Stage 2，默认 `880×564`，支持拖拽顶栏移动与拖拽外边框/底角缩放且侧栏保持不动）；点击流程图节点直接复制对应 Prompt，悬浮球闪烁绿色 `✓` 并自动收起、恢复此前应用焦点。双击悬浮球或右键「打开主界面」会在独立原生窗口打开完整 `moyu ui`。
+- **零权限安装与自动更新（`desktop-latest`）**：
+  - macOS / Linux 一键零权限安装或修复（无需 `sudo`，安装到 `~/.moyu/ball/`）：
+    ```bash
+    curl -fsSL https://github.com/xianxianxianyu/agy-moyu/releases/download/desktop-latest/install-desktop.sh | sh
+    ```
+  - Windows 可从 [desktop-latest Release](https://github.com/xianxianxianyu/agy-moyu/releases/tag/desktop-latest) 下载 `moyu-windows-x64-setup.exe`，或在任意平台运行 CLI：`moyu ball install`、`moyu ball update`、`moyu ball auto-update on|off`、`moyu ball start|stop|status|enable|disable|build`。
+  - 桌面端内置后台自更新器（启动 20 秒后及每 30 分钟检查 `desktop-latest/desktop-manifest.json`，校验 `SHA-256` 后原子替换用户目录 `~/.moyu/ball/`，Linux `/usr/bin/moyu-desktop` 启动时自动 `exec` 切换到 `~/.moyu/ball/moyu-desktop` 新版本，面板隐藏时自动热重启），同时支持托盘/右键「检查更新」、`#/settings`「检查并更新」与 `moyu update` 定时任务同步更新。
 
 ## CLI 命令速查
 
