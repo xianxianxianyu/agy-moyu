@@ -93,7 +93,7 @@ export function buildCapabilitiesManifest(env = process.env, { repoRoot = DEFAUL
         options: ['--port', '--host', '--vault-root', '--token', '--tailscale', '--service-dir', '--runtime-dir', '--stage-dir', '--dry-run', '--lines', '--json'],
       },
       ball: {
-        description: 'Manage cross-platform Moyu Ball floating companion (Tauri v2 macOS/Windows/Linux)',
+        description: 'Manage cross-platform moyu desktop companion (Tauri v2 macOS/Windows/Linux)',
         subcommands: ['status', 'start', 'stop', 'enable', 'disable', 'build'],
         options: ['--url', '--shortcut', '--service-dir', '--dry-run', '--json'],
       },

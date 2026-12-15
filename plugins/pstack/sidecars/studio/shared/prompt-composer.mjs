@@ -246,7 +246,7 @@ function skHasCleanExample(skillId, skillMap) {
 
 /**
  * Builds a concise, high-signal, paste-ready prompt for a single flowchart node
- * in Moyu Ball quick-copy mode (`?mode=quick`).
+ * in moyu quick-copy mode (`?mode=quick`).
  */
 export function composeQuickNodePrompt(pb, nodeId, { lang = 'zh' } = {}) {
   if (!pb?.graph || !nodeId) return null;

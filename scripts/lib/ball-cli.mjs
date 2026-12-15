@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Moyu Ball multi-platform desktop companion CLI & lifecycle manager (`moyu ball`).
+ * moyu multi-platform desktop companion CLI & lifecycle manager (`moyu ball`).
  *
  * Subcommands:
  *   moyu ball status [--url <hubUrl>] [--service-dir <dir>] [--json]
@@ -19,6 +19,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -33,9 +34,12 @@ import { resolveConfigFilePath } from './remote-forward.mjs';
 import { escapeXml, expandHome } from './service-cli.mjs';
 import { resolveMoyuHome } from './updater-cli.mjs';
 
-export const BALL_LAUNCHD_LABEL = 'com.moyu.ball';
-export const BALL_LINUX_DESKTOP_FILE = 'moyu-ball.desktop';
-export const BALL_WINDOWS_STARTUP_FILE = 'MoyuBall.cmd';
+export const BALL_LAUNCHD_LABEL = 'com.moyu.desktop';
+export const LEGACY_BALL_LAUNCHD_LABEL = 'com.moyu.ball';
+export const BALL_LINUX_DESKTOP_FILE = 'moyu.desktop';
+export const LEGACY_BALL_LINUX_DESKTOP_FILE = 'moyu-ball.desktop';
+export const BALL_WINDOWS_STARTUP_FILE = 'moyu.cmd';
+export const LEGACY_BALL_WINDOWS_STARTUP_FILE = 'MoyuBall.cmd';
 export const DEFAULT_BALL_SHORTCUT = 'Alt+P';
 export const DEFAULT_LOCAL_HUB_URL = 'http://127.0.0.1:3847';
 export const BALL_RELEASE_URL = 'https://github.com/xianxianxianyu/agy-moyu/releases';
@@ -202,43 +206,122 @@ export function resolveBallHubUrl({ explicitUrl = '', env = process.env } = {}) 
   return { hubUrl: DEFAULT_LOCAL_HUB_URL, hubSource: 'local-default' };
 }
 
-function getPlatformBinaryCandidates({ platform = process.platform, ballDir, repoRoot }) {
+function dedupePaths(list) {
+  return Array.from(new Set(list.filter(Boolean)));
+}
+
+function findMatchingAppImages(dir, { excludeLegacy = false, onlyLegacy = false } = {}) {
+  if (!dir || !existsSync(dir)) return [];
+  try {
+    return readdirSync(dir)
+      .filter((name) => {
+        const lower = name.toLowerCase();
+        if (!lower.endsWith('.appimage') || !lower.startsWith('moyu')) return false;
+        const isLegacy = lower.startsWith('moyu-ball');
+        if (excludeLegacy && isLegacy) return false;
+        if (onlyLegacy && !isLegacy) return false;
+        return isRegularFile(path.join(dir, name));
+      })
+      .sort((a, b) => b.localeCompare(a))
+      .map((name) => path.join(dir, name));
+  } catch {
+    return [];
+  }
+}
+
+export function getPlatformBinaryCandidates({
+  platform = process.platform,
+  ballDir,
+  repoRoot,
+  env = process.env,
+  homeDir = '',
+  includeSystemPaths = true,
+}) {
+  const effectiveHome = getEffectiveHomeDir(env, homeDir);
   const releaseDir = path.join(repoRoot, 'packages', 'moyu-ball', 'src-tauri', 'target', 'release');
   if (platform === 'darwin') {
     return {
-      installed: [
+      installed: dedupePaths([
+        path.join(ballDir, 'moyu.app', 'Contents', 'MacOS', 'moyu-desktop'),
+        path.join(ballDir, 'moyu.app', 'Contents', 'MacOS', 'moyu'),
+        path.join(ballDir, 'moyu-desktop'),
+        ...(includeSystemPaths
+          ? [
+              '/Applications/moyu.app/Contents/MacOS/moyu-desktop',
+              '/Applications/moyu.app/Contents/MacOS/moyu',
+              path.join(effectiveHome, 'Applications', 'moyu.app', 'Contents', 'MacOS', 'moyu-desktop'),
+              path.join(effectiveHome, 'Applications', 'moyu.app', 'Contents', 'MacOS', 'moyu'),
+            ]
+          : []),
+        // Legacy MoyuBall fallback paths
         path.join(ballDir, 'MoyuBall.app', 'Contents', 'MacOS', 'moyu-ball'),
         path.join(ballDir, 'Moyu Ball.app', 'Contents', 'MacOS', 'moyu-ball'),
         path.join(ballDir, 'moyu-ball'),
-      ],
-      devBuild: [
+        ...(includeSystemPaths ? ['/Applications/MoyuBall.app/Contents/MacOS/moyu-ball'] : []),
+      ]),
+      devBuild: dedupePaths([
+        path.join(releaseDir, 'bundle', 'macos', 'moyu.app', 'Contents', 'MacOS', 'moyu-desktop'),
+        path.join(releaseDir, 'bundle', 'macos', 'moyu.app', 'Contents', 'MacOS', 'moyu'),
+        path.join(releaseDir, 'moyu-desktop'),
+        // Legacy dev build fallbacks
         path.join(releaseDir, 'bundle', 'macos', 'MoyuBall.app', 'Contents', 'MacOS', 'moyu-ball'),
         path.join(releaseDir, 'bundle', 'macos', 'Moyu Ball.app', 'Contents', 'MacOS', 'moyu-ball'),
         path.join(releaseDir, 'moyu-ball'),
-      ],
+      ]),
     };
   }
   if (platform === 'win32') {
+    const localAppData = String(env?.LOCALAPPDATA || '').trim() || path.join(effectiveHome, 'AppData', 'Local');
+    const programFiles = String(env?.ProgramFiles || '').trim();
     return {
-      installed: [
+      installed: dedupePaths([
+        path.join(ballDir, 'moyu-desktop.exe'),
+        path.join(ballDir, 'moyu.exe'),
+        path.join(localAppData, 'moyu', 'moyu-desktop.exe'),
+        path.join(localAppData, 'moyu', 'moyu.exe'),
+        path.join(localAppData, 'Programs', 'moyu', 'moyu-desktop.exe'),
+        path.join(localAppData, 'Programs', 'moyu', 'moyu.exe'),
+        ...(includeSystemPaths && programFiles
+          ? [
+              path.join(programFiles, 'moyu', 'moyu-desktop.exe'),
+              path.join(programFiles, 'moyu', 'moyu.exe'),
+            ]
+          : []),
+        // Legacy MoyuBall fallback paths
         path.join(ballDir, 'moyu-ball.exe'),
         path.join(ballDir, 'MoyuBall.exe'),
-      ],
-      devBuild: [
+        path.join(localAppData, 'MoyuBall', 'moyu-ball.exe'),
+        path.join(localAppData, 'Programs', 'MoyuBall', 'moyu-ball.exe'),
+      ]),
+      devBuild: dedupePaths([
+        path.join(releaseDir, 'moyu-desktop.exe'),
+        path.join(releaseDir, 'moyu.exe'),
         path.join(releaseDir, 'moyu-ball.exe'),
         path.join(releaseDir, 'MoyuBall.exe'),
-      ],
+      ]),
     };
   }
+  const devAppImageDir = path.join(releaseDir, 'bundle', 'appimage');
   return {
-    installed: [
+    installed: dedupePaths([
+      path.join(ballDir, 'moyu.AppImage'),
+      ...findMatchingAppImages(ballDir, { excludeLegacy: true }),
+      path.join(ballDir, 'moyu-desktop'),
+      ...(includeSystemPaths ? ['/usr/bin/moyu-desktop', '/usr/local/bin/moyu-desktop'] : []),
+      // Legacy MoyuBall fallback paths
       path.join(ballDir, 'moyu-ball.AppImage'),
+      ...findMatchingAppImages(ballDir, { onlyLegacy: true }),
       path.join(ballDir, 'moyu-ball'),
-    ],
-    devBuild: [
-      path.join(releaseDir, 'bundle', 'appimage', 'moyu-ball.AppImage'),
+      ...(includeSystemPaths ? ['/usr/bin/moyu-ball'] : []),
+    ]),
+    devBuild: dedupePaths([
+      path.join(devAppImageDir, 'moyu.AppImage'),
+      ...findMatchingAppImages(devAppImageDir, { excludeLegacy: true }),
+      path.join(releaseDir, 'moyu-desktop'),
+      path.join(devAppImageDir, 'moyu-ball.AppImage'),
+      ...findMatchingAppImages(devAppImageDir, { onlyLegacy: true }),
       path.join(releaseDir, 'moyu-ball'),
-    ],
+    ]),
   };
 }
 
@@ -268,8 +351,16 @@ export function findBallBinary({
     }
   }
 
-  const { ballDir } = resolveBallPaths(env);
-  const candidates = getPlatformBinaryCandidates({ platform, ballDir, repoRoot });
+  const { ballDir, homeDir } = resolveBallPaths(env);
+  const includeSystemPaths = env?.MOYU_BALL_SKIP_SYSTEM_SCAN !== '1';
+  const candidates = getPlatformBinaryCandidates({
+    platform,
+    ballDir,
+    repoRoot,
+    env,
+    homeDir,
+    includeSystemPaths,
+  });
   for (const cand of candidates.installed) {
     if (isRegularFile(cand)) {
       return { installed: true, binaryPath: cand, binarySource: 'installed', expectedDir: ballDir };
@@ -328,6 +419,8 @@ export function getBallAutoStartPaths({
       serviceDir: dir,
       serviceName: BALL_LAUNCHD_LABEL,
       filePath: path.join(dir, `${BALL_LAUNCHD_LABEL}.plist`),
+      legacyServiceName: LEGACY_BALL_LAUNCHD_LABEL,
+      legacyFilePath: path.join(dir, `${LEGACY_BALL_LAUNCHD_LABEL}.plist`),
     };
   }
   if (platform === 'win32') {
@@ -349,6 +442,8 @@ export function getBallAutoStartPaths({
       serviceDir: dir,
       serviceName: BALL_WINDOWS_STARTUP_FILE,
       filePath: path.join(dir, BALL_WINDOWS_STARTUP_FILE),
+      legacyServiceName: LEGACY_BALL_WINDOWS_STARTUP_FILE,
+      legacyFilePath: path.join(dir, LEGACY_BALL_WINDOWS_STARTUP_FILE),
     };
   }
   const dir = serviceDir
@@ -360,6 +455,8 @@ export function getBallAutoStartPaths({
     serviceDir: dir,
     serviceName: BALL_LINUX_DESKTOP_FILE,
     filePath: path.join(dir, BALL_LINUX_DESKTOP_FILE),
+    legacyServiceName: LEGACY_BALL_LINUX_DESKTOP_FILE,
+    legacyFilePath: path.join(dir, LEGACY_BALL_LINUX_DESKTOP_FILE),
   };
 }
 
@@ -419,8 +516,8 @@ export function buildBallLinuxDesktopEntry({
   return `[Desktop Entry]
 Type=Application
 Version=1.0
-Name=Moyu Ball
-Comment=Moyu floating companion for quick Playbook prompts and Moyu Console
+Name=moyu
+Comment=moyu desktop companion for quick Playbook prompts and Moyu Console
 Exec=${execLine}
 Terminal=false
 Categories=Utility;Development;
@@ -480,7 +577,7 @@ export function getBallStatus({
     configuredHubUrl: cfg.hubUrl || null,
     platform,
     releaseUrl: BALL_RELEASE_URL,
-    installHint: `Download prebuilt Moyu Ball from ${BALL_RELEASE_URL} into ${paths.ballDir}, or run \`moyu ball build\`.`,
+    installHint: `Download prebuilt moyu desktop app from ${BALL_RELEASE_URL} into ${paths.ballDir}, or run \`moyu ball build\`.`,
     configPath: paths.configPath,
     pidFile: paths.pidFile,
   };
@@ -533,7 +630,7 @@ export function startBall({
       hubSource,
       expectedDir: bin.expectedDir,
       releaseUrl: BALL_RELEASE_URL,
-      error: `Moyu Ball desktop binary is not installed (checked ${bin.expectedDir}).`,
+      error: `moyu desktop binary is not installed (checked ${bin.expectedDir}).`,
       fix: `Download a prebuilt release from ${BALL_RELEASE_URL} or compile locally with \`moyu ball build\` (requires Rust/Tauri toolchain).`,
     };
   }
@@ -588,7 +685,7 @@ export function startBall({
       installed: true,
       running: false,
       binaryPath: bin.binaryPath,
-      error: 'Failed to spawn Moyu Ball process.',
+      error: 'Failed to spawn moyu desktop process.',
       fix: `Try launching directly: MOYU_BALL_HUB_URL=${hubUrl} "${bin.binaryPath}"`,
     };
   }
@@ -614,6 +711,30 @@ export function startBall({
     binaryPath: bin.binaryPath,
     pidFile: paths.pidFile,
   };
+}
+
+export function parseLegacyBallProcessPids(psOutput, { excludePids = new Set() } = {}) {
+  const pids = [];
+  for (const rawLine of String(psOutput || '').split(/\r?\n/)) {
+    const match = rawLine.match(/^\s*(\d+)\s+(.+?)\s*$/);
+    if (!match) continue;
+    const pid = Number.parseInt(match[1], 10);
+    const args = match[2];
+    if (!Number.isInteger(pid) || pid <= 1 || excludePids.has(pid)) continue;
+
+    const isLegacyMacBundle = /^(?:\/|~\/|\.\.?\/)[^"'\n]*?(?:MoyuBall|Moyu Ball)\.app\/Contents\/MacOS\/moyu-ball(?:\s|$)/.test(
+      args
+    );
+    const firstToken = args.match(/^"([^"]+)"|^'([^']+)'|^(\S+)/);
+    const execPath = firstToken?.[1] || firstToken?.[2] || firstToken?.[3] || '';
+    const execBase = execPath.split(/[\\/]/).pop() || '';
+    const isLegacyBin = execBase === 'moyu-ball' || execBase === 'moyu-ball.AppImage';
+
+    if (isLegacyMacBundle || isLegacyBin) {
+      pids.push(pid);
+    }
+  }
+  return pids;
 }
 
 export async function stopBall({
@@ -645,6 +766,50 @@ export async function stopBall({
     }
   }
 
+  const legacyStoppedPids = [];
+  const isDefaultHome =
+    path.resolve(paths.moyuHome) === path.resolve(path.join(os.homedir(), '.moyu'));
+  if (!env?.MOYU_BALL_BIN && isDefaultHome) {
+    if (platform === 'win32') {
+      for (const exeName of ['moyu-ball.exe', 'MoyuBall.exe']) {
+        spawnSync('taskkill', ['/IM', exeName, '/F'], { encoding: 'utf8', timeout: 3000 });
+      }
+    } else {
+      const psRes = spawnSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8', timeout: 3000 });
+      if (psRes.status === 0 && psRes.stdout) {
+        const excludePids = new Set([process.pid]);
+        if (pid !== null) excludePids.add(pid);
+        const legacyPids = parseLegacyBallProcessPids(psRes.stdout, { excludePids });
+        for (const lpid of legacyPids) {
+          try {
+            process.kill(lpid, 'SIGTERM');
+            legacyStoppedPids.push(lpid);
+          } catch {
+            // ignore
+          }
+        }
+        if (legacyStoppedPids.length > 0) {
+          const deadline = Date.now() + 1500;
+          while (Date.now() < deadline && legacyStoppedPids.some((p) => isPidAlive(p))) {
+            await new Promise((r) => setTimeout(r, 40));
+          }
+          for (const lpid of legacyStoppedPids) {
+            if (isPidAlive(lpid)) {
+              try {
+                process.kill(lpid, 'SIGKILL');
+              } catch {
+                // ignore
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if (legacyStoppedPids.length > 0) {
+    wasRunning = true;
+  }
+
   if (existsSync(paths.pidFile)) {
     try {
       rmSync(paths.pidFile, { force: true });
@@ -661,7 +826,8 @@ export async function stopBall({
     installed: bin.installed,
     running: false,
     wasRunning,
-    stoppedPid: wasRunning ? pid : null,
+    stoppedPid: wasRunning ? (pid ?? legacyStoppedPids[0] ?? null) : null,
+    ...(legacyStoppedPids.length > 0 ? { legacyStoppedPids } : {}),
     pidFile: paths.pidFile,
   };
 }
@@ -684,7 +850,7 @@ export function enableBallAutoStart({
   }
 
   const bin = findBallBinary({ env, platform, repoRoot });
-  const targetBinary = bin.binaryPath || bin.defaultInstallTarget || path.join(paths.ballDir, 'moyu-ball');
+  const targetBinary = bin.binaryPath || bin.defaultInstallTarget || path.join(paths.ballDir, 'moyu-desktop');
   const { hubUrl, hubSource } = resolveBallHubUrl({ explicitUrl: url, env });
   const cfg = readBallConfig(env);
   const effectiveShortcut = String(shortcut || '').trim() || cfg.shortcut || DEFAULT_BALL_SHORTCUT;
@@ -742,6 +908,18 @@ export function enableBallAutoStart({
     }
   }
 
+  // Clean up legacy autostart entries when migrating to moyu
+  if (platform === 'darwin' && !serviceDir && typeof process.getuid === 'function') {
+    const domain = `gui/${process.getuid()}`;
+    if (existsSync(autoStartPaths.legacyFilePath)) {
+      spawnSync('launchctl', ['bootout', domain, autoStartPaths.legacyFilePath], { encoding: 'utf8', timeout: 3000 });
+    }
+    spawnSync('launchctl', ['bootout', `${domain}/${LEGACY_BALL_LAUNCHD_LABEL}`], { encoding: 'utf8', timeout: 3000 });
+  }
+  if (existsSync(autoStartPaths.legacyFilePath)) {
+    rmSync(autoStartPaths.legacyFilePath, { force: true });
+  }
+
   // Only invoke host launchctl when targeting real ~/Library/LaunchAgents (never during isolated --service-dir tests)
   let launchdLoaded = false;
   if (platform === 'darwin' && !serviceDir && bin.installed && typeof process.getuid === 'function') {
@@ -788,26 +966,40 @@ export function disableBallAutoStart({
   const autoStartPaths = getBallAutoStartPaths({ platform, homeDir: paths.homeDir, serviceDir });
 
   if (dryRun) {
+    const exists = existsSync(autoStartPaths.filePath);
+    const legacyExists = existsSync(autoStartPaths.legacyFilePath);
     return {
       ok: true,
       dryRun: true,
       autoStart: false,
       filePath: autoStartPaths.filePath,
+      legacyFilePath: autoStartPaths.legacyFilePath,
       kind: autoStartPaths.kind,
-      exists: existsSync(autoStartPaths.filePath),
+      exists: exists || legacyExists,
+      legacyExists,
     };
   }
 
   if (platform === 'darwin' && !serviceDir && typeof process.getuid === 'function') {
     const domain = `gui/${process.getuid()}`;
     spawnSync('launchctl', ['bootout', domain, autoStartPaths.filePath], { encoding: 'utf8', timeout: 3000 });
+    if (existsSync(autoStartPaths.legacyFilePath)) {
+      spawnSync('launchctl', ['bootout', domain, autoStartPaths.legacyFilePath], { encoding: 'utf8', timeout: 3000 });
+    }
+    spawnSync('launchctl', ['bootout', `${domain}/${LEGACY_BALL_LAUNCHD_LABEL}`], { encoding: 'utf8', timeout: 3000 });
   }
 
-  let removed = false;
+  let primaryRemoved = false;
   if (existsSync(autoStartPaths.filePath)) {
     rmSync(autoStartPaths.filePath, { force: true });
-    removed = true;
+    primaryRemoved = true;
   }
+  let legacyRemoved = false;
+  if (existsSync(autoStartPaths.legacyFilePath)) {
+    rmSync(autoStartPaths.legacyFilePath, { force: true });
+    legacyRemoved = true;
+  }
+  const removed = primaryRemoved || legacyRemoved;
 
   updateBallConfig({ autoStart: false }, { env });
 
@@ -815,6 +1007,7 @@ export function disableBallAutoStart({
     ok: true,
     autoStart: false,
     removed,
+    legacyRemoved,
     filePath: autoStartPaths.filePath,
     kind: autoStartPaths.kind,
   };
@@ -890,7 +1083,7 @@ export function buildBall({
     return {
       ok: false,
       toolchainReady: true,
-      error: `Moyu Ball build failed with exit code ${buildRes.status ?? 1}.`,
+      error: `moyu desktop build failed with exit code ${buildRes.status ?? 1}.`,
       fix: `Inspect Cargo output above, or run \`cd "${appDir}" && npm install && npm run tauri build\`.`,
     };
   }
@@ -899,27 +1092,37 @@ export function buildBall({
   const releaseDir = path.join(appDir, 'src-tauri', 'target', 'release');
   let stagedPath = '';
   if (platform === 'darwin') {
-    const appBundle = path.join(releaseDir, 'bundle', 'macos', 'MoyuBall.app');
-    const rawBin = path.join(releaseDir, 'moyu-ball');
+    const appBundle = path.join(releaseDir, 'bundle', 'macos', 'moyu.app');
+    const rawBin = path.join(releaseDir, 'moyu-desktop');
     if (existsSync(appBundle)) {
-      stagedPath = path.join(paths.ballDir, 'MoyuBall.app');
-      rmSync(stagedPath, { recursive: true, force: true });
-      cpSync(appBundle, stagedPath, { recursive: true });
-      stagedPath = path.join(stagedPath, 'Contents', 'MacOS', 'moyu-ball');
+      const bundleDest = path.join(paths.ballDir, 'moyu.app');
+      rmSync(bundleDest, { recursive: true, force: true });
+      rmSync(path.join(paths.ballDir, 'MoyuBall.app'), { recursive: true, force: true });
+      rmSync(path.join(paths.ballDir, 'Moyu Ball.app'), { recursive: true, force: true });
+      cpSync(appBundle, bundleDest, { recursive: true });
+      const desktopBin = path.join(bundleDest, 'Contents', 'MacOS', 'moyu-desktop');
+      const fallbackBin = path.join(bundleDest, 'Contents', 'MacOS', 'moyu');
+      stagedPath = existsSync(desktopBin) ? desktopBin : fallbackBin;
     } else if (existsSync(rawBin)) {
-      stagedPath = path.join(paths.ballDir, 'moyu-ball');
+      stagedPath = path.join(paths.ballDir, 'moyu-desktop');
       cpSync(rawBin, stagedPath);
     }
   } else if (platform === 'win32') {
-    const exe = path.join(releaseDir, 'moyu-ball.exe');
+    const exe = existsSync(path.join(releaseDir, 'moyu-desktop.exe'))
+      ? path.join(releaseDir, 'moyu-desktop.exe')
+      : path.join(releaseDir, 'moyu.exe');
     if (existsSync(exe)) {
-      stagedPath = path.join(paths.ballDir, 'moyu-ball.exe');
+      stagedPath = path.join(paths.ballDir, path.basename(exe));
       cpSync(exe, stagedPath);
     }
   } else {
-    const rawBin = path.join(releaseDir, 'moyu-ball');
-    if (existsSync(rawBin)) {
-      stagedPath = path.join(paths.ballDir, 'moyu-ball');
+    const appImages = findMatchingAppImages(path.join(releaseDir, 'bundle', 'appimage'), { excludeLegacy: true });
+    const rawBin = path.join(releaseDir, 'moyu-desktop');
+    if (appImages.length > 0) {
+      stagedPath = path.join(paths.ballDir, 'moyu.AppImage');
+      cpSync(appImages[0], stagedPath);
+    } else if (existsSync(rawBin)) {
+      stagedPath = path.join(paths.ballDir, 'moyu-desktop');
       cpSync(rawBin, stagedPath);
     }
   }
@@ -973,7 +1176,7 @@ function parseBallFlags(argv) {
 }
 
 function printBallHelp() {
-  console.log(`moyu ball — Desktop floating-ball companion (Tauri v2 macOS/Windows/Linux)
+  console.log(`moyu ball — moyu desktop companion (Tauri v2 macOS/Windows/Linux)
 
 Usage:
   moyu ball status [--url <hubUrl>] [--service-dir <dir>] [--json]

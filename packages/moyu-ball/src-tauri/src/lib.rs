@@ -533,7 +533,7 @@ fn create_ball_window(app: &AppHandle) -> Option<WebviewWindow> {
         return Some(win);
     }
     let win = WebviewWindowBuilder::new(app, "ball", WebviewUrl::App("ball.html".into()))
-        .title("Moyu Ball")
+        .title("moyu")
         .inner_size(BALL_WIN_SIZE, BALL_WIN_SIZE)
         .resizable(false)
         .decorations(false)
@@ -575,7 +575,7 @@ fn ensure_quick_window(app: &AppHandle) -> Option<WebviewWindow> {
     let parsed_url = Url::parse(&target).ok()?;
 
     let win = WebviewWindowBuilder::new(app, "quick", WebviewUrl::External(parsed_url))
-        .title("Moyu Quick Copy")
+        .title("moyu")
         .inner_size(QUICK_W1, QUICK_H1)
         .resizable(false)
         .decorations(false)
@@ -731,7 +731,7 @@ fn open_main_window(app: &AppHandle, hash_route: Option<&str>) {
     }
 
     if let Ok(win) = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed_url))
-        .title("Moyu Console")
+        .title("moyu")
         .inner_size(MAIN_W_LOGICAL, MAIN_H_LOGICAL)
         .min_inner_size(920.0, 620.0)
         .decorations(true)
@@ -1000,10 +1000,10 @@ pub fn run() {
             let _quick = ensure_quick_window(handle);
 
             let tray_menu = build_app_menu(handle)?;
-            let mut tray_builder = TrayIconBuilder::with_id("moyu-ball-tray")
+            let mut tray_builder = TrayIconBuilder::with_id("moyu-tray")
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
-                .tooltip("Moyu Ball — 单击快速复制 · 右键菜单")
+                .tooltip("moyu — 单击快速复制 · 右键菜单")
                 .on_tray_icon_event(|tray, event| match event {
                     TrayIconEvent::Click {
                         button: MouseButton::Left,
@@ -1037,7 +1037,7 @@ pub fn run() {
                     })
             {
                 eprintln!(
-                    "[moyu-ball] Warning: failed to register global shortcut '{}': {}",
+                    "[moyu] Warning: failed to register global shortcut '{}': {}",
                     shortcut_str, err
                 );
             }
@@ -1045,7 +1045,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building moyu-ball application");
+        .expect("error while building moyu application");
 
     app.run(move |_app_handle, event| match event {
         RunEvent::Exit => {

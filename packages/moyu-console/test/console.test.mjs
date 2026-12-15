@@ -634,7 +634,8 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(settingsSlice, /桌面悬浮球/);
     assert.match(settingsSlice, /id="settings-ball-card"/);
 
-    // No topbar, no Home view, no focus UI, and Moyu Ball is never a left-sidebar nav tab
+    // No topbar, no Home view, no focus UI, and moyu desktop app is never a left-sidebar nav tab
+    assert.doesNotMatch(html, /MoyuBall|Moyu Ball|moyuball/);
     assert.doesNotMatch(html, /id="nav-tab-ball"|data-nav="ball"/);
     assert.doesNotMatch(html, /class="topbar"|id="view-home"|id="home-recent-vaults"|id="home-plugin-grid"|id="home-playbook-strip"/);
     assert.doesNotMatch(html, /id="plugin-focus-pane"|id="focus-detail-stage"|data-nav="focus"|id="nav-tab-focus"/);
@@ -702,6 +703,7 @@ describe("packages/moyu-console local server & API", () => {
     assert.match(appJs, /btn-ball-preview-quick/);
     assert.match(appJs, /预览快选模式/);
     assert.match(appJs, /moyu ball start/);
+    assert.doesNotMatch(appJs, /MoyuBall|Moyu Ball|moyuball/);
   });
 
   it("mounts the REAL interactive pstack Studio under /studio/pstack/ alongside pele and focus plugin APIs", async () => {

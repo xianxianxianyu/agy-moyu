@@ -1,4 +1,4 @@
-name: Release Moyu Ball
+name: Release moyu
 
 on:
   push:
@@ -74,7 +74,7 @@ jobs:
         working-directory: packages/moyu-ball
         run: npm install --no-audit --no-fund
 
-      - name: Build and attach Moyu Ball release artifacts
+      - name: Build and attach moyu release artifacts
         if: startsWith(github.ref, 'refs/tags/ball-v') || inputs.release_tag != ''
         uses: tauri-apps/tauri-action@v0
         env:
@@ -82,13 +82,13 @@ jobs:
         with:
           projectPath: packages/moyu-ball
           tagName: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
-          releaseName: "Moyu Ball ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}"
-          releaseBody: "Cross-platform Moyu Ball floating companion installers for macOS (Apple Silicon & Intel), Windows, and Linux."
+          releaseName: "moyu ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}"
+          releaseBody: "Cross-platform moyu desktop companion installers for macOS (Apple Silicon & Intel), Windows, and Linux."
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
 
-      - name: Build Moyu Ball bundle (workflow_dispatch dry build without tag)
+      - name: Build moyu bundle (workflow_dispatch dry build without tag)
         if: "!startsWith(github.ref, 'refs/tags/ball-v') && inputs.release_tag == ''"
         working-directory: packages/moyu-ball
         run: npx tauri build ${{ matrix.args }}
@@ -97,7 +97,7 @@ jobs:
         if: "!startsWith(github.ref, 'refs/tags/ball-v') && inputs.release_tag == ''"
         uses: actions/upload-artifact@v4
         with:
-          name: moyu-ball-${{ matrix.label }}
+          name: moyu-${{ matrix.label }}
           path: |
             packages/moyu-ball/src-tauri/target/**/release/bundle/dmg/*.dmg
             packages/moyu-ball/src-tauri/target/**/release/bundle/macos/*.tar.gz

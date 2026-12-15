@@ -1,6 +1,6 @@
-# Moyu Ball (Tauri v2 Desktop Companion)
+# moyu (Tauri v2 Desktop App)
 
-Cross-platform floating-ball companion (`macOS`, `Windows`, `Linux`) for **agy-moyu**.
+Cross-platform desktop companion (`macOS`, `Windows`, `Linux`) for **agy-moyu**.
 
 ## Interaction Model
 - **Zero-box transparent orb**: `38px` Obsidian Jewel orb centered in a `58×58` true-transparent canvas (no Dock / `Cmd+Tab` / taskbar entry; stays permanently above fullscreen Spaces on macOS via `LSUIElement`, `ActivationPolicy::Accessory`, `NSWindow` level `1000`, `CanJoinAllSpaces | Stationary | IgnoresCycle | FullScreenAuxiliary`, and `WKWebView` `_setDrawsBackground: NO`).

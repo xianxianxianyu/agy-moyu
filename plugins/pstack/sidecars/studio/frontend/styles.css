@@ -3041,7 +3041,7 @@ a.plaque-chip:hover {
 }
 
 /* ==========================================================================
-   Moyu Ball Quick-Copy Mode (`?mode=quick`, 2-Stage Progressive Cascade)
+   moyu Quick-Copy Mode (`?mode=quick`, 2-Stage Progressive Cascade)
    ========================================================================== */
 
 :root[data-mode="quick"] {

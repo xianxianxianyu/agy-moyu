@@ -8,7 +8,7 @@
  *   moyu service <install|status|restart|logs|uninstall>
  *                                                  Manage 7x24 OS daemon (launchd / systemd) & Tailscale Serve
  *   moyu ball <status|start|stop|enable|disable|build>
- *                                                  Manage cross-platform Moyu Ball desktop floating companion
+ *                                                  Manage cross-platform moyu desktop companion
  *   moyu recall "<query>" [--top 5]                Fast (<100ms) local or remote Hub vault recall
  *   moyu search <query|--objective ...|read ...>   Fast multi-source hourglass search & evidence drill-down
  *   moyu playbook <list|get> [...]                 Self-serving local Playbook catalog & reader (100% offline)
@@ -137,7 +137,7 @@ Commands:
   service <install|status|restart|logs|uninstall> [--port 3847] [--tailscale] [--dry-run] [--json]
                                  Manage 7x24 OS daemon (launchd / systemd) & Tailscale Serve
   ball <status|start|stop|enable|disable|build> [--url <hubUrl>] [--shortcut <key>] [--dry-run] [--json]
-                                 Manage Moyu Ball desktop floating companion (Tauri v2)
+                                 Manage moyu desktop companion (Tauri v2)
   orca setup --bot <name> [...]  Legacy helper to link moyu skills into an Orca bot
   capabilities [--json]          Emit capabilities manifest, default vault root, and provider readiness
   update [--check] [--force]     Check/apply rollback-safe ff-only update (\`moyu update auto <enable|disable|status|logs>\`)

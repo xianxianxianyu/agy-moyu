@@ -929,7 +929,7 @@ test('quick-copy mode (?mode=quick): concise node/playbook prompts, quickCopy SV
   assert.match(appSource, /type:\s*'moyu-ball-copied'/);
 
   const cssSource = readFileSync(join(DEFAULT_PLUGIN_ROOT, 'sidecars/studio/frontend/styles.css'), 'utf-8');
-  const quickCssSlice = cssSource.slice(cssSource.indexOf('Moyu Ball Quick-Copy Mode'));
+  const quickCssSlice = cssSource.slice(cssSource.indexOf('moyu Quick-Copy Mode'));
   assert.match(quickCssSlice, /width:\s*248px;\s*\n\s*height:\s*420px;/);
   assert.match(quickCssSlice, /width:\s*528px;\s*\n\s*height:\s*468px;/);
   assert.match(quickCssSlice, /\.quick-shell\[data-expand-dir="left"\]\s*\{\s*\n\s*flex-direction:\s*row-reverse;/);

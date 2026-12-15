@@ -369,7 +369,7 @@ function printStatusHuman(status) {
   if (status.ball) {
     const b = status.ball;
     const ballState = b.running ? `running (PID ${b.pid})` : b.installed ? 'stopped' : 'not installed';
-    console.log(`  Moyu Ball:   ${ballState} · ${b.shortcut} -> ${b.hubUrl}`);
+    console.log(`  moyu app:    ${ballState} · ${b.shortcut} -> ${b.hubUrl}`);
   }
   console.log(`  Next:        ${status.next}`);
 }

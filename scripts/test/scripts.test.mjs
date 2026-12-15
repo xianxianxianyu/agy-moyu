@@ -19,6 +19,14 @@ import {
   buildBallLaunchAgentPlist,
   buildBallLinuxDesktopEntry,
   buildBallWindowsStartupScript,
+  disableBallAutoStart,
+  enableBallAutoStart,
+  findBallBinary,
+  getPlatformBinaryCandidates,
+  LEGACY_BALL_LAUNCHD_LABEL,
+  LEGACY_BALL_LINUX_DESKTOP_FILE,
+  LEGACY_BALL_WINDOWS_STARTUP_FILE,
+  parseLegacyBallProcessPids,
   resolveBallHubUrl,
 } from '../lib/ball-cli.mjs';
 import {
@@ -2954,33 +2962,37 @@ describe('moyu ball multi-platform companion CLI', () => {
         { hubUrl: 'https://override.ts.net:3847', hubSource: 'flag' }
       );
 
+      assert.equal(BALL_LAUNCHD_LABEL, 'com.moyu.desktop');
       const plist = buildBallLaunchAgentPlist({
-        binaryPath: '/tmp/moyu-ball',
+        binaryPath: '/tmp/moyu-desktop',
         hubUrl: 'https://hub.tail.ts.net:3847',
         shortcut: 'Alt+P',
         moyuHome,
         homeDir: cleanEnv.HOME,
       });
       assert.match(plist, new RegExp(`<string>${BALL_LAUNCHD_LABEL}</string>`));
+      assert.match(plist, /<string>\/tmp\/moyu-desktop<\/string>/);
       assert.match(plist, /<key>MOYU_BALL_HUB_URL<\/key>\s*<string>https:\/\/hub\.tail\.ts\.net:3847<\/string>/);
 
       const desktop = buildBallLinuxDesktopEntry({
-        binaryPath: '/opt/moyu/moyu-ball',
+        binaryPath: '/opt/moyu/moyu-desktop',
         hubUrl: 'http://127.0.0.1:3847',
         shortcut: 'Alt+P',
         moyuHome,
       });
       assert.match(desktop, /\[Desktop Entry\]/);
+      assert.match(desktop, /^Name=moyu$/m);
+      assert.doesNotMatch(desktop, /Name=Moyu Ball/);
       assert.match(desktop, /MOYU_BALL_HUB_URL="http:\/\/127\.0\.0\.1:3847"/);
 
       const winCmd = buildBallWindowsStartupScript({
-        binaryPath: 'C:\\moyu\\moyu-ball.exe',
+        binaryPath: 'C:\\moyu\\moyu-desktop.exe',
         hubUrl: 'http://127.0.0.1:3847',
         shortcut: 'Alt+P',
         moyuHome,
       });
       assert.match(winCmd, /set "MOYU_BALL_HUB_URL=http:\/\/127\.0\.0\.1:3847"/);
-      assert.match(winCmd, /start "" "C:\\moyu\\moyu-ball\.exe"/);
+      assert.match(winCmd, /start "" "C:\\moyu\\moyu-desktop\.exe"/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -3018,6 +3030,7 @@ describe('moyu ball multi-platform companion CLI', () => {
         ...process.env,
         HOME: homeDir,
         MOYU_HOME: moyuHome,
+        MOYU_BALL_SKIP_SYSTEM_SCAN: '1',
       };
       delete baseEnv.MOYU_CONFIG_FILE;
       delete baseEnv.MOYU_BALL_BIN;
@@ -3173,19 +3186,170 @@ describe('moyu ball multi-platform companion CLI', () => {
     }
   });
 
-  it('configures Moyu Ball v2 for true transparency, Accessory policy, fullscreen always-on-top, and 2-stage quick cascade', () => {
+  it('prioritizes moyu desktop binaries across darwin/linux/win32, falls back to legacy names, and cleans legacy autostart/processes', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-desktop-discovery-'));
+    try {
+      const homeDir = path.join(tmp, 'home');
+      const moyuHome = path.join(tmp, 'moyu-home');
+      const ballDir = path.join(moyuHome, 'ball');
+      const localAppData = path.join(tmp, 'localappdata');
+      const fakeRepo = path.join(tmp, 'repo');
+      const svcDir = path.join(tmp, 'autostart');
+      mkdirSync(homeDir, { recursive: true });
+      mkdirSync(ballDir, { recursive: true });
+      mkdirSync(localAppData, { recursive: true });
+      mkdirSync(svcDir, { recursive: true });
+
+      const env = {
+        HOME: homeDir,
+        MOYU_HOME: moyuHome,
+        LOCALAPPDATA: localAppData,
+        MOYU_BALL_SKIP_SYSTEM_SCAN: '1',
+      };
+
+      // darwin candidate priority & fallback
+      const darwinCands = getPlatformBinaryCandidates({
+        platform: 'darwin',
+        ballDir,
+        repoRoot: fakeRepo,
+        env,
+        homeDir,
+        includeSystemPaths: true,
+      });
+      assert.equal(darwinCands.installed[0], path.join(ballDir, 'moyu.app', 'Contents', 'MacOS', 'moyu-desktop'));
+      assert.equal(darwinCands.installed[1], path.join(ballDir, 'moyu.app', 'Contents', 'MacOS', 'moyu'));
+      assert.ok(darwinCands.installed.includes('/Applications/moyu.app/Contents/MacOS/moyu-desktop'));
+      assert.ok(
+        darwinCands.devBuild.includes(path.join(fakeRepo, 'packages', 'moyu-ball', 'src-tauri', 'target', 'release', 'moyu-desktop'))
+      );
+
+      const legacyMacBin = path.join(ballDir, 'MoyuBall.app', 'Contents', 'MacOS', 'moyu-ball');
+      mkdirSync(path.dirname(legacyMacBin), { recursive: true });
+      writeFileSync(legacyMacBin, '#!/bin/sh\n', { mode: 0o755 });
+      assert.equal(findBallBinary({ env, platform: 'darwin', repoRoot: fakeRepo }).binaryPath, legacyMacBin);
+
+      const newMacBin = path.join(ballDir, 'moyu.app', 'Contents', 'MacOS', 'moyu-desktop');
+      mkdirSync(path.dirname(newMacBin), { recursive: true });
+      writeFileSync(newMacBin, '#!/bin/sh\n', { mode: 0o755 });
+      assert.equal(findBallBinary({ env, platform: 'darwin', repoRoot: fakeRepo }).binaryPath, newMacBin);
+
+      // linux candidate priority & versioned AppImage matching
+      const linuxCands = getPlatformBinaryCandidates({
+        platform: 'linux',
+        ballDir,
+        repoRoot: fakeRepo,
+        env,
+        homeDir,
+        includeSystemPaths: true,
+      });
+      assert.equal(linuxCands.installed[0], path.join(ballDir, 'moyu.AppImage'));
+      assert.ok(linuxCands.installed.includes('/usr/bin/moyu-desktop'));
+      assert.ok(
+        linuxCands.devBuild.includes(path.join(fakeRepo, 'packages', 'moyu-ball', 'src-tauri', 'target', 'release', 'moyu-desktop'))
+      );
+
+      const legacyLinuxBin = path.join(ballDir, 'moyu-ball');
+      writeFileSync(legacyLinuxBin, '#!/bin/sh\n', { mode: 0o755 });
+      assert.equal(findBallBinary({ env, platform: 'linux', repoRoot: fakeRepo }).binaryPath, legacyLinuxBin);
+
+      const versionedAppImage = path.join(ballDir, 'moyu_0.1.0_amd64.AppImage');
+      writeFileSync(versionedAppImage, '#!/bin/sh\n', { mode: 0o755 });
+      assert.equal(findBallBinary({ env, platform: 'linux', repoRoot: fakeRepo }).binaryPath, versionedAppImage);
+
+      const primaryAppImage = path.join(ballDir, 'moyu.AppImage');
+      writeFileSync(primaryAppImage, '#!/bin/sh\n', { mode: 0o755 });
+      assert.equal(findBallBinary({ env, platform: 'linux', repoRoot: fakeRepo }).binaryPath, primaryAppImage);
+
+      // win32 candidate priority (%LOCALAPPDATA%\moyu & legacy fallback)
+      const legacyWinExe = path.join(ballDir, 'moyu-ball.exe');
+      writeFileSync(legacyWinExe, 'legacy', 'utf8');
+      assert.equal(findBallBinary({ env, platform: 'win32', repoRoot: fakeRepo }).binaryPath, legacyWinExe);
+
+      const localAppWinExe = path.join(localAppData, 'moyu', 'moyu-desktop.exe');
+      mkdirSync(path.dirname(localAppWinExe), { recursive: true });
+      writeFileSync(localAppWinExe, 'new', 'utf8');
+      assert.equal(findBallBinary({ env, platform: 'win32', repoRoot: fakeRepo }).binaryPath, localAppWinExe);
+
+      const ballDirWinExe = path.join(ballDir, 'moyu-desktop.exe');
+      writeFileSync(ballDirWinExe, 'primary', 'utf8');
+      assert.equal(findBallBinary({ env, platform: 'win32', repoRoot: fakeRepo }).binaryPath, ballDirWinExe);
+
+      // Legacy autostart cleanup across darwin / linux / win32
+      for (const [plat, legacyFile, newFile] of [
+        ['darwin', `${LEGACY_BALL_LAUNCHD_LABEL}.plist`, `${BALL_LAUNCHD_LABEL}.plist`],
+        ['linux', LEGACY_BALL_LINUX_DESKTOP_FILE, BALL_LINUX_DESKTOP_FILE],
+        ['win32', LEGACY_BALL_WINDOWS_STARTUP_FILE, BALL_WINDOWS_STARTUP_FILE],
+      ]) {
+        const legacyPath = path.join(svcDir, legacyFile);
+        const newPath = path.join(svcDir, newFile);
+        writeFileSync(legacyPath, 'legacy-entry', 'utf8');
+        const enabledRes = enableBallAutoStart({
+          serviceDir: svcDir,
+          env,
+          platform: plat,
+          repoRoot: fakeRepo,
+        });
+        assert.equal(enabledRes.ok, true);
+        assert.equal(existsSync(newPath), true);
+        assert.equal(existsSync(legacyPath), false);
+
+        writeFileSync(legacyPath, 'legacy-entry-2', 'utf8');
+        const disabledRes = disableBallAutoStart({
+          serviceDir: svcDir,
+          env,
+          platform: plat,
+        });
+        assert.equal(disabledRes.ok, true);
+        assert.equal(disabledRes.removed, true);
+        assert.equal(disabledRes.legacyRemoved, true);
+        assert.equal(existsSync(newPath), false);
+        assert.equal(existsSync(legacyPath), false);
+      }
+
+      // parseLegacyBallProcessPids matches only real legacy desktop binaries
+      const psSample = [
+        '  101 node /Users/moyu/repo/scripts/agy-moyu.mjs ball stop',
+        '  102 /bin/zsh -c ps -eo pid=,args= | grep moyu-ball',
+        '  103 grep -E MoyuBall.app/Contents/MacOS/moyu-ball',
+        '  201 /Users/moyu/.moyu/ball/MoyuBall.app/Contents/MacOS/moyu-ball',
+        '  202 /Applications/Moyu Ball.app/Contents/MacOS/moyu-ball --flag',
+        '  203 /usr/bin/moyu-ball',
+        '  204 /home/u/.moyu/ball/moyu-ball.AppImage',
+        '  205 /Users/moyu/.moyu/ball/moyu.app/Contents/MacOS/moyu-desktop',
+      ].join('\n');
+      assert.deepEqual(
+        parseLegacyBallProcessPids(psSample, { excludePids: new Set([203]) }),
+        [201, 202, 204]
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('configures moyu desktop v2 for true transparency, Accessory policy, fullscreen always-on-top, and 2-stage quick cascade', () => {
     const tauriDir = path.join(repoRoot, 'packages', 'moyu-ball', 'src-tauri');
     const infoPlist = readFileSync(path.join(tauriDir, 'Info.plist'), 'utf8');
     assert.match(infoPlist, /<key>LSUIElement<\/key>\s*<true\/>/);
+    assert.match(infoPlist, /<key>CFBundleName<\/key>\s*<string>moyu<\/string>/);
+    assert.match(infoPlist, /<key>CFBundleDisplayName<\/key>\s*<string>moyu<\/string>/);
+    assert.doesNotMatch(infoPlist, /CFBundleExecutable/);
 
     const tauriConf = JSON.parse(readFileSync(path.join(tauriDir, 'tauri.conf.json'), 'utf8'));
+    assert.equal(tauriConf.productName, 'moyu');
+    assert.equal(tauriConf.mainBinaryName, 'moyu-desktop');
+    assert.equal(tauriConf.identifier, 'com.moyu.desktop');
     assert.deepEqual(tauriConf.app.windows, []);
     assert.equal(tauriConf.app.macOSPrivateApi, true);
     assert.equal(tauriConf.app.withGlobalTauri, true);
     assert.equal(tauriConf.bundle?.macOS?.infoPlist, 'Info.plist');
 
     const cargoToml = readFileSync(path.join(tauriDir, 'Cargo.toml'), 'utf8');
+    assert.match(cargoToml, /^name\s*=\s*"moyu-desktop"/m);
+    assert.match(cargoToml, /^name\s*=\s*"moyu_desktop_lib"/m);
     assert.match(cargoToml, /objc\s*=\s*"0\.2"/);
+
+    const mainRs = readFileSync(path.join(tauriDir, 'src', 'main.rs'), 'utf8');
+    assert.match(mainRs, /moyu_desktop_lib::run\(\);/);
 
     const capJson = JSON.parse(readFileSync(path.join(tauriDir, 'capabilities', 'default.json'), 'utf8'));
     assert.ok(capJson.permissions.includes('core:window:allow-set-size'));
@@ -3207,12 +3371,22 @@ describe('moyu ball multi-platform companion CLI', () => {
     assert.match(libRs, /ball_prepare_drag/);
     assert.match(libRs, /BLUR_ORB_RACE_MS/);
     assert.doesNotMatch(libRs, /app\.hide\s*\(/);
+    assert.match(libRs, /\.title\("moyu"\)/);
+    assert.match(libRs, /TrayIconBuilder::with_id\("moyu-tray"\)/);
+    assert.doesNotMatch(libRs, /Moyu\s*Ball|moyu-ball/i);
 
     const ballHtml = readFileSync(path.join(repoRoot, 'packages', 'moyu-ball', 'ui', 'ball.html'), 'utf8');
+    assert.match(ballHtml, /<title>moyu<\/title>/);
+    assert.doesNotMatch(ballHtml, /Moyu\s*Ball/i);
     assert.match(ballHtml, /width:\s*58px;\s*\n\s*height:\s*58px;/);
     assert.match(ballHtml, /width:\s*38px;\s*\n\s*height:\s*38px;/);
     assert.match(ballHtml, /ball:copied-pulse/);
     assert.doesNotMatch(ballHtml, /backdrop-filter/i);
     assert.doesNotMatch(ballHtml, /data-tauri-drag-region/);
+
+    const workflow = readFileSync(path.join(repoRoot, '.github', 'workflows', 'release-ball.yml'), 'utf8');
+    assert.match(workflow, /^name:\s*Release moyu$/m);
+    assert.match(workflow, /name:\s*moyu-\$\{\{\s*matrix\.label\s*\}\}/);
+    assert.doesNotMatch(workflow, /Moyu\s*Ball|moyu-ball-\$\{/i);
   });
 });

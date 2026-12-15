@@ -724,7 +724,7 @@ async function handleBallToggle(wantRunning) {
   if (wantRunning && b && !b.installed) {
     state.ballInstallHintVisible = true;
     renderSettingsBallCard();
-    showToast("尚未安装桌面悬浮球，可先点击「预览快选模式 →」体验");
+    showToast("尚未安装 moyu 桌面端，可先点击「预览快选模式 →」体验");
     return;
   }
 
@@ -739,17 +739,17 @@ async function handleBallToggle(wantRunning) {
     state.ballStatus = res;
     if (!res.ok && res.installed === false) {
       state.ballInstallHintVisible = true;
-      showToast("尚未安装桌面壳，请下载预编译包或运行 moyu ball build");
+      showToast("尚未安装 moyu 桌面端，请下载预编译包或运行 moyu ball build");
     } else if (!res.ok) {
       showToast(`操作失败：${res.error || "未知错误"}`);
     } else if (res.running) {
       state.ballInstallHintVisible = false;
-      showToast(`桌面悬浮球已启动（PID ${res.pid}）`);
+      showToast(`moyu 桌面端已启动（PID ${res.pid}）`);
     } else {
-      showToast("桌面悬浮球已停止");
+      showToast("moyu 桌面端已停止");
     }
   } catch (err) {
-    showToast(`悬浮球控制失败：${err.message}`);
+    showToast(`moyu 桌面端控制失败：${err.message}`);
   } finally {
     state.ballBusy = false;
     renderSettingsBallCard();
@@ -768,7 +768,7 @@ function renderSettingsBallCard() {
   if (!el.settingsBallCard) return;
   const b = state.ballStatus;
   if (!b) {
-    el.settingsBallCard.innerHTML = `<div class="muted-text">正在读取桌面悬浮球状态…</div>`;
+    el.settingsBallCard.innerHTML = `<div class="muted-text">正在读取 moyu 桌面端状态…</div>`;
     return;
   }
 
@@ -779,7 +779,7 @@ function renderSettingsBallCard() {
     ? { tone: "ok", label: "运行中" }
     : installed
       ? { tone: "neutral", label: "已停止" }
-      : { tone: "warn", label: "未安装桌面壳" };
+      : { tone: "warn", label: "未安装桌面端" };
 
   const hubUrl = b.hubUrl || window.location.origin;
   const quickTheme = state.theme === "dark" ? "dark" : "light";
@@ -815,7 +815,7 @@ function renderSettingsBallCard() {
       <label class="updater-toggle-label">
         <input id="ball-running-toggle" class="updater-switch-input" type="checkbox"${running ? " checked" : ""}${busy ? " disabled" : ""} />
         <span class="updater-switch-track" aria-hidden="true"></span>
-        <span class="updater-toggle-text">启用桌面悬浮球</span>
+        <span class="updater-toggle-text">启用 moyu 桌面悬浮球</span>
       </label>
 
       <div class="ball-shortcut-wrap">
@@ -827,7 +827,7 @@ function renderSettingsBallCard() {
     ${
       showInstallHint
         ? `<div class="ball-hint-box">
-             <span>尚未检测到本地 Tauri 桌面壳：可前往 <a class="hub-repo-link" href="${escapeHtml(releaseUrl)}" target="_blank" rel="noopener noreferrer">GitHub Releases ↗</a> 下载对应系统安装包，或在终端运行 <code>moyu ball build</code> 本地编译。</span>
+             <span>尚未检测到本地 moyu 桌面端：可前往 <a class="hub-repo-link" href="${escapeHtml(releaseUrl)}" target="_blank" rel="noopener noreferrer">GitHub Releases ↗</a> 下载对应系统安装包，或在终端运行 <code>moyu ball build</code> 本地编译。</span>
              <a class="ball-hint-link" href="${escapeHtml(quickPreviewUrl)}" target="_blank" rel="noopener noreferrer">直接打开快选预览 →</a>
            </div>`
         : ""

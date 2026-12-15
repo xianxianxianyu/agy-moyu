@@ -727,7 +727,7 @@ export async function createConsoleServer(options = {}) {
       return;
     }
 
-    // Moyu Ball desktop companion status, start/stop & config
+    // moyu desktop companion status, start/stop & config
     if (method === "GET" && pathname === "/api/ball/status") {
       const status = getBallStatus({
         env: ballEnv,
