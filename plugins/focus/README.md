@@ -33,16 +33,22 @@ When `/quick-research` is enabled in the composer, Focus Canvas prepends `/potet
 
 ## Installation
 
-Clone this repository into `~/.gemini/config/plugins/focus` or symlink your local checkout.
+Install via `agy-moyu` (recommended):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | sh -s -- --only=focus
+```
+
+Or clone the standalone repository directly into `~/.gemini/config/plugins/focus`:
 
 ```bash
 git clone https://github.com/xianxianxianyu/agy-focus.git ~/.gemini/config/plugins/focus
 ```
 
-To link an existing local checkout instead, create a symlink.
+To link an existing local checkout instead, create a symlink:
 
 ```bash
-ln -s /path/to/agy-focus ~/.gemini/config/plugins/focus
+ln -s /path/to/agy-moyu/plugins/focus ~/.gemini/config/plugins/focus
 ```
 
 Restart Antigravity to load `plugin.json`, `hooks.json`, and the `sidecars/canvas` web UI.

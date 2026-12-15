@@ -23,26 +23,34 @@ Rather than wrapping Cursor instructions in a compatibility shim, every workflow
 | Conversation history, recall & eval verification | Native transcripts (`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`) & `conversation://` links |
 | Capturing learnings & managing context | `/reflect` + `/correct` paired with native **`/learn`** and **`/compact`** |
 | Model & tier configuration | `/setup-pstack` → `~/.gemini/config/rules/pstack-models.md` (`inherit` / `pro` / `flash` / `flash_lite` + live `swarm{action:"models"}`) |
-| Visual Playbook & Skill Composer UI | **`pstack Studio`** Aux Pane sidecar (`sidecars/studio/`): interactive clickable Mermaid flowcharts for all 26 playbooks, WYSIWYG Markdown composer, usage-frequency ranking, and a zero-conflict Settings center (`~/.gemini/config/pstack-studio/`) for custom playbooks, external skill folders, and principles |
+| Visual Playbook & Skill Composer UI | **`pstack Studio`** Aux Pane sidecar (`sidecars/studio/`), also mounted in `moyu ui` (`#/pstack`) and the `moyu` desktop app: interactive clickable `14px` scalable pan/zoom flowcharts for all 26 playbooks, WYSIWYG Markdown composer, usage-frequency ranking, and a zero-conflict Settings center (`~/.gemini/config/pstack-studio/`) for custom playbooks, external skill folders, and principles |
 | Scripts & PR watcher | **Bun**-native (`watch-pr`, `statechart`, `worktree-audit.sh`) |
 
 ## Install
 
-### Global install (recommended)
+### Suite install via `agy-moyu` (recommended)
+
+Install the `moyu` CLI (`moyu playbook list` / `moyu playbook get <name>`) and link `pstack` into `~/.gemini/config/plugins/pstack`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xianxianxianyu/agy-moyu/main/install.sh | sh -s -- --only=pstack
+```
+
+### Global standalone install
 
 Clone directly into Antigravity's global plugins directory:
 
 ```bash
-git clone https://github.com/ahmetdotsh/agy-pstack.git ~/.gemini/config/plugins/pstack
+git clone https://github.com/xianxianxianyu/agy-pstack.git ~/.gemini/config/plugins/pstack
 ```
 
 ### Workspace install (per-repo)
 
 ```bash
-git clone https://github.com/ahmetdotsh/agy-pstack.git .agents/plugins/pstack
+git clone https://github.com/xianxianxianyu/agy-pstack.git .agents/plugins/pstack
 ```
 
-Antigravity discovers the plugin automatically — no restart required. Manage, inspect, or toggle it anytime with **`/plugin`**.
+Antigravity discovers the plugin automatically without restart. Manage, inspect, or toggle it anytime with **`/plugin`**.
 
 ## Get started
 
@@ -57,7 +65,7 @@ Antigravity discovers the plugin automatically — no restart required. Manage, 
 /goal /poteto-mode i'm going to bed. land the stack even if ci flakes. i want everything merged by morning.
 ```
 
-New here? Open **`pstack Studio`** in the Auxiliary Side Pane (`sidecars/studio/`) to browse visual Playbook pipelines, compare close-call skills, and send assembled combos directly into your active conversation — or read the [pstack guide](./docs/guide/README.md) and ask [`/poteto-help`](./skills/poteto-help/SKILL.md).
+New here? Open **`pstack Studio`** in the Auxiliary Side Pane (`sidecars/studio/`), via `moyu ui` (`#/pstack`), or from the `moyu` desktop orb to browse visual Playbook pipelines and send assembled combos into your active conversation. You can also read the [pstack guide](./docs/guide/README.md) or ask [`/poteto-help`](./skills/poteto-help/SKILL.md).
 
 ## What's inside
 
@@ -69,8 +77,8 @@ New here? Open **`pstack Studio`** in the Auxiliary Side Pane (`sidecars/studio/
 | Playbook | Purpose |
 |---|---|
 | [investigation](./skills/poteto-mode/playbooks/investigation.md) | Read-only subsystem or root-cause questions. |
-| [quick research](./skills/poteto-mode/playbooks/quick-research.md) | Thin pointer to `/quick-research`: single-command hourglass search (`ops/quick.py` / `agy-moyu search`), top-3 GitHub auto-verification, and an in-chat dynamic comparison table. |
-| [question graph](./skills/poteto-mode/playbooks/question-graph.md) | Interactive Mermaid question-graph retrieval loop with Pele visual editing, persistent `.research/<slug>/` vaults (`ops/qgraph.py` / `agy-moyu qgraph`), delta search hydration, and edge-node Pivot expansion. |
+| [quick research](./skills/poteto-mode/playbooks/quick-research.md) | Thin pointer to `/quick-research`: single-command hourglass search (`ops/quick.py` / `moyu search`), top-3 GitHub auto-verification, and an in-chat dynamic comparison table. |
+| [question graph](./skills/poteto-mode/playbooks/question-graph.md) | Interactive Mermaid question-graph retrieval loop with Pele visual editing, persistent `~/.moyu/vault/<slug>/` (and `.research/<slug>/`) retrieval vaults (`ops/qgraph.py` / `moyu qgraph`), delta search hydration, and edge-node Pivot expansion. |
 | [topic research](./skills/poteto-mode/playbooks/topic-research.md) | Double-diamond deep research with single-document evidence extraction and dual-track audit (`report.md`). |
 | [html brief](./skills/poteto-mode/playbooks/html-brief.md) | Turn heavy PRDs, feasibility reports, deep research, or option comparisons into a plain-language, zero-dependency interactive HTML decision brief. |
 | [bug fix](./skills/poteto-mode/playbooks/bug-fix.md) | Reproduce a defect on the real surface, binary-search root cause, fix with runtime evidence. |
@@ -138,7 +146,7 @@ New here? Open **`pstack Studio`** in the Auxiliary Side Pane (`sidecars/studio/
 | [`/reflect`](./skills/reflect/SKILL.md) | Mine the current conversation for durable skill edits (pairs with native `/learn`). |
 | [`/correct`](./skills/correct/SKILL.md) | Eliminate recurring agent mistake classes via architecture, types, lints, and tests. |
 | [`/no-prose`](./skills/no-prose/SKILL.md) | Audit agent-facing markdown bloat, encode enforceable rules in code/types/lints/tests, and prune surviving prose by blinded ablation. |
-| [`/quick-research`](./skills/quick-research/SKILL.md) | Single-command hourglass search across Parallel, Exa, GitHub, HN, and optional arXiv (`ops/quick.py` / `agy-moyu search`) with RRF consensus ranking, top-3 GitHub auto-verification, and dynamic comparison tables. |
+| [`/quick-research`](./skills/quick-research/SKILL.md) | Single-command hourglass search across Parallel, Exa, GitHub, HN, and optional arXiv (`ops/quick.py` / `moyu search`) with RRF consensus ranking, top-3 GitHub auto-verification, and dynamic comparison tables. |
 | [`/topic-research-plan`](./skills/topic-research-plan/SKILL.md) | Diamond 1 of deep research: adaptive object anchoring, orthogonal exploration, and 3-bucket Judge outline (`outline.md`). |
 | [`/topic-research`](./skills/topic-research/SKILL.md) | Diamond 2 of deep research: single-document evidence gathering, dual-track audit, and cited `report.md` delivery. |
 
