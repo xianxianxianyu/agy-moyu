@@ -400,13 +400,13 @@ pub(crate) fn configure_quick_window(app: &AppHandle, quick: &WebviewWindow) {
 }
 
 pub(crate) fn reassert_quick_overlay_linux(quick: &WebviewWindow) {
-    let app = quick.app_handle().clone();
+    let app_handle = quick.app_handle().clone();
     let quick_win = quick.clone();
-    run_on_gtk_main(&app, move || {
+    run_on_gtk_main(quick.app_handle(), move || {
         let Ok(quick_gtk) = quick_win.gtk_window() else {
             return;
         };
-        let ball_gtk = app
+        let ball_gtk = app_handle
             .get_webview_window("ball")
             .and_then(|b| b.gtk_window().ok());
         apply_quick_utility_hints(&quick_gtk, ball_gtk.as_ref());
