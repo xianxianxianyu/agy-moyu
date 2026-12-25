@@ -569,6 +569,209 @@ class QuestionGraphTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("moyu brief render", cr_out["next"])
 
+    def test_bilingual_reuse_check_stopword_dampening_and_linked_evidence(self):
+        vault_root = os.path.join(self.tmp.name, "bilingual-vaults")
+        v_mem = os.path.join(vault_root, "agent-memory-vault")
+        v_rl = os.path.join(vault_root, "rl-training-vault")
+        v_new = os.path.join(vault_root, "new-compression-vault")
+
+        # Sibling 1: verified Chinese node linked to an English paper about memory/retrieval/compression
+        _run_qgraph(["sync", "--store", v_mem, "--mermaid", 'flowchart TD\n  Q0(("长程记忆与上下文压缩"))\n'])
+        _run_qgraph([
+            "record", "--store", v_mem, "--id", "Q0",
+            "--gist", "分层检索与上下文压缩显著降低记忆遗忘率。",
+            "--status", "verified", "--evidence", "E01",
+        ])
+        with open(os.path.join(v_mem, "evidence.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "evidence_id": "E01",
+                "canonical_url": "https://arxiv.org/abs/2605.99999",
+                "title": "Hierarchical Memory Retrieval and Context Compaction",
+                "raw_text": "Structured memory retrieval with context compaction reduces forgetting across long trajectories.",
+            }) + "\n")
+
+        # Sibling 2: RL vault sharing only generic domain words ("agent", "llm", "系统", "模型", "优化")
+        _run_qgraph(["sync", "--store", v_rl, "--mermaid", 'flowchart TD\n  Q0(("LLM Agent 系统模型优化方法"))\n'])
+        _run_qgraph([
+            "record", "--store", v_rl, "--id", "Q0",
+            "--gist", "长程 LLM Agent 系统的通用模型奖励优化架构方法。",
+            "--status", "verified", "--evidence", "E01",
+        ])
+        with open(os.path.join(v_rl, "evidence.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "evidence_id": "E01",
+                "canonical_url": "https://arxiv.org/abs/2605.11111",
+                "title": "LLM Agent System Optimization Framework",
+                "raw_text": "Reinforcement learning credit assignment for LLM agent policy optimization.",
+            }) + "\n")
+
+        # Target vault asks in Chinese about memory retrieval & context compression
+        _run_qgraph([
+            "sync", "--store", v_new, "--mermaid",
+            'flowchart TD\n  Q1["长程 Agent 系统如何通过检索与上下文压缩避免记忆遗忘？"] --> Q0(("上下文压缩方案"))\n  Q2["LLM Agent 系统通用优化方法是什么？"] --> Q0\n',
+        ])
+        code, rc = _run_qgraph(["reuse-check", "--store", v_new, "--vault-root", vault_root, "--question-id", "Q1"])
+        self.assertEqual(code, 0)
+        # Must match memory vault AND follow linked E01 English paper
+        ev_urls = {e["canonical_url"] for e in rc["reusable_evidence"]}
+        self.assertIn("https://arxiv.org/abs/2605.99999", ev_urls)
+        # Must NOT false-positive match RL vault that shares only dampened generic words
+        matched_vaults_ev = {e["source_vault"] for e in rc["reusable_evidence"]}
+        self.assertIn("agent-memory-vault", matched_vaults_ev)
+        self.assertNotIn("rl-training-vault", matched_vaults_ev)
+        linked = [e for e in rc["reusable_evidence"] if e["canonical_url"] == "https://arxiv.org/abs/2605.99999"]
+        self.assertTrue(any(e.get("linked_via_question_id") == "Q0" for e in linked))
+
+        # Generic-only query Q2 should NOT match unrelated RL vault at high score
+        code2, rc2 = _run_qgraph(["reuse-check", "--store", v_new, "--vault-root", vault_root, "--question-id", "Q2"])
+        self.assertEqual(code2, 0)
+        self.assertEqual(rc2["summary"]["reusable_questions_count"], 0)
+        self.assertEqual(rc2["summary"]["reusable_evidence_count"], 0)
+
+    def test_plan_rediscover_waves_and_prompt_engine(self):
+        graph = """flowchart TD
+  Q1["前置1：瓶颈在哪？"] --> Q0(("中心：选型方案是什么？"))
+  Q2["前置2：约束是什么？"] --> Q0
+  Q0 --> Q3["下游1：机制对比？"]
+  Q3 --> Q4["下游2：失效边界？"]
+  Q0 -.-> Q5["边缘：未来演进？"]
+"""
+        code, _ = _run_qgraph(["sync", "--store", self.store, "--mermaid", graph])
+        self.assertEqual(code, 0)
+
+        code, plan = _run_qgraph(["plan", "--store", self.store])
+        self.assertEqual(code, 0)
+        self.assertIn("waves", plan)
+        self.assertIn("rediscover_waves", plan)
+        # Standard waves: Q1/Q2 before Q0, Q0 before Q3/Q5, Q3 before Q4
+        flat_std = [nid for w in plan["waves"] for nid in w]
+        self.assertLess(flat_std.index("Q1"), flat_std.index("Q0"))
+        self.assertLess(flat_std.index("Q0"), flat_std.index("Q3"))
+        # Rediscover waves: leaves first (Q3 before Q4), center Q0 strictly LAST
+        rw = plan["rediscover_waves"]
+        self.assertEqual(rw[-1], ["Q0"])
+        flat_rw = [nid for w in rw for nid in w]
+        self.assertLess(flat_rw.index("Q3"), flat_rw.index("Q4"))
+        self.assertLess(flat_rw.index("Q4"), flat_rw.index("Q0"))
+
+        # Leaf rediscover prompt (default allow_sim=False)
+        code, p_leaf = _run_qgraph([
+            "prompt", "--store", self.store, "--node", "Q1",
+            "--mode", "rediscover", "--budget-min", "40",
+        ])
+        self.assertEqual(code, 0)
+        self.assertEqual(p_leaf["node"]["role"], "up")
+        self.assertEqual(p_leaf["node"]["timebox"]["retrieval_min"], 10)
+        self.assertEqual(p_leaf["node"]["timebox"]["analysis_min"], 22)
+        self.assertEqual(p_leaf["node"]["timebox"]["write_freeze_min"], 8)
+        leaf_txt = p_leaf["prompt"]
+        for needle in (
+            "第一性原理",
+            "理论局限",
+            "工程问题",
+            "实验缺陷",
+            "相信问题可解，怀疑每一种解法",
+            "moyu recall",
+            "moyu search",
+            "read_cache/*.json",
+            "禁止再递归派生 4–6 个子代理",
+            "禁止编写玩具 Python 仿真脚本",
+            "moyu qgraph record",
+        ):
+            self.assertIn(needle, leaf_txt)
+
+        # Center rediscover prompt with --allow-sim
+        code, p_center = _run_qgraph([
+            "prompt", "--store", self.store, "--node", "Q0",
+            "--mode", "rediscover", "--allow-sim", "--budget-min", "30",
+        ])
+        self.assertEqual(code, 0)
+        self.assertEqual(p_center["node"]["role"], "center")
+        c_txt = p_center["prompt"]
+        for needle in (
+            "研究重发现任务",
+            "一作",
+            "moyu qgraph index",
+            "moyu search read",
+            "[Synthetic Simulation]",
+            "moyu qgraph check-report",
+            "--mode rediscover",
+        ):
+            self.assertIn(needle, c_txt)
+
+        # --all in --mode fast emits all active nodes ordered by rediscover_waves
+        code, p_all = _run_qgraph(["prompt", "--store", self.store, "--all", "--mode", "fast"])
+        self.assertEqual(code, 0)
+        self.assertEqual(p_all["count"], 6)
+        self.assertEqual(p_all["prompts"][-1]["id"], "Q0")
+
+    def test_upgraded_check_report_grounding_numerics_sim_and_rediscovery_triage(self):
+        _run_qgraph(["sync", "--store", self.store, "--mermaid", 'flowchart TD\n  Q0(("推理框架评估"))\n'])
+        with open(os.path.join(self.store, "evidence.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "evidence_id": "E01",
+                "canonical_url": "https://grounded.example.dev/paper",
+                "url": "https://grounded.example.dev/paper",
+                "title": "Grounded Paper",
+                "raw_text": "Grounded benchmark.",
+            }) + "\n")
+
+        rep = os.path.join(self.store, "report.md")
+        with open(rep, "w", encoding="utf-8") as f:
+            f.write("\n".join([
+                "# 推理框架评估",
+                "",
+                "## 实测对比",
+                "",
+                "该方案将吞吐提升了 45%，但未附来源链接。",
+                "",
+                "某合成仿真脚本测得延迟下降 30%，未做标签隔离。",
+                "",
+                "引用了一个不存在于证据库的链接：https://hallucinated.example.dev/fake。",
+                "",
+                "另一个已知链接：[真实论文](https://grounded.example.dev/paper) 测得 12ms 延迟。",
+                "",
+                "这里只讨论了理论局限，遗漏了另外两个分类。",
+                "",
+            ]))
+
+        # Default mode: ungrounded URL is warning (ok=True, exit 0)
+        code_w, chk_w = _run_qgraph(["check-report", "--store", self.store, "--report", rep, "--mode", "rediscover"])
+        self.assertEqual(code_w, 0)
+        self.assertTrue(chk_w["ok"])
+        self.assertEqual(chk_w["stats"]["ungrounded_urls"], 1)
+        self.assertGreaterEqual(chk_w["stats"]["uncited_numeric_units"], 1)
+        self.assertEqual(chk_w["stats"]["unisolated_simulation_units"], 1)
+        self.assertEqual(chk_w["rediscovery_triage"]["theoretical_limits"], True)
+        self.assertEqual(chk_w["rediscovery_triage"]["engineering_issues"], False)
+        self.assertEqual(chk_w["rediscovery_triage"]["experimental_flaws"], False)
+        self.assertEqual(chk_w["rediscovery_triage"]["covered"], 1)
+
+        # --strict-grounding: ungrounded URL becomes hard error (ok=False, exit 1)
+        code_s, chk_s = _run_qgraph(["check-report", "--store", self.store, "--report", rep, "--strict-grounding", "--mode", "rediscover"])
+        self.assertEqual(code_s, 1)
+        self.assertFalse(chk_s["ok"])
+        self.assertTrue(any("hallucinated.example.dev" in e for e in chk_s["errors"]))
+
+        # Clean isolated report with full 3-way triage passes with 0 errors and 0 warnings
+        clean_rep = os.path.join(self.store, "clean.md")
+        with open(clean_rep, "w", encoding="utf-8") as f:
+            f.write("\n".join([
+                "# 推理框架评估",
+                "",
+                "## 综合结论",
+                "",
+                "基于 [真实论文](https://grounded.example.dev/paper)，吞吐提升 45%。",
+                "合成仿真结果 [Synthetic Simulation] 显示理论极限下延迟约 12ms。",
+                "该结论分别归因于理论局限、工程问题与实验缺陷三个维度。",
+                "",
+            ]))
+        code_c, chk_c = _run_qgraph(["check-report", "--store", self.store, "--report", clean_rep, "--strict-grounding", "--mode", "rediscover"])
+        self.assertEqual(code_c, 0, f"Unexpected errors: {chk_c}")
+        self.assertEqual(chk_c["errors"], [])
+        self.assertEqual(chk_c["warnings"], [])
+        self.assertEqual(chk_c["rediscovery_triage"]["covered"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -110,6 +110,50 @@ GENERIC_STOPWORDS = frozenset({
     "什么", "如何", "怎么", "为什么", "是否", "哪些", "哪个", "问题", "核心", "前置", "衍生", "以及", "还是",
 })
 
+DOMAIN_DAMPEN_TOKENS = frozenset({
+    "agent", "agents", "llm", "llms", "ai", "system", "systems", "method", "methods",
+    "model", "models", "framework", "approach", "architecture", "mechanism", "optimization",
+    "长程", "系统", "问题", "方法", "模型", "架构", "机制", "优化", "方案", "策略", "技术",
+    "研究", "设计", "实现", "智能", "智能体", "框架", "流程", "任务", "场景", "通用",
+})
+
+BILINGUAL_CONCEPT_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("memory", ("记忆", "memory", "episodic", "working memory", "long-term memory")),
+    ("retrieval", ("检索", "召回", "retrieval", "retriever", "rag", "bm25")),
+    ("compression", ("压缩", "compaction", "compression", "condensation", "summarization", "eviction")),
+    ("credit_assignment", ("信用分配", "credit assignment", "process reward", "prm", "advantage")),
+    ("reward", ("奖励", "reward", "rlhf", "grpo", "ppo", "reinforcement learning", "强化学习")),
+    ("multi_agent", ("多智能体", "多agent", "multi-agent", "multiagent", "swarm", "subagent", "子代理")),
+    ("continual", ("演化", "持续学习", "自进化", "continual learning", "self-evolving", "lifelong", "evolution")),
+    ("tool", ("工具", "tool", "tools", "mcp", "cli", "function calling")),
+    ("cache", ("缓存", "cache", "caching", "kv cache", "prefix cache", "radixattention", "pagedattention")),
+    ("sandbox", ("沙盒", "沙箱", "sandbox", "isolation", "container")),
+    ("hallucination", ("幻觉", "hallucination", "fabrication", "grounding", "失真")),
+    ("reasoning", ("推理", "reasoning", "inference", "decoding", "cot")),
+    ("planning", ("规划", "planning", "planner", "decomposition", "问题树", "question graph")),
+    ("context", ("上下文", "context", "context window", "long-context", "context rot")),
+    ("skill", ("技能", "skill", "skills", "playbook", "procedural")),
+    ("benchmark", ("评测", "基准", "benchmark", "evaluation", "eval", "metric")),
+    ("security", ("安全", "注入", "security", "prompt injection", "attack", "vulnerability")),
+    ("distillation", ("蒸馏", "distillation", "distill", "teacher-student")),
+    ("routing", ("路由", "routing", "router", "dispatch", "调度")),
+)
+
+NO_CITE_SECTION_RE = re.compile(r"方法|花费|附录|method|cost|appendix|run metrics", re.I)
+PROSE_URL_RE = re.compile(r"https?://[^\s<>()\[\]{}\"'`“”‘’、，。；（）]+", re.I)
+QUANT_METRIC_RE = re.compile(
+    r"(?:\b\d+(?:\.\d+)?\s*%|\b\d+(?:\.\d+)?\s*(?:x|×|倍)\b|\b\d+(?:\.\d+)?\s*(?:ms|μs|us|ns|秒|tokens?|tok/s|tps|qps|gb|mb|tb)\b)",
+    re.I,
+)
+SIM_CLAIM_RE = re.compile(
+    r"(?:合成仿真|模拟实验|toy simulation|synthetic experiment|synthetic simulation|monte carlo script|python\s*模拟|脚本模拟)",
+    re.I,
+)
+SIM_LABEL_RE = re.compile(r"\[Synthetic Simulation\]", re.I)
+TRIAGE_THEORY_RE = re.compile(r"理论局限|theoretical limit|information[- ]theoretic|fundamental bound", re.I)
+TRIAGE_ENG_RE = re.compile(r"工程问题|工程约束|engineering issue|engineering bottleneck|implementation bug|systems? bottleneck", re.I)
+TRIAGE_EXP_RE = re.compile(r"实验缺陷|实验局限|experimental flaw|evaluation flaw|benchmark gap|confound|methodology flaw", re.I)
+
 
 def now_iso() -> str:
     return dt.datetime.now().astimezone().isoformat(timespec="seconds")
@@ -650,6 +694,72 @@ def topological_order(parsed: dict, roles: dict[str, str]) -> list[str]:
     return result
 
 
+def _wave_sort_ids(adj: dict[str, list[str]], in_deg: dict[str, int], ids: list[str], roles: dict[str, str], order_idx: dict[str, int]) -> list[list[str]]:
+    """Level-by-level topological wave grouping over `ids` (cycle-safe)."""
+    if not ids:
+        return []
+    remaining = set(ids)
+    cur_in = {nid: in_deg.get(nid, 0) for nid in ids}
+    waves: list[list[str]] = []
+    while remaining:
+        ready = sorted(
+            [nid for nid in remaining if cur_in[nid] <= 0],
+            key=lambda nid: (ROLE_ORDER.get(roles.get(nid, "down"), 2), order_idx.get(nid, 0), nid),
+        )
+        if not ready:
+            pick = min(
+                remaining,
+                key=lambda nid: (ROLE_ORDER.get(roles.get(nid, "down"), 2), cur_in[nid], order_idx.get(nid, 0), nid),
+            )
+            ready = [pick]
+        waves.append(ready)
+        for u in ready:
+            remaining.remove(u)
+            for v in adj.get(u, []):
+                if v in remaining:
+                    cur_in[v] -= 1
+    return waves
+
+
+def compute_execution_waves(parsed: dict, roles: dict[str, str], target_ids: list[str]) -> tuple[list[list[str]], list[list[str]]]:
+    """Return `(waves, rediscover_waves)` for parallel DAG scheduling.
+
+    - `waves`: standard topological level waves over `target_ids`.
+    - `rediscover_waves`: upstream + downstream + fringe leaves first (respecting leaf dependencies),
+      with `center` synthesis node(s) scheduled LAST as First-Author synthesis wave.
+    """
+    if not target_ids:
+        return [], []
+    order_idx = {n["id"]: i for i, n in enumerate(parsed["nodes"])}
+    target_set = set(target_ids)
+
+    def build_subgraph(node_set: set[str]):
+        adj: dict[str, list[str]] = {nid: [] for nid in node_set}
+        in_deg: dict[str, int] = {nid: 0 for nid in node_set}
+        seen: set[tuple[str, str]] = set()
+        for e in parsed["edges"]:
+            u, v = e["from"], e["to"]
+            if u in node_set and v in node_set and u != v and (u, v) not in seen:
+                seen.add((u, v))
+                adj[u].append(v)
+                in_deg[v] += 1
+        return adj, in_deg
+
+    full_adj, full_in = build_subgraph(target_set)
+    waves = _wave_sort_ids(full_adj, full_in, list(target_ids), roles, order_idx)
+
+    centers = sorted(
+        [nid for nid in target_ids if roles.get(nid) == "center"],
+        key=lambda nid: (order_idx.get(nid, 0), nid),
+    )
+    leaves = [nid for nid in target_ids if roles.get(nid) != "center"]
+    leaf_adj, leaf_in = build_subgraph(set(leaves))
+    rediscover_waves = _wave_sort_ids(leaf_adj, leaf_in, leaves, roles, order_idx)
+    if centers:
+        rediscover_waves.append(centers)
+    return waves, rediscover_waves
+
+
 def find_body_insertion_index(lines: list[str], header_idx: int) -> int:
     idx = len(lines)
     while idx > header_idx + 1 and not lines[idx - 1].strip():
@@ -1109,26 +1219,242 @@ def cmd_plan(a) -> dict:
                 "quick_hint": f'ops/quick.py --objective "{question}" --save-store "{store_dir}" --question-id {nid}',
             })
 
+    target_ids = [t["id"] for t in targets]
+    waves, rediscover_waves = compute_execution_waves(parsed, roles, target_ids)
+
     store_ref = _fmt_cli_path(store_dir)
     pending_targets = [t for t in targets if t["status"] == "draft" or t["id"] not in hydrated_ids]
     if pending_targets:
-        first = pending_targets[0]
-        safe_q = str(first["question"]).replace('"', '\\"')
+        first_wave = rediscover_waves[0] if rediscover_waves else [pending_targets[0]["id"]]
+        first_id = first_wave[0]
+        first_obj = next((t for t in targets if t["id"] == first_id), pending_targets[0])
+        safe_q = str(first_obj["question"]).replace('"', '\\"')
         next_hint = (
-            f'Search next node {first["id"]}: moyu search --objective "{safe_q}" '
-            f'--queries "<en_q1>" "<en_q2>" --save-store {store_ref} --question-id {first["id"]}'
+            f"Run rediscovery leaf wave {first_wave} via `moyu qgraph prompt --store {store_ref} --node {first_id} --mode rediscover` "
+            f'or search directly: moyu search --objective "{safe_q}" --queries "<en_q1>" "<en_q2>" --save-store {store_ref} --question-id {first_id}'
         )
     else:
-        next_hint = f"All nodes hydrated. Emit vault index: moyu qgraph index --store {store_ref}"
+        next_hint = f"All nodes hydrated. Emit vault index or synthesize report: moyu qgraph prompt --store {store_ref} --mode rediscover"
 
     return {
         "store": store_dir,
         "topo_order": topo,
+        "waves": waves,
+        "rediscover_waves": rediscover_waves,
         "hydrated_ids": hydrated_ids,
         "pending_count": len(pending_targets),
         "pivot_node": parsed.get("pivot"),
         "targets": targets,
         "next": next_hint,
+    }
+
+
+def _render_node_prompt(
+    *,
+    store_dir: str,
+    node_id: str,
+    question: str,
+    role: str,
+    mode: str,
+    budget_min: int,
+    allow_sim: bool,
+    sibling_ids: list[str],
+    incoming: list[dict],
+    outgoing: list[dict],
+) -> tuple[str, dict]:
+    store_ref = _fmt_cli_path(store_dir)
+    safe_q = str(question).replace('"', '\\"')
+    retrieval_min = max(2, round(budget_min * 0.25))
+    analysis_min = max(2, round(budget_min * 0.55))
+    write_min = max(1, budget_min - retrieval_min - analysis_min)
+    timebox = {
+        "budget_min": budget_min,
+        "retrieval_min": retrieval_min,
+        "analysis_min": analysis_min,
+        "write_freeze_min": write_min,
+    }
+    rel_up = ", ".join(f"{e['from']}({e['relation'] or '前置'})" for e in incoming) or "无"
+    rel_dn = ", ".join(f"{e['to']}({e['relation'] or '下游'})" for e in outgoing) or "无"
+    node_md_path = os.path.join(store_dir, "nodes", f"{node_id}.md")
+    report_md_path = os.path.join(store_dir, REPORT_FILE)
+
+    sim_rule = (
+        "- **仿真隔离要求（已开启 `--allow-sim`）**：仅在数学/算法机制无法仅靠文献裁决时允许编写轻量验证脚本；"
+        "所有脚本产出数字必须显式标注 `[Synthetic Simulation]`，与一手论文实测 `[Empirical Paper]` 严格隔离。"
+        if allow_sim
+        else "- **仿真禁令（默认关闭 `--allow-sim`）**：禁止编写玩具 Python 仿真脚本替代真实文献核证；聚焦一手论文、开源代码与实测基准。"
+    )
+
+    if role == "center":
+        sib_str = ", ".join(sibling_ids) if sibling_ids else "（无子节点）"
+        if mode == "fast":
+            prompt = "\n".join([
+                f"# Center Synthesis Prompt ({node_id} · fast)",
+                f"核心问题：{question}",
+                f"上游输入：{rel_up} ｜ 下游分支：{rel_dn}",
+                "",
+                "## 执行契约",
+                f"1. 先运行 `moyu qgraph index --store {store_ref}`，通读 `{os.path.join(store_dir, 'nodes', '*.md')}`。",
+                f"2. 按需运行 `moyu search read --store {store_ref} --question-id <Q#> --goal \"<focus>\"` 提取原文证据，禁止重跑已水合子节点（{sib_str}）的全量检索。",
+                f"3. 编译最终报告 `{report_md_path}`（结论先行、动态对比表、正文禁泄 Q#/E#），然后运行：",
+                f"   `moyu qgraph check-report --store {store_ref} --report {_fmt_cli_path(report_md_path)}`",
+                f"4. 回写核心结论：`moyu qgraph record --store {store_ref} --id {node_id} --gist '<=120字结论' --status verified --evidence E...`",
+            ])
+        else:
+            prompt = "\n".join([
+                f"# First-Author Rediscovery Synthesis ({node_id} · rediscover)",
+                f"这是一个研究重发现任务：假设刚刚有人发表了一篇突破性论文，探讨「{question}」。",
+                "你是这篇论文的一作，拥有完整的研究自主权。请从第一性原理出发，结合已有文献建立系统性理论；"
+                "严格区分「理论局限」「工程问题」和「实验缺陷」；相信问题可解，怀疑每一种解法。",
+                "",
+                f"## DAG 位置与时间盒（总预算 {budget_min}m：读库/补缺 {retrieval_min}m / 综合建模 {analysis_min}m / 硬冻结成稿 {write_min}m）",
+                f"- 中心问题：{node_id} — {question}",
+                f"- 上游前置：{rel_up}",
+                f"- 下游衍生：{rel_dn}",
+                f"- 已分工子节点：{sib_str}",
+                "",
+                "## 硬性检索与防重复规则",
+                f"1. **先读共享树索引**：第一步运行 `moyu qgraph index --store {store_ref}` 并读取 `{os.path.join(store_dir, 'nodes', '*.md')}`。",
+                f"2. **零网络深挖证据**：需要精确数字或原话时运行 `moyu search read --store {store_ref} --question-id <Q#> --goal \"<focus>\"`。"
+                f"严禁重新对子节点（{sib_str}）执行全量文献检索；仅在明确标注的证据空白处补查 1–2 次 `moyu search --save-store {store_ref} --question-id {node_id}`。",
+                "3. **严禁裸扫缓存文件**：禁止对 `~/.cache/topic-research/read_cache` 执行 `ls`/`glob`；需要查历史缓存请用 `moyu recall` 或 `moyu cache search`。",
+                "4. **扇出上限**：最多派 0–1 个专项核查辅助代理，禁止再递归分裂 4–6 个子代理。",
+                sim_rule,
+                "",
+                "## 交付与校验门禁",
+                f"1. 沿因果拓扑流写出 `{report_md_path}`，必须包含：",
+                "   - 核心结论与第一性原理问题定义；",
+                "   - 严格三分类审计：**理论局限** / **工程问题** / **实验缺陷**；",
+                "   - 动态高差异对比表（禁用固定 `What | Why | How | Result` 列头）；",
+                "   - 每条量化数据绑定 `evidence.jsonl` 中真实可点击 URL（或显式标注 `[Synthetic Simulation]`）；",
+                "   - 正文零内部 `Q#/E#` ID 泄漏。",
+                f"2. 运行门禁直到通过：`moyu qgraph check-report --store {store_ref} --report {_fmt_cli_path(report_md_path)} --mode rediscover`",
+                f"3. 回写中心节点：`moyu qgraph record --store {store_ref} --id {node_id} --gist '<=120字核心结论' --status verified --evidence E...`",
+                f"4. 按需渲染 HTML 简报：`moyu brief render --input {_fmt_cli_path(report_md_path)} --store {store_ref} --target standalone --out <brief.html>`",
+            ])
+        return prompt, timebox
+
+    # Leaf / Up / Down / Fringe Investigator prompt
+    if mode == "fast":
+        prompt = "\n".join([
+            f"# Node Investigator Prompt ({node_id} · {role} · fast)",
+            f"子问题：{question}",
+            f"上游：{rel_up} ｜ 下游：{rel_dn}",
+            "",
+            "## 执行契约",
+            f'1. `moyu recall "{safe_q}"`（查本地 vault + `read_cache/index.jsonl`，禁止 `ls`/`glob` 原始缓存目录）。',
+            f'2. 若不足，运行 `moyu search --objective "{safe_q}" --queries "<en_q1>" "<en_q2>" --sources web,github,hn,arxiv --save-store {store_ref} --question-id {node_id}`。',
+            "3. 禁止递归分裂多个子代理（最多 0–1 个）。" + (" 如运行仿真须标 `[Synthetic Simulation]`。" if allow_sim else " 禁止写玩具仿真脚本。"),
+            f"4. 写入简明结论到 `{node_md_path}` 并调用 `moyu qgraph record --store {store_ref} --id {node_id} --gist '<=120字核心结论' --status verified --evidence E...`。",
+        ])
+    else:
+        prompt = "\n".join([
+            f"# Leaf Investigator Prompt ({node_id} · {role} · rediscover)",
+            f"你负责问题树中的独立研究分支 **{node_id}**（角色：`{role}`）：「{question}」。",
+            "请以第一性原理拆解该问题，严格区分「理论局限」「工程问题」和「实验缺陷」，并保持批判性视角（**相信问题可解，怀疑每一种解法**）。",
+            "",
+            f"## DAG 上下文与时间盒（总预算 {budget_min}m：检索 {retrieval_min}m / 批判分析 {analysis_min}m / 最后硬冻结写盘 {write_min}m）",
+            f"- 上游依赖：{rel_up}",
+            f"- 下游去向：{rel_dn}",
+            "",
+            "## 硬性检索与防爆炸契约",
+            f'1. **Step 1（<100ms 复用本地知识与纸面缓存）**：先运行 `moyu recall "{safe_q}"`（已同时覆盖 `~/.moyu/vault` 与 `read_cache/index.jsonl`）。'
+            "如查指定论文可运行 `moyu cache search \"<arxiv_id or keyword>\"`；**严禁对 `read_cache/*.json` 执行 `ls`/`glob` 扫描！**",
+            f'2. **Step 2（共享取证落盘）**：通过 `moyu search --objective "{safe_q}" --queries "<en_q1>" "<en_q2>" "<en_q3>" --sources web,github,hn,arxiv --save-store {store_ref} --question-id {node_id}` 检索并写回共享 `evidence.jsonl`（按需加 `--reuse-first` / `--fetch-fulltext`）；禁止绕过共享库裸调外部 `search_web`。',
+            "3. **扇出上限**：当前节点本身已是并行问题树的一个分支——**禁止再递归派生 4–6 个子代理**（最多 0–1 个定向辅助代理）。",
+            sim_rule,
+            f"4. **硬冻结收束（最后 {write_min} 分钟立即停搜写盘）**：",
+            f"   - 将本节点批判性分析写入 `{node_md_path}`（包含：核心结论、第一性原理机制、`理论局限 / 工程问题 / 实验缺陷` 三分类、关键证据 URL 及待解分歧）。",
+            f"   - 执行 `moyu qgraph record --store {store_ref} --id {node_id} --gist '<=120字核心结论' --status verified --evidence E...`（可选 `--discover` 挂载边缘问题）。",
+        ])
+    return prompt, timebox
+
+
+def cmd_prompt(a) -> dict:
+    store_dir = resolve_store_dir(a.store)
+    _, parsed, rows = read_graph_and_nodes(store_dir)
+    by_id = {r["id"]: r for r in rows if r.get("id") and not r.get("removed")}
+    roles = {nid: by_id[nid]["role"] for nid in by_id if by_id[nid].get("role") in VALID_ROLES}
+    if len(roles) < len(parsed["nodes"]):
+        roles = infer_node_roles(parsed, prior_roles=roles)
+
+    active_ids = [n["id"] for n in parsed["nodes"]]
+    _, rediscover_waves = compute_execution_waves(parsed, roles, active_ids)
+    flat_order = [nid for wave in rediscover_waves for nid in wave]
+
+    incoming_map: dict[str, list[dict]] = {nid: [] for nid in active_ids}
+    outgoing_map: dict[str, list[dict]] = {nid: [] for nid in active_ids}
+    for e in parsed["edges"]:
+        if e["from"] in outgoing_map and e["to"] in incoming_map:
+            outgoing_map[e["from"]].append({"to": e["to"], "relation": e["label"], "dashed": e["dashed"]})
+            incoming_map[e["to"]].append({"from": e["from"], "relation": e["label"], "dashed": e["dashed"]})
+
+    node_arg = (a.node or "").strip()
+    if node_arg:
+        if node_arg not in parsed["node_map"]:
+            raise core.Fail(
+                f"question node {node_arg!r} not found in {GRAPH_FILE}",
+                hint=f"available nodes: {active_ids}",
+            )
+        selected_ids = [node_arg]
+    else:
+        selected_ids = flat_order
+
+    mode = a.mode or "rediscover"
+    budget_min = max(5, int(a.budget_min))
+    allow_sim = bool(a.allow_sim)
+
+    prompts: list[dict] = []
+    for nid in selected_ids:
+        rec = by_id.get(nid) or {}
+        question = rec.get("question") or parsed["node_map"][nid]["question"]
+        role = roles.get(nid, "down")
+        siblings = [x for x in active_ids if x != nid]
+        text, timebox = _render_node_prompt(
+            store_dir=store_dir,
+            node_id=nid,
+            question=question,
+            role=role,
+            mode=mode,
+            budget_min=budget_min,
+            allow_sim=allow_sim,
+            sibling_ids=siblings,
+            incoming=incoming_map.get(nid, []),
+            outgoing=outgoing_map.get(nid, []),
+        )
+        prompts.append({
+            "id": nid,
+            "role": role,
+            "question": question,
+            "status": rec.get("status", "draft"),
+            "mode": mode,
+            "allow_sim": allow_sim,
+            "timebox": timebox,
+            "prompt": text,
+        })
+
+    store_ref = _fmt_cli_path(store_dir)
+    if node_arg:
+        return {
+            "store": store_dir,
+            "mode": mode,
+            "allow_sim": allow_sim,
+            "budget_min": budget_min,
+            "rediscover_waves": rediscover_waves,
+            "node": prompts[0],
+            "prompt": prompts[0]["prompt"],
+            "next": f"Execute prompt above, then record results with `moyu qgraph record --store {store_ref} --id {node_arg} ...`.",
+        }
+
+    return {
+        "store": store_dir,
+        "mode": mode,
+        "allow_sim": allow_sim,
+        "budget_min": budget_min,
+        "rediscover_waves": rediscover_waves,
+        "count": len(prompts),
+        "prompts": prompts,
+        "next": f"Run leaf waves in parallel first, then center synthesis last; gate report with `moyu qgraph check-report --store {store_ref} --mode {mode}`.",
     }
 
 
@@ -1496,7 +1822,130 @@ def _concept_tokens(text: str) -> set[str]:
     return tokens
 
 
-def check_report(store_dir: str, report_path: str) -> dict:
+def _bilingual_concept_tokens(text: str) -> tuple[set[str], set[str]]:
+    """Split text into `(specific_tokens, dampened_tokens)` with CN<->EN concept canonicalization."""
+    raw = str(text or "")
+    raw_lower = raw.lower()
+    specific: set[str] = set()
+    dampened: set[str] = set()
+
+    for concept, triggers in BILINGUAL_CONCEPT_MAP:
+        for trig in triggers:
+            if trig in raw_lower:
+                specific.add(f"c:{concept}")
+                break
+
+    # Mask generic CJK domain phrases before bigramming so boundary bigrams (e.g. 通用+优化 -> 用优) do not leak
+    masked_cjk = raw
+    cjk_dampen_phrases = sorted(
+        (t for t in (DOMAIN_DAMPEN_TOKENS | GENERIC_STOPWORDS) if CJK_RUN_RE.search(t)),
+        key=len,
+        reverse=True,
+    )
+    for phrase in cjk_dampen_phrases:
+        if phrase in masked_cjk:
+            dampened.add(phrase)
+            masked_cjk = masked_cjk.replace(phrase, " ")
+
+    for tok in _concept_tokens(masked_cjk):
+        if tok in DOMAIN_DAMPEN_TOKENS:
+            dampened.add(tok)
+        else:
+            specific.add(tok)
+
+    return specific, dampened
+
+
+def _load_grounded_url_sets(store_dir: str) -> tuple[set[str], set[str], int]:
+    """Return `(canonical_urls, url_keys, evidence_count)` from `<store>/evidence.jsonl`."""
+    ev_path = os.path.join(store_dir, EVIDENCE_FILE)
+    if not os.path.isfile(ev_path):
+        return set(), set(), 0
+    rows = read_jsonl(ev_path)
+    canon_urls: set[str] = set()
+    url_keys: set[str] = set()
+    for rec in rows:
+        for fld in ("canonical_url", "url"):
+            val = str(rec.get(fld) or "").strip()
+            if val:
+                canon_urls.add(core.canon_url(val).lower())
+                url_keys.add(core.url_id(val))
+        k = str(rec.get("key") or "").strip()
+        if k:
+            url_keys.add(k)
+        links = rec.get("links") if isinstance(rec.get("links"), dict) else {}
+        for lval in links.values():
+            vals = lval if isinstance(lval, list) else [lval]
+            for lv in vals:
+                if isinstance(lv, str) and lv.startswith("http"):
+                    canon_urls.add(core.canon_url(lv).lower())
+                    url_keys.add(core.url_id(lv))
+    return canon_urls, url_keys, len(rows)
+
+
+def _group_prose_units(scanned: list[tuple[int, str, bool]]) -> list[tuple[int, str, bool]]:
+    """Group non-code Markdown lines into `(start_line, text, exempt)` units."""
+    has_h2 = any((not code and line.startswith("## ")) for _, line, code in scanned)
+    seen_h2 = False
+    exempt_section = False
+    units: list[tuple[int, str, bool]] = []
+    buf: list[str] = []
+    buf_start = 0
+    buf_exempt = False
+
+    def flush():
+        nonlocal buf, buf_start, buf_exempt
+        if buf:
+            units.append((buf_start, " ".join(x.strip() for x in buf if x.strip()), buf_exempt))
+            buf = []
+
+    for line_no, line, code in scanned:
+        if code:
+            flush()
+            continue
+        stripped = line.strip()
+        hm = re.match(r"^(#{1,6})\s+(.*)", line)
+        if hm:
+            flush()
+            level = len(hm.group(1))
+            if level >= 2:
+                seen_h2 = True
+            if level == 1:
+                exempt_section = True
+            else:
+                exempt_section = bool(NO_CITE_SECTION_RE.search(hm.group(2)))
+            continue
+        if not stripped:
+            flush()
+            continue
+        if TABLE_SEP_RE.match(line):
+            flush()
+            continue
+        is_exempt_now = exempt_section or (has_h2 and not seen_h2)
+        starts_unit = bool(re.match(r"^\s*(\||[-*+]\s|\d+[.)]\s)", line))
+        if starts_unit:
+            flush()
+            buf = [line]
+            buf_start = line_no
+            buf_exempt = is_exempt_now
+            if line.lstrip().startswith("|"):
+                flush()
+        else:
+            if not buf:
+                buf_start = line_no
+                buf_exempt = is_exempt_now
+            buf.append(line)
+    flush()
+    return units
+
+
+def check_report(
+    store_dir: str,
+    report_path: str,
+    *,
+    strict_grounding: bool = False,
+    mode: str = "standard",
+) -> dict:
     if not os.path.isfile(report_path):
         raise core.Fail(f"report file not found: {report_path}")
     with open(report_path, encoding="utf-8") as f:
@@ -1509,6 +1958,9 @@ def check_report(store_dir: str, report_path: str) -> dict:
     leaked_e_count = 0
     wwhr_tables = 0
     wwhr_bullets = 0
+    ungrounded_urls: list[str] = []
+    uncited_numeric_units = 0
+    unisolated_sim_units = 0
 
     scanned: list[tuple[int, str, bool]] = []
     in_code = False
@@ -1591,6 +2043,80 @@ def check_report(store_dir: str, report_path: str) -> dict:
             continue
         reset_run()
 
+    # 1. URL Grounding Check against <store>/evidence.jsonl
+    grounded_urls, grounded_keys, ev_count = _load_grounded_url_sets(store_dir)
+    if ev_count > 0 or strict_grounding:
+        seen_ungrounded: set[str] = set()
+        for line_no, line, code in scanned:
+            if code:
+                continue
+            for raw_u in PROSE_URL_RE.findall(line):
+                clean_u = raw_u.rstrip(".,;:!?，。；：！？\"'`”’」』】》）)")
+                if not clean_u:
+                    continue
+                cu = core.canon_url(clean_u).lower()
+                uk = core.url_id(clean_u)
+                if cu in grounded_urls or uk in grounded_keys:
+                    continue
+                if cu not in seen_ungrounded:
+                    seen_ungrounded.add(cu)
+                    ungrounded_urls.append(clean_u)
+                    msg = f"line {line_no}: ungrounded URL not found in evidence.jsonl: {clean_u}"
+                    if strict_grounding:
+                        errors.append(msg)
+                    else:
+                        warnings.append(msg)
+
+    # 2. Uncited Numeric Claim Check & 3. Simulation Isolation Check
+    prose_units = _group_prose_units(scanned)
+    for start_line, unit_text, exempt in prose_units:
+        has_sim_label = bool(SIM_LABEL_RE.search(unit_text))
+        if SIM_CLAIM_RE.search(unit_text) and not has_sim_label:
+            unisolated_sim_units += 1
+            warnings.append(
+                f"line {start_line}: simulation claim without [Synthetic Simulation] isolation label"
+            )
+        if exempt:
+            continue
+        if QUANT_METRIC_RE.search(unit_text):
+            has_citation_link = bool(PROSE_URL_RE.search(unit_text) or "](" in unit_text)
+            if not has_citation_link and not has_sim_label:
+                uncited_numeric_units += 1
+                warnings.append(
+                    f"line {start_line}: uncited quantitative claim (add source URL or [Synthetic Simulation]): "
+                    f"{trim_text(unit_text, 90)}"
+                )
+
+    # 4. Rediscovery Triage Advisory (--mode rediscover)
+    prose_joined = "\n".join(prose_chunks)
+    rediscovery_triage: dict | None = None
+    if mode == "rediscover":
+        t_ok = bool(TRIAGE_THEORY_RE.search(prose_joined))
+        e_ok = bool(TRIAGE_ENG_RE.search(prose_joined))
+        x_ok = bool(TRIAGE_EXP_RE.search(prose_joined))
+        covered = sum((t_ok, e_ok, x_ok))
+        rediscovery_triage = {
+            "theoretical_limits": t_ok,
+            "engineering_issues": e_ok,
+            "experimental_flaws": x_ok,
+            "covered": covered,
+            "total": 3,
+        }
+        missing_labels = [
+            label
+            for flag, label in (
+                (t_ok, "理论局限"),
+                (e_ok, "工程问题"),
+                (x_ok, "实验缺陷"),
+            )
+            if not flag
+        ]
+        if missing_labels:
+            warnings.append(
+                f"rediscover triage missing: {', '.join(missing_labels)} "
+                "(explicitly separate 理论局限 / 工程问题 / 实验缺陷)"
+            )
+
     # Check coverage of verified nodes from nodes.jsonl (only for full reports, not focal views/)
     nodes_path = os.path.join(store_dir, NODES_FILE)
     verified_nodes: list[dict] = []
@@ -1603,7 +2129,7 @@ def check_report(store_dir: str, report_path: str) -> dict:
             if not r.get("removed") and r.get("status") == "verified"
         ]
         if verified_nodes and not is_view_file:
-            report_tokens = _concept_tokens("\n".join(prose_chunks))
+            report_tokens = _concept_tokens(prose_joined)
             for node in verified_nodes:
                 node_tokens = _concept_tokens(f"{node.get('question', '')} {node.get('answer_gist', '')}")
                 if not node_tokens:
@@ -1627,9 +2153,11 @@ def check_report(store_dir: str, report_path: str) -> dict:
             f"moyu brief render --input {report_ref} --store {store_ref} --target standalone --out <brief.html>"
         )
 
-    return {
+    out = {
         "store": store_dir,
         "report": abs_report,
+        "mode": mode,
+        "strict_grounding": strict_grounding,
         "ok": len(errors) == 0,
         "errors": errors,
         "warnings": warnings,
@@ -1638,11 +2166,19 @@ def check_report(store_dir: str, report_path: str) -> dict:
             "leaked_e_ids": leaked_e_count,
             "wwhr_tables": wwhr_tables,
             "wwhr_bullets": wwhr_bullets,
+            "ungrounded_urls": len(ungrounded_urls),
+            "uncited_numeric_units": uncited_numeric_units,
+            "unisolated_simulation_units": unisolated_sim_units,
             "verified_nodes": len(verified_nodes),
             "potentially_skipped_nodes": len(skipped_nodes),
         },
         "next": next_hint,
     }
+    if ungrounded_urls:
+        out["ungrounded_urls"] = ungrounded_urls[:20]
+    if rediscovery_triage is not None:
+        out["rediscovery_triage"] = rediscovery_triage
+    return out
 
 
 def cmd_check_report(a) -> dict:
@@ -1652,7 +2188,12 @@ def cmd_check_report(a) -> dict:
         if a.report
         else os.path.join(store_dir, REPORT_FILE)
     )
-    return check_report(store_dir, report_path)
+    return check_report(
+        store_dir,
+        report_path,
+        strict_grounding=bool(getattr(a, "strict_grounding", False)),
+        mode=getattr(a, "mode", "standard") or "standard",
+    )
 
 
 # ---------------------------------------------------------------- vaults, focus & cross-vault reuse-check
@@ -1889,19 +2430,26 @@ def cmd_focus(a) -> dict:
 
 
 def _reuse_overlap_score(query_text: str, doc_text: str, title: str = "") -> tuple[float, int, float]:
-    q_toks = _concept_tokens(query_text)
-    if not q_toks:
+    q_spec, q_damp = _bilingual_concept_tokens(query_text)
+    if not q_spec:
         return 0.0, 0, 0.0
-    d_toks = _concept_tokens(doc_text)
-    if not d_toks:
+    d_spec, d_damp = _bilingual_concept_tokens(doc_text)
+    if not d_spec:
         return 0.0, 0, 0.0
-    overlap = q_toks & d_toks
-    if not overlap:
+    spec_overlap = q_spec & d_spec
+    if not spec_overlap:
         return 0.0, 0, 0.0
-    coverage = len(overlap) / max(1, len(q_toks))
-    title_hits = len(q_toks & _concept_tokens(title)) if title else 0
-    score = len(overlap) * 1.2 + coverage * 4.5 + title_hits * 1.4
-    return round(score, 3), len(overlap), round(coverage, 3)
+    damp_hits = len(q_damp & d_damp)
+    coverage = len(spec_overlap) / max(1, len(q_spec))
+    t_spec, _ = _bilingual_concept_tokens(title) if title else (set(), set())
+    title_hits = len(q_spec & t_spec)
+    score = (
+        len(spec_overlap) * 1.4
+        + coverage * 4.5
+        + title_hits * 1.5
+        + min(damp_hits, 3) * 0.15
+    )
+    return round(score, 3), len(spec_overlap), round(coverage, 3)
 
 
 def cmd_reuse_check(a) -> dict:
@@ -1948,7 +2496,17 @@ def cmd_reuse_check(a) -> dict:
     ]
 
     reusable_questions: list[dict] = []
-    reusable_evidence: list[dict] = []
+    ev_best_by_key: dict[tuple[str, str, str], dict] = {}
+
+    def _upsert_reusable_ev(entry: dict) -> None:
+        key = (
+            entry["target_question_id"],
+            entry["source_vault"],
+            str(entry.get("source_evidence_id") or entry.get("canonical_url") or ""),
+        )
+        prev = ev_best_by_key.get(key)
+        if prev is None or entry["score"] > prev["score"]:
+            ev_best_by_key[key] = entry
 
     for vdir in other_vaults:
         slug = os.path.basename(vdir)
@@ -1957,13 +2515,25 @@ def cmd_reuse_check(a) -> dict:
             if not r.get("removed") and r.get("status") in ("verified", "contested") and r.get("answer_gist")
         ]
         prior_evidence = read_jsonl(os.path.join(vdir, EVIDENCE_FILE))
+        ev_by_id = {
+            str(pev.get("evidence_id") or "").upper(): pev
+            for pev in prior_evidence
+            if pev.get("evidence_id")
+        }
 
         for tq in target_questions:
             q_text = tq["question"]
+            q_spec, _ = _bilingual_concept_tokens(q_text)
+            min_hits = 1 if len(q_spec) <= 2 else 2
+
             for pn in prior_nodes:
                 doc = f"{pn.get('question', '')} {pn.get('answer_gist', '')}"
                 score, hits, cov = _reuse_overlap_score(q_text, doc, title=pn.get("question", ""))
-                if hits >= 2 and (cov >= 0.25 or hits >= 3) and score >= 3.0:
+                passes_node = (
+                    (hits >= 2 and (cov >= 0.25 or hits >= 3) and score >= 3.2)
+                    or (min_hits == 1 and hits >= 1 and cov >= 0.5 and score >= 3.2)
+                )
+                if passes_node:
                     reusable_questions.append({
                         "target_question_id": tq["id"],
                         "target_question": q_text,
@@ -1976,6 +2546,24 @@ def cmd_reuse_check(a) -> dict:
                         "score": score,
                         "coverage": cov,
                     })
+                    # Follow matched node -> linked evidence_ids so CN questions surface linked EN papers
+                    for eid in (pn.get("evidence_ids") or []):
+                        linked_ev = ev_by_id.get(str(eid).upper())
+                        if not linked_ev:
+                            continue
+                        cu = (linked_ev.get("canonical_url") or linked_ev.get("url") or "").strip()
+                        _upsert_reusable_ev({
+                            "target_question_id": tq["id"],
+                            "source_vault": slug,
+                            "source_evidence_id": linked_ev.get("evidence_id"),
+                            "linked_via_question_id": pn.get("id"),
+                            "title": str(linked_ev.get("title") or ""),
+                            "canonical_url": cu,
+                            "already_in_store": cu.lower() in existing_urls,
+                            "score": round(score * 0.95, 3),
+                            "coverage": cov,
+                            "snippet": trim_text(str(linked_ev.get("raw_text") or ""), 220),
+                        })
 
             for pev in prior_evidence:
                 title = str(pev.get("title") or "")
@@ -1983,9 +2571,13 @@ def cmd_reuse_check(a) -> dict:
                 objs = " ".join(str(x) for x in (pev.get("objectives") or []))
                 doc = f"{title} {objs} {raw_text[:1500]}"
                 score, hits, cov = _reuse_overlap_score(q_text, doc, title=title)
-                if hits >= 2 and (cov >= 0.25 or hits >= 3) and score >= 3.2:
+                passes_ev = (
+                    (hits >= 2 and (cov >= 0.25 or hits >= 3) and score >= 3.2)
+                    or (min_hits == 1 and hits >= 1 and cov >= 0.5 and score >= 3.2)
+                )
+                if passes_ev:
                     cu = (pev.get("canonical_url") or pev.get("url") or "").strip()
-                    reusable_evidence.append({
+                    _upsert_reusable_ev({
                         "target_question_id": tq["id"],
                         "source_vault": slug,
                         "source_evidence_id": pev.get("evidence_id"),
@@ -1997,6 +2589,7 @@ def cmd_reuse_check(a) -> dict:
                         "snippet": trim_text(raw_text, 220),
                     })
 
+    reusable_evidence = list(ev_best_by_key.values())
     reusable_questions.sort(key=lambda x: (-x["score"], x["source_vault"], x["source_question_id"] or ""))
     reusable_evidence.sort(key=lambda x: (-x["score"], x["source_vault"], x["source_evidence_id"] or ""))
 
@@ -2053,9 +2646,18 @@ def build_parser() -> argparse.ArgumentParser:
     mp.add_argument("--mermaid-file", help="path to Pivot subgraph Mermaid file (`-` for stdin)")
     mp.add_argument("--mermaid", help="inline Pivot subgraph Mermaid string")
 
-    pl = sub.add_parser("plan", help="compute topological execution plan over unhydrated question nodes")
+    pl = sub.add_parser("plan", help="compute topological execution plan & parallel waves over unhydrated question nodes")
     pl.add_argument("--store", required=True, help="vault directory")
     pl.add_argument("--include-all", action="store_true", help="include already hydrated nodes in targets")
+
+    pr = sub.add_parser("prompt", help="emit DAG-scoped rediscovery or fast prompts for leaf/center nodes")
+    pr.add_argument("--store", required=True, help="vault directory")
+    pr.add_argument("--node", help="single target question node ID (e.g. Q0 or Q1)")
+    pr.add_argument("--all", action="store_true", help="emit prompts for all active nodes in rediscover_waves order")
+    pr.add_argument("--mode", choices=("rediscover", "fast"), default="rediscover", help="prompt mode (default: rediscover)")
+    pr.add_argument("--budget-min", type=int, default=35, help="node timebox budget in minutes (default: 35)")
+    pr.add_argument("--allow-sim", action="store_true", help="allow isolated [Synthetic Simulation] scripts")
+    pr.add_argument("--json", action="store_true", help="explicit JSON output (stdout is JSON by default)")
 
     rc = sub.add_parser("record", help="record concise gist, status, evidence_ids, and optional discovered fringe question")
     rc.add_argument("--store", required=True, help="vault directory")
@@ -2075,9 +2677,11 @@ def build_parser() -> argparse.ArgumentParser:
     pv.add_argument("--node", help="explicit focal node ID (defaults to %%%% PIVOT: marker in graph.mmd)")
     pv.add_argument("--max-chars", type=int, default=DEFAULT_PIVOT_MAX_CHARS, help=f"max seed markdown char budget (default: {DEFAULT_PIVOT_MAX_CHARS})")
 
-    cr = sub.add_parser("check-report", help="hygiene check on report.md or views/*.md (no leaked Q#/E# or rigid WWHR tables)")
+    cr = sub.add_parser("check-report", help="hygiene, URL-grounding, numeric-claim & triage check on report.md or views/*.md")
     cr.add_argument("--store", required=True, help="vault directory")
     cr.add_argument("--report", help="path to Markdown report (default: <store>/report.md)")
+    cr.add_argument("--strict-grounding", action="store_true", help="promote ungrounded URLs from warnings to hard errors")
+    cr.add_argument("--mode", choices=("standard", "rediscover"), default="standard", help="enable rediscovery 3-way triage advisory")
 
     vl = sub.add_parser("vaults", help="list all question-graph vaults under --vault-root (default: MOYU_VAULT_ROOT or ~/.moyu/vault)")
     vl.add_argument("--vault-root", help="root directory containing vault subdirectories (default: MOYU_VAULT_ROOT or ~/.moyu/vault)")
@@ -2099,6 +2703,7 @@ COMMANDS = {
     "sync": cmd_sync,
     "merge-pivot": cmd_merge_pivot,
     "plan": cmd_plan,
+    "prompt": cmd_prompt,
     "record": cmd_record,
     "index": cmd_index,
     "pivot": cmd_pivot,
@@ -2114,6 +2719,7 @@ def _qgraph_fix_hint(command: str | None) -> str:
         "sync": "moyu qgraph sync --store <vault_dir> --mermaid-file <graph.mmd>",
         "merge-pivot": "moyu qgraph merge-pivot --store <vault_dir> --mermaid-file <sub.mmd>",
         "plan": "moyu qgraph plan --store <vault_dir>",
+        "prompt": "moyu qgraph prompt --store <vault_dir> --mode rediscover",
         "record": 'moyu qgraph record --store <vault_dir> --id Q1 --gist "<=120c>" --status verified --evidence E01',
         "index": "moyu qgraph index --store <vault_dir>",
         "pivot": "moyu qgraph pivot --store <vault_dir> [--node Q2]",

@@ -44,6 +44,7 @@ const VALID_QGRAPH_SUBCOMMANDS = new Set([
   "sync",
   "merge-pivot",
   "plan",
+  "prompt",
   "record",
   "index",
   "pivot",
@@ -245,6 +246,7 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, peleEnv, token,
       top,
       vaultRoot,
       maxChars,
+      includeReadCache: !body.noReadCache,
       env: buildHubEnv(),
     });
 
@@ -330,6 +332,10 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, peleEnv, token,
     if (body.maxChars !== undefined) args.push("--max-chars", String(body.maxChars));
     if (body.deep) args.push("--deep");
     if (body.noReuse) args.push("--no-reuse");
+    if (body.reuseTtl !== undefined) args.push("--reuse-ttl", String(body.reuseTtl));
+    if (body.reuseFirst) args.push("--reuse-first");
+    if (body.reuseThreshold !== undefined) args.push("--reuse-threshold", String(body.reuseThreshold));
+    if (body.fetchFulltext) args.push("--fetch-fulltext");
 
     let savedSlug = null;
     if (body.saveSlug || body.saveStore) {
@@ -397,6 +403,12 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, peleEnv, token,
         }
       } else if (sub === "plan") {
         if (body.includeAll) args.push("--include-all");
+      } else if (sub === "prompt") {
+        if (body.node) args.push("--node", String(body.node));
+        if (body.all) args.push("--all");
+        if (body.mode) args.push("--mode", String(body.mode));
+        if (body.budgetMin !== undefined) args.push("--budget-min", String(body.budgetMin));
+        if (body.allowSim) args.push("--allow-sim");
       } else if (sub === "record") {
         if (!body.id) {
           throw rpcError(400, 'Missing "id" for qgraph record.', `moyu qgraph record --store ${slug} --id Q1 --gist "..." --status verified`);
@@ -428,6 +440,8 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, peleEnv, token,
         const qids = toStringArray(body.questionId ?? body.questionIds);
         if (qids.length > 0) args.push("--question-id", ...qids);
       } else if (sub === "check-report") {
+        if (body.mode) args.push("--mode", String(body.mode));
+        if (body.strictGrounding) args.push("--strict-grounding");
         if (typeof body.reportMd === "string") {
           tmpDir = await mkdtemp(path.join(os.tmpdir(), "moyu-hub-qgraph-"));
           const repPath = path.join(tmpDir, "report.md");

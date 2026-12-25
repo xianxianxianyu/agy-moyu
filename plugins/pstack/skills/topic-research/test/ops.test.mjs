@@ -39,6 +39,7 @@ test('all topic-research Python scripts and top-level-await workflows compile cl
     path.join(scriptsDir, 'explore_plan_workflow.py'),
     path.join(scriptsDir, 'gather_evidence_workflow.py'),
     path.join(scriptsDir, 'synthesize_verify_workflow.py'),
+    path.join(scriptsDir, 'qgraph_rediscover_workflow.py'),
   ];
   execFileSync(
     'python3',

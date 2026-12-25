@@ -238,6 +238,7 @@ export class VaultManager {
     );
     this.undoStacks = new Map();
     this._quickSupportsReuse = null;
+    this._quickSupportsReuseFirst = null;
   }
 
   getAllRoots() {
@@ -630,8 +631,10 @@ export class VaultManager {
         timeout: 10_000,
       });
       this._quickSupportsReuse = stdout.includes("--reuse-from");
+      this._quickSupportsReuseFirst = stdout.includes("--reuse-first");
     } catch {
       this._quickSupportsReuse = false;
+      this._quickSupportsReuseFirst = false;
     }
     return this._quickSupportsReuse;
   }
@@ -680,6 +683,9 @@ export class VaultManager {
       if (supportsReuse && reuseRoots.length > 0) {
         args.push("--reuse-from", reuseRoots.join(","));
       }
+      if (this._quickSupportsReuseFirst) {
+        args.push("--reuse-first");
+      }
 
       let quickPayload = null;
       let runError = null;
@@ -691,10 +697,18 @@ export class VaultManager {
         });
         quickPayload = JSON.parse(String(stdout || "{}"));
       } catch (err) {
-        // Fallback once without --reuse-from if rejected
-        if (supportsReuse && String(err?.stderr || err?.message || "").includes("--reuse-from")) {
-          this._quickSupportsReuse = false;
-          const retryArgs = args.filter((v, idx) => v !== "--reuse-from" && args[idx - 1] !== "--reuse-from");
+        // Fallback once without --reuse-from / --reuse-first if rejected
+        const errText = String(err?.stderr || err?.message || "");
+        const rejectReuseFrom = supportsReuse && errText.includes("--reuse-from");
+        const rejectReuseFirst = this._quickSupportsReuseFirst && errText.includes("--reuse-first");
+        if (rejectReuseFrom || rejectReuseFirst) {
+          if (rejectReuseFrom) this._quickSupportsReuse = false;
+          if (rejectReuseFirst) this._quickSupportsReuseFirst = false;
+          const retryArgs = args.filter(
+            (v, idx) =>
+              !(rejectReuseFrom && (v === "--reuse-from" || args[idx - 1] === "--reuse-from")) &&
+              !(rejectReuseFirst && v === "--reuse-first"),
+          );
           try {
             const { stdout } = await execFileAsync("python3", retryArgs, {
               cwd: this.repoRoot,

@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { parseQuestionGraph } from '../../packages/moyu-console/lib/graph-utils.mjs';
+import { searchReadCacheNode } from './cache-cli.mjs';
 
 export const DEFAULT_TOP = 5;
 export const DEFAULT_MAX_CHARS = 6000;
@@ -338,10 +339,13 @@ function buildDrillDownCommand(vaultPath, nodeId, query) {
   return `moyu search read --store ${safeStore} --question-id ${nodeId} --goal "${safeGoal}"`;
 }
 
-function buildRecallNext(query, hits) {
+function buildRecallNext(query, hits, readCacheHits = []) {
   const safeQuery = String(query || '').replace(/"/g, '\\"');
   if (Array.isArray(hits) && hits.length > 0 && hits[0]?.drill_down) {
     return `Drill down top hit: ${hits[0].drill_down} — or if coverage is insufficient, run: moyu search --objective "${safeQuery}" --queries "<en_q1>" "<en_q2>"`;
+  }
+  if (Array.isArray(readCacheHits) && readCacheHits.length > 0) {
+    return `No vault hit, but ${readCacheHits.length} cached paper/article match(es) in read_cache (top: "${trimVerbatim(readCacheHits[0].title, 60)}"). Inspect its path or run: moyu search --objective "${safeQuery}" --queries "<en_q1>" "<en_q2>"`;
   }
   return `No local vault hit. For quick lookup run: moyu search --objective "${safeQuery}" --queries "<en_q1>" "<en_q2>" ; for complex/multi-angle problems run: moyu playbook get question-graph`;
 }
@@ -494,6 +498,22 @@ function enforceJsonBudget(payload, maxChars) {
 
   const out = structuredClone(payload);
 
+  // Pass 0: compact/drop optional read_cache_hits before touching primary vault hits
+  if (Array.isArray(out.read_cache_hits) && out.read_cache_hits.length > 0) {
+    for (const cap of [180, 100, 60]) {
+      for (const ch of out.read_cache_hits) {
+        if (ch.preview && ch.preview.length > cap) {
+          ch.preview = trimVerbatim(ch.preview, cap);
+        }
+      }
+      if (measure(out) <= maxChars) return out;
+    }
+    while (out.read_cache_hits.length > 0 && measure(out) > maxChars) {
+      out.read_cache_hits.pop();
+    }
+    if (measure(out) <= maxChars) return out;
+  }
+
   // Pass 1: progressively shrink evidence snippets
   for (const cap of [180, 120, 72]) {
     for (const hit of out.hits) {
@@ -571,12 +591,6 @@ export function formatRecallText(result, maxChars = DEFAULT_MAX_CHARS) {
   ];
   if (!result.hits.length) {
     lines.push('No matching vault nodes found.');
-    if (result.next) {
-      lines.push(`Next: ${result.next}`);
-    } else {
-      lines.push('Try `moyu search --objective "<query>"`.');
-    }
-    return lines.join('\n');
   }
   for (let i = 0; i < result.hits.length; i += 1) {
     const h = result.hits[i];
@@ -594,8 +608,19 @@ export function formatRecallText(result, maxChars = DEFAULT_MAX_CHARS) {
     lines.push(`- Drill-down: \`${h.drill_down}\``);
     lines.push('');
   }
+  if (Array.isArray(result.read_cache_hits) && result.read_cache_hits.length > 0) {
+    lines.push('## Cached Papers & Articles (read_cache)');
+    for (const ch of result.read_cache_hits) {
+      const aid = ch.arxiv_id ? ` [arXiv:${ch.arxiv_id}]` : '';
+      lines.push(`- [${ch.namespace}] ${ch.title}${aid} (${ch.url || ch.path}, score: ${ch.score})`);
+      if (ch.preview) lines.push(`  > ${ch.preview}`);
+    }
+    lines.push('');
+  }
   if (result.next) {
     lines.push(`Next: ${result.next}`);
+  } else if (!result.hits.length) {
+    lines.push('Try `moyu search --objective "<query>"`.');
   }
   const full = lines.join('\n').trim();
   if (maxChars > 0 && full.length > maxChars) {
@@ -604,7 +629,15 @@ export function formatRecallText(result, maxChars = DEFAULT_MAX_CHARS) {
   return full;
 }
 
-export function recallVaults({ query, top = DEFAULT_TOP, vaultRoot = '', maxChars = DEFAULT_MAX_CHARS, env = process.env } = {}) {
+export function recallVaults({
+  query,
+  top = DEFAULT_TOP,
+  vaultRoot = '',
+  maxChars = DEFAULT_MAX_CHARS,
+  includeReadCache = true,
+  cacheDir = '',
+  env = process.env,
+} = {}) {
   const t0 = performance.now();
   const cleanQuery = String(query || '').trim();
   if (!cleanQuery) {
@@ -619,8 +652,14 @@ export function recallVaults({ query, top = DEFAULT_TOP, vaultRoot = '', maxChar
   const maxC = Number.isFinite(Number(maxChars)) && Number(maxChars) > 0 ? Math.floor(Number(maxChars)) : DEFAULT_MAX_CHARS;
   const resolvedRoot = resolveVaultRoot(vaultRoot, env);
 
+  const readCacheRes = includeReadCache
+    ? searchReadCacheNode({ query: cleanQuery, top: Math.min(topN, 6), cacheDir, env, writeIndex: false })
+    : { ok: true, scanned: 0, hits: [] };
+  const readCacheHits = readCacheRes?.ok && Array.isArray(readCacheRes.hits) ? readCacheRes.hits : [];
+  const readCacheScanned = readCacheRes?.ok ? Number(readCacheRes.scanned || 0) : 0;
+
   if (!existsSync(resolvedRoot)) {
-    return {
+    const emptyPayload = {
       ok: true,
       query: cleanQuery,
       vault_root: resolvedRoot,
@@ -628,8 +667,10 @@ export function recallVaults({ query, top = DEFAULT_TOP, vaultRoot = '', maxChar
       vaults_scanned: 0,
       total_hits: 0,
       hits: [],
-      next: buildRecallNext(cleanQuery, []),
+      ...(includeReadCache ? { read_cache_scanned: readCacheScanned, read_cache_hits: readCacheHits } : {}),
+      next: buildRecallNext(cleanQuery, [], readCacheHits),
     };
+    return enforceJsonBudget(emptyPayload, maxC);
   }
 
   // Discover vaults: either resolvedRoot itself is a vault, or immediate subdirectories are vaults
@@ -757,7 +798,8 @@ export function recallVaults({ query, top = DEFAULT_TOP, vaultRoot = '', maxChar
     vaults_scanned: vaultsScanned,
     total_hits: scoredHits.length,
     hits: topHits,
-    next: buildRecallNext(cleanQuery, topHits),
+    ...(includeReadCache ? { read_cache_scanned: readCacheScanned, read_cache_hits: readCacheHits } : {}),
+    next: buildRecallNext(cleanQuery, topHits, readCacheHits),
   };
 
   return enforceJsonBudget(rawPayload, maxC);
@@ -769,6 +811,8 @@ function parseArgs(argv) {
     top: DEFAULT_TOP,
     vaultRoot: '',
     maxChars: DEFAULT_MAX_CHARS,
+    noReadCache: false,
+    cacheDir: '',
     text: false,
     help: false,
   };
@@ -785,6 +829,10 @@ function parseArgs(argv) {
       flags.text = true;
       continue;
     }
+    if (tok === '--no-read-cache') {
+      flags.noReadCache = true;
+      continue;
+    }
     if (tok === '--') {
       positional.push(...argv.slice(i + 1));
       break;
@@ -793,7 +841,7 @@ function parseArgs(argv) {
       const eq = tok.indexOf('=');
       const key = eq !== -1 ? tok.slice(2, eq) : tok.slice(2);
       const val = eq !== -1 ? tok.slice(eq + 1) : argv[i + 1];
-      if (!['query', 'top', 'vault-root', 'max-chars'].includes(key)) {
+      if (!['query', 'top', 'vault-root', 'max-chars', 'cache-dir'].includes(key)) {
         unknownFlags.push(`--${key}`);
         continue;
       }
@@ -807,6 +855,7 @@ function parseArgs(argv) {
       else if (key === 'top') flags.top = val;
       else if (key === 'vault-root') flags.vaultRoot = val;
       else if (key === 'max-chars') flags.maxChars = val;
+      else if (key === 'cache-dir') flags.cacheDir = val;
       continue;
     }
     positional.push(tok);
@@ -824,11 +873,11 @@ function parseArgs(argv) {
 }
 
 function printHelp() {
-  console.log(`moyu recall — Fast (<100ms) pure-Node local vault recall with causal links & verbatim evidence
+  console.log(`moyu recall — Fast (<100ms) pure-Node local vault & read_cache recall
 
 Usage:
-  moyu recall "<query>" [--top 5] [--vault-root <dir>] [--max-chars 6000] [--text]
-  moyu recall --query "<query>" [--top 5] [--vault-root <dir>] [--max-chars 6000] [--text]`);
+  moyu recall "<query>" [--top 5] [--vault-root <dir>] [--max-chars 6000] [--no-read-cache] [--cache-dir <dir>] [--text]
+  moyu recall --query "<query>" [--top 5] [--vault-root <dir>] [--max-chars 6000] [--no-read-cache] [--text]`);
 }
 
 export function runRecallCli(argv, env = process.env) {
@@ -921,6 +970,8 @@ export function runRecallCli(argv, env = process.env) {
     top: topNum,
     vaultRoot: flags.vaultRoot,
     maxChars: maxCharsNum,
+    includeReadCache: !flags.noReadCache,
+    cacheDir: flags.cacheDir,
     env,
   });
 

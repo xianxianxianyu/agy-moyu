@@ -1059,12 +1059,32 @@ describe("packages/moyu-console local server & API", () => {
       body: JSON.stringify({
         subcommand: "check-report",
         slug: "rpc-sync-vault",
-        reportMd: "# Tailnet Hub 架构总结\n\n采用零依赖客户端分发，API Keys 始终保留在中心节点。\n",
+        mode: "rediscover",
+        strictGrounding: true,
+        reportMd: "# Tailnet Hub 架构总结\n\n采用零依赖客户端分发，明确区分理论局限、工程问题与实验缺陷。\n",
       }),
     });
     assert.equal(checkRes.status, 200);
     const checkData = await checkRes.json();
     assert.equal(checkData.ok, true);
+    assert.equal(checkData.rediscovery_triage.covered, 3);
+
+    const promptRes = await fetch(`${instance.url}/api/rpc/qgraph`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subcommand: "prompt",
+        slug: "rpc-sync-vault",
+        node: "Q1",
+        mode: "rediscover",
+        budgetMin: 25,
+      }),
+    });
+    assert.equal(promptRes.status, 200);
+    const promptData = await promptRes.json();
+    assert.equal(promptData.ok, true);
+    assert.equal(promptData.node.id, "Q1");
+    assert.match(promptData.prompt, /moyu recall/);
 
     // 6. pele render & edit
     const peleSvgRes = await fetch(`${instance.url}/api/rpc/pele`, {
@@ -1237,6 +1257,18 @@ describe("packages/moyu-console local server & API", () => {
     const pivParsed = JSON.parse((await pivRes.json()).result.content[0].text);
     assert.equal(pivParsed.ok, true);
     assert.equal(pivParsed.focal_node.id, "Q5");
+
+    const mcpPromptRes = await mcpPost({
+      jsonrpc: "2.0",
+      id: 55,
+      method: "tools/call",
+      params: { name: "moyu_qgraph", arguments: { action: "prompt", slug: "kv-cache-serving", node: "Q5", mode: "rediscover", budgetMin: 20 } },
+    });
+    assert.equal(mcpPromptRes.status, 200);
+    const mcpPromptParsed = JSON.parse((await mcpPromptRes.json()).result.content[0].text);
+    assert.equal(mcpPromptParsed.ok, true);
+    assert.equal(mcpPromptParsed.node.id, "Q5");
+    assert.match(mcpPromptParsed.prompt, /moyu search/);
 
     // Unknown tool & method return JSON-RPC errors
     const badTool = await (

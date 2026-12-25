@@ -24,9 +24,9 @@ AX_ENTRY = re.compile(
 PDF_PAGE = re.compile(r'<page num="(\d+)">(.*?)</page>', re.S)
 
 
-def alphaxiv_call(tool: str, args: dict, timeout=core.FETCH_TIMEOUT) -> str:
+def alphaxiv_call(tool: str, args: dict, timeout=core.FETCH_TIMEOUT, retries: int | None = None) -> str:
     headers = {"Authorization": f"Bearer {core.need('ALPHAXIV_API_KEY')}"}
-    return core.mcp_text(core.mcp_tool(ALPHAXIV_MCP, tool, core.prune(args), timeout, headers))
+    return core.mcp_text(core.mcp_tool(ALPHAXIV_MCP, tool, core.prune(args), timeout, headers, retries=retries))
 
 
 def _ax_items(text: str) -> list[dict]:

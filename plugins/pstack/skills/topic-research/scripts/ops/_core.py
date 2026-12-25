@@ -40,7 +40,12 @@ TIMEOUT, FETCH_TIMEOUT = 30, 60
 MAX_RETRIES = 2
 MAX_RETRY_WAIT = 60
 POOL = 4
-MIN_INTERVAL: dict[str, float] = {}
+MIN_INTERVAL: dict[str, float] = {
+    "api.github.com": 0.4,
+    "export.arxiv.org": 1.0,
+    "api.alphaxiv.org": 0.35,
+    "huggingface.co": 0.3,
+}
 
 PRICES = {
     "parallel/search-fast": 0.001,
@@ -174,10 +179,357 @@ def _cache_ttl() -> int:
         return 86400
 
 
-def _cache_path(namespace: str, key_obj) -> str:
+def cache_digest(key_obj) -> str:
     raw = json.dumps(key_obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-    return os.path.join(cache_dir(), "read_cache", namespace, f"{digest}.json")
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def read_cache_root(cache_root: str | None = None) -> str:
+    if cache_root:
+        return os.path.abspath(os.path.expanduser(cache_root))
+    return os.path.join(cache_dir(), "read_cache")
+
+
+def read_cache_index_path(cache_root: str | None = None) -> str:
+    return os.path.join(read_cache_root(cache_root), "index.jsonl")
+
+
+def _cache_path(namespace: str, key_obj) -> str:
+    return os.path.join(read_cache_root(), namespace, f"{cache_digest(key_obj)}.json")
+
+
+def _iso_mtime(path: str) -> str:
+    try:
+        return dt.datetime.fromtimestamp(os.path.getmtime(path)).astimezone().isoformat(timespec="seconds")
+    except OSError:
+        return dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _parse_iso_ts(value: str | None) -> float | None:
+    if not value or not isinstance(value, str):
+        return None
+    s = value.strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(s)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.datetime.now().astimezone().tzinfo)
+        return parsed.timestamp()
+    except ValueError:
+        return None
+
+
+def _clean_pdf_title(raw_title: str, snippet: str, arxiv_id: str) -> str:
+    t = " ".join(str(raw_title or "").split()).strip()
+    is_page_label = bool(re.fullmatch(r"[\w./:-]+\s+p\.\d+", t, re.I))
+    if is_page_label or not t:
+        for line in str(snippet or "").splitlines():
+            clean = re.sub(r"^[#>*`\-\s]+", "", line).strip()
+            clean = re.sub(r"<[^>]+>", "", clean).strip()
+            if 10 <= len(clean) <= 140 and not clean.startswith("http"):
+                return f"{arxiv_id}: {clean}" if arxiv_id and arxiv_id not in clean else clean
+    return t or arxiv_id
+
+
+def _extract_read_cache_entry(
+    namespace: str,
+    sha256: str,
+    file_path: str,
+    payload: dict,
+    key_obj=None,
+    updated_at: str | None = None,
+) -> dict:
+    items = payload.get("items") if isinstance(payload.get("items"), list) else []
+    first = items[0] if items and isinstance(items[0], dict) else {}
+    key_dict = key_obj if isinstance(key_obj, dict) else {}
+
+    raw_id = str(first.get("id") or "").split("#", 1)[0]
+    arxiv_id = (
+        norm_arxiv(payload.get("paper"))
+        or norm_arxiv(key_dict.get("paper"))
+        or norm_arxiv(first.get("url"))
+        or norm_arxiv(raw_id)
+        or ""
+    )
+
+    url = str(first.get("url") or "").strip()
+    if not url:
+        key_urls = key_dict.get("urls") if isinstance(key_dict.get("urls"), list) else []
+        if key_urls and isinstance(key_urls[0], str):
+            url = key_urls[0].strip()
+    if not url:
+        q = payload.get("query")
+        q_list = q if isinstance(q, list) else ([q] if isinstance(q, str) else [])
+        for cand in q_list:
+            if isinstance(cand, str) and re.match(r"^https?://", cand.strip(), re.I):
+                url = cand.strip()
+                break
+    if not url and arxiv_id:
+        url = f"https://www.alphaxiv.org/abs/{arxiv_id}"
+
+    first_snippet = str(first.get("snippet") or "")
+    raw_title = str(first.get("title") or "").strip()
+    if namespace == "pdf":
+        title = _clean_pdf_title(raw_title, first_snippet, arxiv_id) or payload.get("paper") or sha256[:12]
+    else:
+        title = raw_title or url or sha256[:12]
+
+    queries: list[str] = []
+    raw_q = payload.get("query")
+    q_candidates = raw_q if isinstance(raw_q, list) else ([raw_q] if isinstance(raw_q, str) else [])
+    for q_item in q_candidates:
+        if not isinstance(q_item, str):
+            continue
+        qs = " ".join(q_item.split()).strip()
+        if qs and not re.match(r"^https?://", qs, re.I):
+            queries.append(qs[:200])
+
+    preview_parts = []
+    for it in items[:3]:
+        if isinstance(it, dict) and it.get("snippet"):
+            preview_parts.append(" ".join(str(it["snippet"]).split()))
+    preview_raw = " ".join(preview_parts).strip()
+    if len(preview_raw) < 120 and queries:
+        preview_raw = (preview_raw + " " + " ; ".join(queries)).strip() if preview_raw else " ; ".join(queries)
+    preview = preview_raw[:300]
+
+    entry: dict = {
+        "sha256": sha256,
+        "namespace": namespace,
+        "title": " ".join(str(title).split())[:200],
+        "url": url,
+        "arxiv_id": arxiv_id,
+        "preview": preview,
+        "updated_at": updated_at or _iso_mtime(file_path),
+        "path": os.path.abspath(file_path),
+    }
+    if queries:
+        entry["queries"] = queries[:4]
+    return entry
+
+
+def _read_index_rows_unlocked(index_path: str) -> list[dict]:
+    if not os.path.isfile(index_path):
+        return []
+    rows: list[dict] = []
+    try:
+        with open(index_path, encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                    if isinstance(obj, dict) and obj.get("sha256") and obj.get("namespace"):
+                        rows.append(obj)
+                except json.JSONDecodeError:
+                    continue
+    except OSError:
+        return []
+    return rows
+
+
+def _write_index_rows_unlocked(index_path: str, rows: list[dict]) -> None:
+    os.makedirs(os.path.dirname(index_path), exist_ok=True)
+    tmp = f"{index_path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        for row in rows:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    os.replace(tmp, index_path)
+
+
+def _upsert_read_cache_index(entry: dict, cache_root: str | None = None) -> None:
+    root = read_cache_root(cache_root)
+    os.makedirs(root, exist_ok=True)
+    lock_path = os.path.join(root, ".index.lock")
+    index_path = os.path.join(root, "index.jsonl")
+    key = (entry["namespace"], entry["sha256"])
+    with open(lock_path, "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f, fcntl.LOCK_EX)
+        rows = _read_index_rows_unlocked(index_path)
+        updated = False
+        for i, row in enumerate(rows):
+            if (row.get("namespace"), row.get("sha256")) == key:
+                rows[i] = entry
+                updated = True
+                break
+        if not updated:
+            rows.append(entry)
+        _write_index_rows_unlocked(index_path, rows)
+
+
+def ensure_read_cache_index(cache_root: str | None = None) -> dict:
+    """Lazily backfill/sync `read_cache/index.jsonl` for existing `{pdf,fetch}/*.json` files."""
+    root = read_cache_root(cache_root)
+    index_path = os.path.join(root, "index.jsonl")
+    if not os.path.isdir(root):
+        return {"index_path": index_path, "total": 0, "indexed_new": 0, "pruned": 0}
+    os.makedirs(root, exist_ok=True)
+    lock_path = os.path.join(root, ".index.lock")
+    indexed_new = 0
+    pruned = 0
+    dirty = not os.path.isfile(index_path)
+
+    with open(lock_path, "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f, fcntl.LOCK_EX)
+        existing_rows = _read_index_rows_unlocked(index_path)
+        by_key: dict[tuple[str, str], dict] = {
+            (r["namespace"], r["sha256"]): r for r in existing_rows
+        }
+        seen_keys: set[tuple[str, str]] = set()
+        next_rows: list[dict] = []
+
+        for ns in ("pdf", "fetch"):
+            ns_dir = os.path.join(root, ns)
+            if not os.path.isdir(ns_dir):
+                continue
+            try:
+                names = sorted(os.listdir(ns_dir))
+            except OSError:
+                continue
+            for name in names:
+                if not name.endswith(".json"):
+                    continue
+                sha = name[:-5]
+                if len(sha) < 8:
+                    continue
+                file_path = os.path.abspath(os.path.join(ns_dir, name))
+                key = (ns, sha)
+                seen_keys.add(key)
+                prev = by_key.get(key)
+                file_mtime = None
+                try:
+                    file_mtime = os.path.getmtime(file_path)
+                except OSError:
+                    continue
+                if prev and os.path.abspath(prev.get("path") or "") == file_path:
+                    prev_ts = _parse_iso_ts(prev.get("updated_at"))
+                    if prev_ts is not None and prev_ts + 1.0 >= file_mtime:
+                        next_rows.append(prev)
+                        continue
+                try:
+                    with open(file_path, encoding="utf-8") as f:
+                        payload = json.load(f)
+                    if not isinstance(payload, dict) or not payload.get("items"):
+                        continue
+                except (OSError, json.JSONDecodeError):
+                    continue
+                entry = _extract_read_cache_entry(ns, sha, file_path, payload, updated_at=_iso_mtime(file_path))
+                next_rows.append(entry)
+                indexed_new += 1
+                dirty = True
+
+        for key in by_key:
+            if key not in seen_keys:
+                pruned += 1
+                dirty = True
+
+        if dirty and (next_rows or os.path.isfile(index_path)):
+            _write_index_rows_unlocked(index_path, next_rows)
+
+    return {
+        "index_path": index_path,
+        "total": len(next_rows),
+        "indexed_new": indexed_new,
+        "pruned": pruned,
+    }
+
+
+def _cache_match_tokens(text: str) -> tuple[list[str], list[str]]:
+    raw = str(text or "").lower()
+    ascii_toks = list(dict.fromkeys(
+        t.strip("._/-")
+        for t in re.findall(r"[a-z0-9][a-z0-9._/-]*", raw)
+        if len(t.strip("._/-")) >= 2
+    ))
+    cjk_toks: list[str] = []
+    for run in re.findall(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+", raw):
+        if len(run) == 1:
+            cjk_toks.append(run)
+        else:
+            cjk_toks.append(run)
+            for i in range(len(run) - 1):
+                cjk_toks.append(run[i : i + 2])
+    return ascii_toks, list(dict.fromkeys(cjk_toks))
+
+
+def search_read_cache(
+    query: str,
+    limit: int = 8,
+    ttl: float | None = None,
+    cache_root: str | None = None,
+) -> list[dict]:
+    """Lexical + arXiv-ID/URL search over indexed `read_cache/index.jsonl` (pure stdlib)."""
+    clean_q = " ".join(str(query or "").split()).strip()
+    if not clean_q:
+        return []
+    info = ensure_read_cache_index(cache_root)
+    rows = _read_index_rows_unlocked(info["index_path"])
+    if not rows:
+        return []
+
+    now_ts = time.time()
+    q_low = clean_q.lower()
+    q_arxiv = norm_arxiv(clean_q)
+    q_url = canon_url(clean_q) if re.match(r"^https?://", clean_q, re.I) else ""
+    ascii_toks, cjk_toks = _cache_match_tokens(clean_q)
+    # Extract arXiv IDs embedded inside natural-language query strings
+    embedded_arxiv = {m.lower() for m in re.findall(ARXIV_ID, q_low)}
+    if q_arxiv:
+        embedded_arxiv.add(q_arxiv)
+
+    scored: list[tuple[float, dict]] = []
+    for row in rows:
+        if ttl is not None:
+            row_ts = _parse_iso_ts(row.get("updated_at"))
+            if row_ts is None:
+                try:
+                    row_ts = os.path.getmtime(row.get("path") or "")
+                except OSError:
+                    row_ts = None
+            if row_ts is None or (now_ts - row_ts) > ttl:
+                continue
+
+        title = str(row.get("title") or "").lower()
+        url = str(row.get("url") or "").lower()
+        aid = str(row.get("arxiv_id") or "").lower()
+        preview = str(row.get("preview") or "").lower()
+        queries = " ".join(str(x) for x in (row.get("queries") or [])).lower()
+
+        score = 0.0
+        if aid and aid in embedded_arxiv:
+            score += 20.0
+        if q_url and url and canon_url(url) == q_url:
+            score += 20.0
+        if len(q_low) >= 3 and (q_low in title or q_low in preview or q_low in queries):
+            score += 4.0
+
+        for tok in ascii_toks:
+            weight = 1.6 if len(tok) >= 5 else 1.2
+            if tok in title or tok in aid:
+                score += weight * 2.0
+            elif tok in queries:
+                score += weight * 1.4
+            elif tok in preview or tok in url:
+                score += weight * 1.0
+
+        for tok in cjk_toks:
+            weight = 2.0 if len(tok) >= 3 else 1.1
+            if tok in title:
+                score += weight * 2.0
+            elif tok in queries:
+                score += weight * 1.4
+            elif tok in preview:
+                score += weight * 1.0
+
+        if score > 0:
+            scored.append((round(score, 3), {**row, "score": round(score, 3)}))
+
+    scored.sort(key=lambda pair: (-pair[0], str(pair[1].get("title") or "")))
+    return [row for _, row in scored[: max(1, int(limit))]]
 
 
 def cache_get(namespace: str, key_obj, *, enabled: bool = True) -> dict | None:
@@ -197,18 +549,24 @@ def cache_get(namespace: str, key_obj, *, enabled: bool = True) -> dict | None:
     return None
 
 
-def cache_put(namespace: str, key_obj, payload: dict, *, enabled: bool = True) -> None:
+def cache_put(namespace: str, key_obj, payload: dict, *, enabled: bool = True) -> str | None:
     if not enabled or _cache_ttl() <= 0 or not payload.get("items"):
-        return
-    path = _cache_path(namespace, key_obj)
+        return None
+    digest = cache_digest(key_obj)
+    path = os.path.join(read_cache_root(), namespace, f"{digest}.json")
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False)
         os.replace(tmp, path)
+        entry = _extract_read_cache_entry(
+            namespace, digest, path, payload, key_obj=key_obj, updated_at=_iso_mtime(path)
+        )
+        _upsert_read_cache_index(entry)
+        return digest
     except OSError:
-        pass
+        return None
 
 
 def ledger_path() -> str:
@@ -273,7 +631,7 @@ class Resp:
 @contextlib.contextmanager
 def host_slot(host: str):
     gap = MIN_INTERVAL.get(host)
-    if not gap:
+    if not gap or os.environ.get("TOPIC_RESEARCH_DISABLE_RATELIMIT") == "1":
         yield
         return
     folder = os.path.join(cache_dir(), "ratelimit")

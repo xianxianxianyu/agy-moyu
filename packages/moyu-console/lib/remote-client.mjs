@@ -357,9 +357,9 @@ def cmd_recall(remote: str, token: str, args: list[str]) -> int:
             "Missing search query for \`moyu recall\`.",
             'moyu recall "<query>" [--top 5] [--max-chars 6000]',
         )
-    flags, pos = parse_cli_flags(args, bool_flags={"text", "help"})
+    flags, pos = parse_cli_flags(args, bool_flags={"text", "no-read-cache", "help"})
     if flags.get("help"):
-        print('Usage: moyu recall "<query>" [--top 5] [--max-chars 6000] [--text]')
+        print('Usage: moyu recall "<query>" [--top 5] [--max-chars 6000] [--no-read-cache] [--text]')
         return 0
     query = str(flags.get("query") or " ".join(pos)).strip()
     if not query:
@@ -378,6 +378,8 @@ def cmd_recall(remote: str, token: str, args: list[str]) -> int:
             payload["maxChars"] = int(flags["max-chars"])
         except ValueError:
             return emit_error(f'Invalid --max-chars value "{flags["max-chars"]}". Expected an integer >= 200.', f'moyu recall "{query}" --max-chars 6000')
+    if flags.get("no-read-cache"):
+        payload["noReadCache"] = True
     if flags.get("text"):
         payload["text"] = True
 
@@ -430,7 +432,7 @@ def cmd_search(remote: str, token: str, args: list[str]) -> int:
     search_args = args[1:] if args[0] == "search" else args
     flags, pos = parse_cli_flags(
         search_args,
-        bool_flags={"deep", "no-reuse", "help"},
+        bool_flags={"deep", "no-reuse", "reuse-first", "fetch-fulltext", "help"},
         multi_flags={"queries", "entities"},
     )
     if flags.get("help"):
@@ -457,6 +459,14 @@ def cmd_search(remote: str, token: str, args: list[str]) -> int:
         payload["deep"] = True
     if flags.get("no-reuse"):
         payload["noReuse"] = True
+    if "reuse-ttl" in flags:
+        payload["reuseTtl"] = float(flags["reuse-ttl"])
+    if flags.get("reuse-first"):
+        payload["reuseFirst"] = True
+    if "reuse-threshold" in flags:
+        payload["reuseThreshold"] = float(flags["reuse-threshold"])
+    if flags.get("fetch-fulltext"):
+        payload["fetchFulltext"] = True
     if flags.get("save-store"):
         payload["saveSlug"] = normalize_slug(str(flags["save-store"]))
     if flags.get("question-id"):
@@ -470,17 +480,17 @@ def cmd_search(remote: str, token: str, args: list[str]) -> int:
 def cmd_qgraph(remote: str, token: str, args: list[str]) -> int:
     if not args:
         return emit_error(
-            "Missing subcommand for \`moyu qgraph\`. Expected: sync, plan, record, index, pivot, merge-pivot, check-report, vaults, focus, reuse-check.",
+            "Missing subcommand for \`moyu qgraph\`. Expected: sync, plan, prompt, record, index, pivot, merge-pivot, check-report, vaults, focus, reuse-check.",
             "moyu qgraph sync --store <slug> --mermaid-file <graph.mmd>",
         )
     sub = args[0]
     if sub in ("-h", "--help", "help"):
-        print("Usage: moyu qgraph <vaults|index|plan|pivot|sync|merge-pivot|record|focus|reuse-check|check-report> [options]")
+        print("Usage: moyu qgraph <vaults|index|plan|prompt|pivot|sync|merge-pivot|record|focus|reuse-check|check-report> [options]")
         return 0
 
     flags, _ = parse_cli_flags(
         args[1:],
-        bool_flags={"merge", "include-all", "help"},
+        bool_flags={"merge", "include-all", "all", "allow-sim", "strict-grounding", "json", "help"},
         multi_flags={"evidence", "discover", "question-id"},
     )
     if flags.get("help"):
@@ -503,6 +513,16 @@ def cmd_qgraph(remote: str, token: str, args: list[str]) -> int:
         payload["merge"] = True
     if flags.get("include-all"):
         payload["includeAll"] = True
+    if flags.get("all"):
+        payload["all"] = True
+    if flags.get("mode"):
+        payload["mode"] = str(flags["mode"])
+    if "budget-min" in flags:
+        payload["budgetMin"] = int(flags["budget-min"])
+    if flags.get("allow-sim"):
+        payload["allowSim"] = True
+    if flags.get("strict-grounding"):
+        payload["strictGrounding"] = True
     if flags.get("id"):
         payload["id"] = str(flags["id"])
     if flags.get("gist"):

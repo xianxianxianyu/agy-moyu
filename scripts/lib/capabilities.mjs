@@ -80,8 +80,13 @@ export function buildCapabilitiesManifest(env = process.env, { repoRoot = DEFAUL
     pele_data_dir: resolvePeleDataDir('', env),
     commands: {
       recall: {
-        description: 'Fast (<100ms) pure-Node local vault recall with causal links & verbatim evidence',
-        options: ['--query', '--top', '--vault-root', '--max-chars', '--text'],
+        description: 'Fast (<100ms) pure-Node local vault & read_cache recall with causal links & verbatim evidence',
+        options: ['--query', '--top', '--vault-root', '--max-chars', '--no-read-cache', '--cache-dir', '--text'],
+      },
+      cache: {
+        description: 'Indexed local paper/article read_cache manifest & lexical/arXiv-ID search',
+        subcommands: ['index', 'search'],
+        options: ['--top', '--ttl', '--cache-dir', '--text'],
       },
       ui: {
         description: 'Launch local web knowledge vault & plugin governance console (moyu-console)',
@@ -119,11 +124,12 @@ export function buildCapabilitiesManifest(env = process.env, { repoRoot = DEFAUL
         options: ['--json'],
       },
       qgraph: {
-        description: 'Mermaid question-graph vault, focus scaling, reuse-check, and pivot engine',
+        description: 'Mermaid question-graph vault, wave planning, rediscovery prompts, focus scaling, reuse-check, and pivot engine',
         subcommands: [
           'sync',
           'merge-pivot',
           'plan',
+          'prompt',
           'record',
           'index',
           'pivot',

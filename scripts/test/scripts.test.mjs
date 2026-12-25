@@ -268,9 +268,10 @@ describe('moyu bin alias & capabilities manifest', () => {
       assert.deepEqual(cap.aliases, ['moyu', 'agy-moyu']);
       assert.equal(cap.default_vault_root, customVaultRoot);
       assert.equal(cap.vault_root_source, 'env');
-      for (const cmd of ['recall', 'ui', 'ball', 'search', 'qgraph', 'pele', 'brief', 'orca', 'capabilities', 'doctor', 'install']) {
+      for (const cmd of ['recall', 'cache', 'ui', 'ball', 'search', 'qgraph', 'pele', 'brief', 'orca', 'capabilities', 'doctor', 'install']) {
         assert.ok(cap.commands[cmd], `capabilities.commands missing ${cmd}`);
       }
+      assert.ok(cap.commands.qgraph.subcommands.includes('prompt'), 'capabilities.commands.qgraph.subcommands missing prompt');
       assert.equal(cap.runtime.web_console, true);
       assert.equal(typeof cap.providers.exa.ready, 'boolean');
       assert.equal(cap.providers.exa.key_configured, true);
@@ -1253,6 +1254,81 @@ describe('moyu recall pure-Node local vault search', () => {
       assert.equal(resText.status, 0, resText.stderr);
       assert.match(resText.stdout, /# moyu recall: "Context Rot"/);
       assert.match(resText.stdout, /long-horizon-context-compression \/ Q1/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('surfaces read_cache_hits in moyu recall and exposes moyu cache index|search CLI', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-cache-cli-test-'));
+    try {
+      const vaultRoot = path.join(tmp, 'vault');
+      const xdgCache = path.join(tmp, 'xdg-cache');
+      const pdfDir = path.join(xdgCache, 'topic-research', 'read_cache', 'pdf');
+      mkdirSync(vaultRoot, { recursive: true });
+      mkdirSync(pdfDir, { recursive: true });
+
+      const sha = 'b'.repeat(64);
+      writeFileSync(
+        path.join(pdfDir, `${sha}.json`),
+        JSON.stringify({
+          query: ['credit assignment in multi-agent RL'],
+          provider: 'alphaxiv',
+          paper: '2606.54321v1',
+          items: [
+            {
+              kind: 'page',
+              id: 'arxiv:2606.54321v1#p1',
+              title: '2606.54321v1 p.1',
+              url: 'https://www.alphaxiv.org/abs/2606.54321v1',
+              snippet: 'Shapley Credit Assignment for Multi-Agent RL\nDecomposes trajectory rewards across collaborating agents.',
+            },
+          ],
+        }),
+        'utf8'
+      );
+
+      const env = { ...process.env, XDG_CACHE_HOME: xdgCache };
+
+      // 1. moyu recall finds pre-manifest read_cache file lazily without spawning Python
+      const recRes = spawnSync(
+        process.execPath,
+        [cliPath, 'recall', '2606.54321 Shapley', '--vault-root', vaultRoot],
+        { encoding: 'utf8', env }
+      );
+      assert.equal(recRes.status, 0, recRes.stderr || recRes.stdout);
+      const recJson = JSON.parse(recRes.stdout);
+      assert.equal(recJson.ok, true);
+      assert.equal(recJson.read_cache_scanned, 1);
+      assert.equal(recJson.read_cache_hits.length, 1);
+      assert.equal(recJson.read_cache_hits[0].arxiv_id, '2606.54321');
+      assert.equal(recJson.read_cache_hits[0].sha256, sha);
+
+      // 2. --no-read-cache opts out cleanly
+      const noCacheRes = spawnSync(
+        process.execPath,
+        [cliPath, 'recall', '2606.54321', '--vault-root', vaultRoot, '--no-read-cache'],
+        { encoding: 'utf8', env }
+      );
+      assert.equal(noCacheRes.status, 0, noCacheRes.stderr || noCacheRes.stdout);
+      const noCacheJson = JSON.parse(noCacheRes.stdout);
+      assert.equal(noCacheJson.read_cache_hits, undefined);
+
+      // 3. moyu cache index persists index.jsonl, and moyu cache search queries it
+      const idxRes = spawnSync(process.execPath, [cliPath, 'cache', 'index'], { encoding: 'utf8', env });
+      assert.equal(idxRes.status, 0, idxRes.stderr || idxRes.stdout);
+      const idxJson = JSON.parse(idxRes.stdout);
+      assert.equal(idxJson.ok, true);
+      assert.equal(idxJson.indexed_new, 1);
+      assert.equal(existsSync(idxJson.index_path), true);
+
+      const srchRes = spawnSync(process.execPath, [cliPath, 'cache', 'search', 'Shapley Multi-Agent', '--text'], {
+        encoding: 'utf8',
+        env,
+      });
+      assert.equal(srchRes.status, 0, srchRes.stderr || srchRes.stdout);
+      assert.match(srchRes.stdout, /2606\.54321/);
+      assert.match(srchRes.stdout, /Shapley Credit Assignment/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

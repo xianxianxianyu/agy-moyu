@@ -800,6 +800,241 @@ class QuickResearchUnitTests(unittest.TestCase):
             self.assertIn("next", out3)
             self.assertIn("verbatim quotes", out3["next"])
 
+    def test_read_cache_index_upsert_lazy_backfill_and_search(self):
+        with tempfile.TemporaryDirectory(prefix="quick-readcache-") as td:
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": td}, clear=False):
+                rc_root = core.read_cache_root()
+                pdf_dir = os.path.join(rc_root, "pdf")
+                fetch_dir = os.path.join(rc_root, "fetch")
+                os.makedirs(pdf_dir, exist_ok=True)
+                os.makedirs(fetch_dir, exist_ok=True)
+
+                # Seed a pre-manifest hashed PDF file (no index.jsonl yet!)
+                pre_sha = "a" * 64
+                with open(os.path.join(pdf_dir, f"{pre_sha}.json"), "w", encoding="utf-8") as f:
+                    json.dump({
+                        "query": ["How do reasoning retrievers improve agentic search?"],
+                        "provider": "alphaxiv",
+                        "paper": "2605.04018v1",
+                        "items": [{
+                            "kind": "page",
+                            "id": "arxiv:2605.04018v1#p1",
+                            "title": "2605.04018v1 p.1",
+                            "url": "https://www.alphaxiv.org/abs/2605.04018v1",
+                            "snippet": "Reasoning-Intensive Retrievers in Agentic Search\nBM25 lags behind reasoning retrievers by 18% on multi-hop QA.",
+                        }],
+                    }, f)
+
+                # Lazy backfill creates index.jsonl and makes pre-existing file searchable
+                info = core.ensure_read_cache_index()
+                self.assertEqual(info["indexed_new"], 1)
+                self.assertEqual(info["total"], 1)
+                self.assertTrue(os.path.isfile(core.read_cache_index_path()))
+
+                hits_id = core.search_read_cache("2605.04018")
+                self.assertEqual(len(hits_id), 1)
+                self.assertEqual(hits_id[0]["sha256"], pre_sha)
+                self.assertEqual(hits_id[0]["arxiv_id"], "2605.04018")
+                self.assertIn("Reasoning-Intensive Retrievers", hits_id[0]["title"])
+                self.assertGreaterEqual(hits_id[0]["score"], 20.0)
+
+                # cache_put writes fetch file and atomically upserts index.jsonl
+                new_sha = core.cache_put(
+                    "fetch",
+                    {"urls": ["https://docs.sglang.io/speculative"], "objective": "speculative", "max_chars": 2000, "provider": "auto"},
+                    {
+                        "query": ["https://docs.sglang.io/speculative"],
+                        "provider": "parallel",
+                        "items": [{
+                            "kind": "page",
+                            "id": "url:https://docs.sglang.io/speculative",
+                            "title": "Speculative Decoding Guide",
+                            "url": "https://docs.sglang.io/speculative",
+                            "snippet": "EAGLE speculative decoding speeds up H100 token generation by 2.3x.",
+                        }],
+                    },
+                )
+                self.assertTrue(new_sha and len(new_sha) == 64)
+                hits_fetch = core.search_read_cache("speculative decoding EAGLE")
+                self.assertEqual(len(hits_fetch), 1)
+                self.assertEqual(hits_fetch[0]["sha256"], new_sha)
+                self.assertEqual(hits_fetch[0]["namespace"], "fetch")
+
+    def test_min_interval_populated_github_403_and_arxiv_retries_zero(self):
+        # MIN_INTERVAL populated for all target hosts
+        for host in ("api.github.com", "export.arxiv.org", "api.alphaxiv.org", "huggingface.co"):
+            self.assertIn(host, core.MIN_INTERVAL)
+            self.assertGreater(core.MIN_INTERVAL[host], 0.0)
+
+        # GitHub HTTP 403 -> channel status rate_limited=True and skips enrich_top_github_repos
+        def gh_403(intent, timeout):
+            raise core.HttpFail("api.github.com: HTTP 403: API rate limit exceeded", status=403)
+
+        fake_channels = {
+            "parallel": lambda intent, timeout: [
+                {
+                    "kind": "web",
+                    "url": "https://github.com/org/demo",
+                    "title": "org/demo",
+                    "source": "parallel",
+                    "snippet": "Demo repo.",
+                }
+            ],
+            "exa": lambda intent, timeout: [],
+            "github": gh_403,
+            "hn": lambda intent, timeout: [],
+        }
+        with mock.patch.dict(quick.CHANNEL_RUNNERS, fake_channels), \
+             mock.patch.object(quick, "verify_github_repo") as mock_verify:
+            code, out, _ = _run_quick_main([
+                "--objective", "demo repo",
+                "--queries", "org demo",
+                "--sources", "web,github",
+            ])
+        self.assertEqual(code, 0)
+        self.assertEqual(out["channels"]["github"]["status"], "rate_limited")
+        self.assertTrue(out["channels"]["github"]["rate_limited"])
+        self.assertEqual(out["channels"]["github"]["http_status"], 403)
+        self.assertTrue(any("rate-limited" in w for w in out["warnings"]))
+        mock_verify.assert_not_called()
+
+        # fetch_arxiv passes retries=0 to alphaxiv_call
+        captured_retries = []
+        def fake_ax(tool, args, timeout=60, retries=None):
+            captured_retries.append(retries)
+            return ""
+        intent = SimpleNamespace(objective="attention", english_terms=["attention"], top=5)
+        with mock.patch.object(core, "secret", side_effect=lambda k: "ax-key" if k == "ALPHAXIV_API_KEY" else None), \
+             mock.patch.object(quick.alphaxiv_op, "alphaxiv_call", side_effect=fake_ax), \
+             mock.patch.object(core, "get_json", return_value=[]), \
+             mock.patch.object(core, "http", return_value=SimpleNamespace(text="<feed xmlns='http://www.w3.org/2005/Atom'/>")):
+            quick.fetch_arxiv(intent, timeout=2.0)
+        self.assertEqual(captured_retries, [0])
+
+    def test_reuse_ttl_reuse_first_short_circuit_and_fetch_fulltext(self):
+        with tempfile.TemporaryDirectory(prefix="quick-phase1-") as td:
+            vault_root = os.path.join(td, "vaults")
+            v_old = os.path.join(vault_root, "old-vault")
+            os.makedirs(v_old, exist_ok=True)
+            cache_home = os.path.join(td, "xdg-cache")
+
+            fresh_ts = "2099-01-01T00:00:00+00:00"
+            stale_ts = "2020-01-01T00:00:00+00:00"
+            records = [
+                {
+                    "evidence_id": "E01",
+                    "key": "url:https://ex.dev/stale",
+                    "canonical_url": "https://ex.dev/stale",
+                    "title": "Stale KV Cache Context Compression Benchmark",
+                    "raw_text": "KV cache context compression saves memory.",
+                    "last_seen": stale_ts,
+                },
+                {
+                    "evidence_id": "E02",
+                    "key": "url:https://ex.dev/fresh1",
+                    "canonical_url": "https://ex.dev/fresh1",
+                    "title": "KV Cache Context Compression Study A",
+                    "raw_text": "KV cache context compression cuts HBM bandwidth load by 40%.",
+                    "last_seen": fresh_ts,
+                },
+                {
+                    "evidence_id": "E03",
+                    "key": "url:https://ex.dev/fresh2",
+                    "canonical_url": "https://ex.dev/fresh2",
+                    "title": "KV Cache Context Compression Study B",
+                    "raw_text": "KV cache context compression preserves needle recall at 128K.",
+                    "last_seen": fresh_ts,
+                },
+                {
+                    "evidence_id": "E04",
+                    "key": "url:https://ex.dev/fresh3",
+                    "canonical_url": "https://ex.dev/fresh3",
+                    "title": "KV Cache Context Compression Study C",
+                    "raw_text": "KV cache context compression scales multi-turn serving.",
+                    "last_seen": fresh_ts,
+                },
+            ]
+            with open(os.path.join(v_old, "evidence.jsonl"), "w", encoding="utf-8") as f:
+                for r in records:
+                    f.write(json.dumps(r) + "\n")
+
+            # 1) --reuse-first + --reuse-ttl short-circuits live channels & skips stale E01
+            live_called = []
+            def fail_if_called(intent, timeout):
+                live_called.append(True)
+                return []
+
+            with mock.patch.dict(os.environ, {"MOYU_VAULT_ROOT": vault_root, "XDG_CACHE_HOME": cache_home}, clear=False), \
+                 mock.patch.dict(quick.CHANNEL_RUNNERS, {"parallel": fail_if_called, "exa": fail_if_called}):
+                code, out, _ = _run_quick_main([
+                    "--objective", "KV cache context compression benchmark",
+                    "--queries", "kv cache context compression",
+                    "--sources", "web",
+                    "--top", "6",
+                    "--reuse-first",
+                    "--reuse-ttl", "3600",
+                    "--reuse-threshold", "4.0",
+                ])
+            self.assertEqual(code, 0)
+            self.assertEqual(live_called, [])
+            self.assertTrue(out.get("cache_short_circuit"))
+            self.assertTrue(out["reuse"]["short_circuit"])
+            self.assertEqual(out["channels"]["parallel"]["status"], "skipped_cache")
+            urls = {it["url"] for it in out["items"]}
+            self.assertNotIn("https://ex.dev/stale", urls)
+            self.assertTrue({"https://ex.dev/fresh1", "https://ex.dev/fresh2", "https://ex.dev/fresh3"}.issubset(urls))
+
+            # 2) --fetch-fulltext persists into read_cache + attaches read_cache_sha256 in evidence.jsonl
+            target_vault = os.path.join(td, "ft-vault")
+            fake_live = {
+                "parallel": lambda intent, timeout: [{
+                    "kind": "paper",
+                    "url": "https://arxiv.org/abs/2601.12345",
+                    "title": "Sample Paper",
+                    "source": "parallel",
+                    "snippet": "Short abstract snippet.",
+                }],
+                "exa": lambda intent, timeout: [],
+            }
+            def fake_web_fetch(a):
+                payload = {
+                    "query": a.url,
+                    "provider": "parallel",
+                    "items": [{
+                        "kind": "page",
+                        "id": "url:" + a.url[0],
+                        "title": "Sample Paper HTML",
+                        "url": a.url[0],
+                        "snippet": "Full-text detail: throughput rose by 3.1x on H100 under 64K context with quantized KV cache.",
+                    }],
+                }
+                core.cache_put(
+                    "fetch",
+                    {"urls": [core.canon_url(a.url[0])], "objective": a.objective or "", "max_chars": a.max_chars, "provider": a.provider},
+                    payload,
+                )
+                return payload
+
+            with mock.patch.dict(os.environ, {"MOYU_VAULT_ROOT": "", "XDG_CACHE_HOME": cache_home}, clear=False), \
+                 mock.patch.dict(quick.CHANNEL_RUNNERS, fake_live), \
+                 mock.patch.object(core, "secret", return_value=None), \
+                 mock.patch.object(quick.web_op, "cmd_fetch", side_effect=fake_web_fetch):
+                code_ft, out_ft, _ = _run_quick_main([
+                    "--objective", "quantized KV cache throughput",
+                    "--queries", "quantized kv cache",
+                    "--sources", "web",
+                    "--fetch-fulltext",
+                    "--save-store", target_vault,
+                    "--question-id", "Q1",
+                ])
+            self.assertEqual(code_ft, 0)
+            self.assertIn("read_cache_sha256", out_ft["items"][0])
+            self.assertEqual(len(out_ft["items"][0]["read_cache_sha256"]), 64)
+            stored = quick._read_jsonl(os.path.join(target_vault, "evidence.jsonl"))
+            self.assertEqual(stored[0]["read_cache_sha256"], out_ft["items"][0]["read_cache_sha256"])
+            self.assertIn("3.1x on H100", stored[0]["raw_text"])
+            self.assertTrue(os.path.isfile(os.path.join(cache_home, "topic-research", "read_cache", "index.jsonl")))
+
 
 if __name__ == "__main__":
     unittest.main()

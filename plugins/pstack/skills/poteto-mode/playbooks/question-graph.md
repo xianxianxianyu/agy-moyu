@@ -34,38 +34,47 @@ Interactive Mermaid question-graph retrieval loop backed by a plain-file persist
 └── views/<Q_id>.md   # Linked local Markdown reports spawned from edge-node Pivots
 ```
 
-## Execution Loop
+## Execution Loop (Default Rediscovery Pipeline)
 
 1. **Draft & Show in Pele:** Draft the balanced 7–11 node `flowchart TD` (after applying Reverse Decision-Pivotal Probing above) and call `agy-pele` `render_mermaid(title="Question Graph — <slug>", mermaid="...")` (save the returned `id`; if the Pele side pane is unavailable, fall back cleanly to a fenced ```` ```mermaid ```` block in chat).
-2. **Human Edit Gate:** Pause briefly for user edits—clicking nodes in Pele to edit labels, add upstream/downstream questions, delete irrelevant branches, or mark `★ 设为 Pivot 中心`, or replying in chat. Once confirmed, read back the latest edited Mermaid via `agy-pele` `get_diagram({ id })` (or `{}` for latest) and sync it into the vault:
+2. **Human Edit Gate & Cross-Vault Reuse Preview:** Pause briefly for user edits—clicking nodes in Pele to edit labels, add upstream/downstream questions, delete irrelevant branches, or mark `★ 设为 Pivot 中心`, or replying in chat. Once confirmed, read back the latest edited Mermaid via `agy-pele` `get_diagram({ id })` (or `{}` for latest), sync it into the vault, and check reusable prior findings (bilingual CN↔EN concept matching + domain-stopword dampening):
    ```bash
-   agy-moyu qgraph sync --store .research/<slug> --mermaid-file /tmp/graph.mmd
+   moyu qgraph sync --store .research/<slug> --mermaid-file /tmp/graph.mmd
+   moyu qgraph reuse-check --store .research/<slug>
    ```
    `sync` preserves previously hydrated answers for unchanged nodes and resets only modified/new nodes to `draft`.
-3. **Delta Multi-Source Hydration:** Compute topological order (`up → center → down → fringe`) and hydrate only unhydrated nodes via `ops/quick.py` (following `/quick-research` query formulation; keep raw sources in `evidence.jsonl`, never dump raw payloads into CoT, per `principle-guard-the-context-window`):
+3. **Rediscovery Waves & DAG-Scoped Prompts (Leaves First → First-Author Center Last):**
+   Compute `rediscover_waves` (upstream/downstream/fringe leaf investigators run concurrently FIRST into shared `evidence.jsonl`; `center` `Q0` runs LAST as First-Author synthesizing the report without re-researching siblings). Generate scoped prompts preserving First-Principles Theory, `理论局限 / 工程问题 / 实验缺陷` triage, and Critical Cache Audit (`相信问题可解，怀疑每一种解法`):
    ```bash
-   agy-moyu qgraph plan --store .research/<slug>
-   agy-moyu search --objective "<question>" --queries "<q1>" "<q2>" --save-store .research/<slug> --question-id Q1
-   agy-moyu qgraph record --store .research/<slug> --id Q1 --gist "<=120字核心结论>" --status verified --evidence E01 E02 --discover "<optional fringe question>"
+   moyu qgraph plan --store .research/<slug>
+   moyu qgraph prompt --store .research/<slug> --node Q1 --mode rediscover --budget-min 35
    ```
-   If `--discover` appended fringe questions, call `render_mermaid` again with the updated `.research/<slug>/graph.mmd` so Pele reflects them live.
-4. **Dual-Surface Output & Long-Term Retrieval:**
-   - *Human-facing report (`.research/<slug>/report.md`):* Walk the Mermaid topological flow (upstream framing → center synthesis with a **dynamic high-differentiation comparison table** → downstream tradeoffs/pitfalls with verbatim source links → open fringe leads). Keep the top fenced ```` ```mermaid ```` graph, but emit **zero internal `Q0/E01` IDs in body prose** and **never fixed `What | Why | How | Result` table columns** (weave What, Why, How, and Result implicitly in cohesive prose; apply `/unslop`). Gate with:
+   Each leaf investigator runs:
+   - `moyu recall "<question>"` first (covers BOTH `~/.moyu/vault` and indexed `read_cache/index.jsonl` in <100ms — never `ls`/`glob` raw `read_cache/*.json`; use `moyu cache search "<kw>"` for targeted paper lookup).
+   - `moyu search --objective "<question>" --queries "<q1>" "<q2>" --sources web,github,hn,arxiv --save-store .research/<slug> --question-id Q1 --reuse-first --fetch-fulltext` (shared writeback, cache-first short-circuit, rate-paced GitHub/arXiv, optional full-text `read_cache` bridge).
+   - Hard fan-out cap (max 0–1 helper), simulation off by default (`--allow-sim` opt-in with `[Synthetic Simulation]` isolation), 25%/55%/20% timebox freeze -> `<vault>/nodes/<Q_id>.md` + `moyu qgraph record`:
+   ```bash
+   moyu qgraph record --store .research/<slug> --id Q1 --gist "<=120字核心结论>" --status verified --evidence E01 E02 --discover "<optional fringe question>"
+   ```
+   For Antigravity automated runs, invoke `plugins/pstack/skills/topic-research/scripts/qgraph_rediscover_workflow.py` via `run_workflow` (writes `<vault>/run_metrics.json`). If `--discover` appended fringe questions, call `render_mermaid` again with updated `graph.mmd`.
+4. **Dual-Surface Output, Quality Gate & Long-Term Retrieval:**
+   - *Human-facing report (`.research/<slug>/report.md`):* Center `Q0` loads `moyu qgraph index`, reads `<vault>/nodes/*.md`, and drills into `evidence.jsonl` via `moyu search read` — synthesizing along the causal topological flow (dynamic high-differentiation comparison table, explicit `理论局限 / 工程问题 / 实验缺陷` triage, URL-grounded metrics or `[Synthetic Simulation]`). Keep the top fenced ```` ```mermaid ```` graph, emit **zero internal `Q0/E01` IDs in body prose**, and **never fixed `What | Why | How | Result` table columns** (weave What, Why, How, and Result implicitly in cohesive prose; apply `/unslop`). Gate with:
      ```bash
-     agy-moyu qgraph check-report --store .research/<slug> --report .research/<slug>/report.md
+     moyu qgraph check-report --store .research/<slug> --report .research/<slug>/report.md --mode rediscover
      ```
+     (Pass `--strict-grounding` to promote ungrounded URLs to hard errors.)
    - *Agent long-term recall (future sessions):* Load the compact question-relation index (~1k tokens) instead of rereading full reports, reason over edges, then pull verbatim quotes zero-network:
      ```bash
-     agy-moyu qgraph index --store .research/<slug> --max-chars 6000
-     agy-moyu search read --store .research/<slug> --question-id Q3 --goal "<specific sub-question>"
+     moyu qgraph index --store .research/<slug> --max-chars 6000
+     moyu search read --store .research/<slug> --question-id Q3 --goal "<specific sub-question>"
      ```
-5. **Edge-Node Pivot Expansion:** When the user marks a fringe node `★ Pivot` in Pele (`%% PIVOT: <Q_id>`) or asks to pivot on a fringe question, call `get_diagram` → `agy-moyu qgraph sync` → extract an O(1) 1-hop context seed (no full old report loaded):
+5. **Edge-Node Pivot Expansion:** When the user marks a fringe node `★ Pivot` in Pele (`%% PIVOT: <Q_id>`) or asks to pivot on a fringe question, call `get_diagram` → `moyu qgraph sync` → extract an O(1) 1-hop context seed (no full old report loaded):
    ```bash
-   agy-moyu qgraph pivot --store .research/<slug>
+   moyu qgraph pivot --store .research/<slug>
    ```
-   Draft a focused 4–6 node local subgraph centered on `<Q_id>`, render in Pele for confirmation, merge it into the master vault (clearing `%% PIVOT:`), run delta `agy-moyu search` (auto-deduping URLs against existing `evidence.jsonl`), and compile linked `.research/<slug>/views/<Q_id>.md` verified with `check-report`:
+   Draft a focused 4–6 node local subgraph centered on `<Q_id>`, render in Pele for confirmation, merge it into the master vault (clearing `%% PIVOT:`), run delta `moyu search` (auto-deduping URLs against existing `evidence.jsonl`), and compile linked `.research/<slug>/views/<Q_id>.md` verified with `check-report`:
    ```bash
-   agy-moyu qgraph sync --store .research/<slug> --mermaid-file /tmp/pivot.mmd --merge
+   moyu qgraph sync --store .research/<slug> --mermaid-file /tmp/pivot.mmd --merge
    ```
 
 **Reply:** vault path (`.research/<slug>/report.md` or `views/<Q_id>.md`), 3-sentence takeaway answering the center question(s), any open fringe leads the user can click `★ Pivot` on in Pele, and `check-report` pass status (`principle-prove-it-works`).

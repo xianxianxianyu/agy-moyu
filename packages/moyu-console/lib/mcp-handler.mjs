@@ -63,22 +63,36 @@ const MCP_TOOLS = [
   {
     name: "moyu_qgraph",
     description:
-      "Inspect question-graph vaults on the Moyu Hub: list vaults, read compact index, compute topological plan, emit O(1) pivot seed, or preview cross-vault reuse.",
+      "Inspect question-graph vaults on the Moyu Hub: list vaults, read compact index, compute topological wave plan, emit rediscovery prompt, emit O(1) pivot seed, or preview cross-vault reuse.",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["vaults", "index", "plan", "pivot", "reuse-check"],
+          enum: ["vaults", "index", "plan", "prompt", "pivot", "reuse-check"],
           description: "Question-graph action to execute.",
         },
         slug: {
           type: "string",
-          description: "Vault slug (required for index, plan, pivot, reuse-check).",
+          description: "Vault slug (required for index, plan, prompt, pivot, reuse-check).",
         },
         node: {
           type: "string",
-          description: "Optional focal node ID for pivot (e.g. Q2).",
+          description: "Optional focal node ID for pivot or prompt (e.g. Q2).",
+        },
+        mode: {
+          type: "string",
+          enum: ["rediscover", "fast"],
+          description: "Optional prompt mode (default: rediscover).",
+        },
+        allowSim: {
+          type: "boolean",
+          description: "Allow isolated [Synthetic Simulation] scripts in prompt output.",
+        },
+        budgetMin: {
+          type: "integer",
+          minimum: 5,
+          description: "Optional node timebox budget in minutes for prompt output.",
         },
       },
       required: ["action"],
@@ -86,7 +100,7 @@ const MCP_TOOLS = [
   },
 ];
 
-const ALLOWED_QGRAPH_ACTIONS = new Set(["vaults", "index", "plan", "pivot", "reuse-check"]);
+const ALLOWED_QGRAPH_ACTIONS = new Set(["vaults", "index", "plan", "prompt", "pivot", "reuse-check"]);
 
 function rpcResult(id, result) {
   return {
@@ -195,6 +209,9 @@ export function createMcpHandler(hubRpc) {
             subcommand: action,
             slug: args.slug,
             node: args.node,
+            ...(args.mode ? { mode: args.mode } : {}),
+            ...(args.allowSim !== undefined ? { allowSim: Boolean(args.allowSim) } : {}),
+            ...(args.budgetMin !== undefined ? { budgetMin: Number(args.budgetMin) } : {}),
           });
         } else {
           return {

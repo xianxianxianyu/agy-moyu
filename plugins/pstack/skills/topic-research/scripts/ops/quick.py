@@ -38,7 +38,7 @@ import alphaxiv as alphaxiv_op
 import eng as eng_op
 import web as web_op
 
-for _reuse_field in ("reused_from_vault", "reused_from_evidence_id", "cache_hit"):
+for _reuse_field in ("reused_from_vault", "reused_from_evidence_id", "cache_hit", "read_cache_sha256"):
     if _reuse_field not in core.ITEM_ORDER:
         core.ITEM_ORDER = (*core.ITEM_ORDER, _reuse_field)
 
@@ -47,6 +47,7 @@ DEFAULT_TIMEOUT = 8.0
 DEFAULT_TOP = 10
 DEFAULT_MAX_CHARS = 10000
 DEFAULT_READ_MAX_CHARS = 4000
+DEFAULT_REUSE_THRESHOLD = 4.0
 MAX_QUERIES = 4
 RRF_K = 60
 ARXIV_API = "https://export.arxiv.org/api/query"
@@ -546,6 +547,10 @@ def fetch_github(intent: SimpleNamespace, timeout: float) -> list[dict]:
                     it = eng_op.repo_item(repo)
                     seen_ids.add(it["id"])
                     items.append(it)
+            except core.HttpFail as e:
+                if e.status in (403, 429):
+                    raise
+                core.warn(f"github entity {ent}: {e}")
             except core.Fail as e:
                 core.warn(f"github entity {ent}: {e}")
         else:
@@ -675,6 +680,7 @@ def fetch_arxiv(intent: SimpleNamespace, timeout: float) -> list[dict]:
                     "difficulty": 3,
                 },
                 timeout=timeout,
+                retries=0,
             )
             ax_items = alphaxiv_op._ax_items(text)
             if ax_items:
@@ -776,6 +782,19 @@ def run_channels_concurrently(
                 rows = fut.result() or []
                 results_by_channel[name] = rows
                 channel_status[name] = {"status": "ok", "count": len(rows), "ms": elapsed_ms}
+            except core.HttpFail as e:
+                if e.status == 429 or (name == "github" and e.status == 403):
+                    core.warn(f"channel {name} rate-limited (HTTP {e.status}): {e}")
+                    channel_status[name] = {
+                        "status": "rate_limited",
+                        "rate_limited": True,
+                        "http_status": e.status,
+                        "error": str(e),
+                        "ms": elapsed_ms,
+                    }
+                else:
+                    core.warn(f"channel {name} failed: {e}")
+                    channel_status[name] = {"status": "error", "error": str(e), "ms": elapsed_ms}
             except core.Fail as e:
                 core.warn(f"channel {name} failed: {e}")
                 channel_status[name] = {"status": "error", "error": str(e), "ms": elapsed_ms}
@@ -1059,13 +1078,153 @@ def discover_reuse_vaults(reuse_spec: str, *, exclude_store: str | None = None, 
     return vaults
 
 
-def load_prior_vault_evidence(reuse_spec: str, *, exclude_store: str | None = None, vault_root: str | None = None) -> list[tuple[str, dict]]:
-    """Load all prior evidence records from resolved reuse vaults as [(prior_slug, record)]."""
+def _is_record_fresh(rec: dict, ttl_seconds: float | None, now_ts: float | None = None) -> bool:
+    """Return True when ttl_seconds is None or record timestamp is within ttl_seconds."""
+    if ttl_seconds is None:
+        return True
+    ref_ts = now_ts if now_ts is not None else time.time()
+    raw_ts = rec.get("last_seen") or rec.get("first_seen") or rec.get("updated_at")
+    parsed_ts = core._parse_iso_ts(raw_ts if isinstance(raw_ts, str) else None)
+    if parsed_ts is None:
+        return False
+    return (ref_ts - parsed_ts) <= ttl_seconds
+
+
+def load_prior_vault_evidence(
+    reuse_spec: str,
+    *,
+    exclude_store: str | None = None,
+    vault_root: str | None = None,
+    ttl: float | None = None,
+) -> list[tuple[str, dict]]:
+    """Load prior evidence records from resolved reuse vaults as [(prior_slug, record)], optionally filtered by TTL."""
+    now_ts = time.time()
     loaded: list[tuple[str, dict]] = []
     for slug, ev_file in discover_reuse_vaults(reuse_spec, exclude_store=exclude_store, vault_root=vault_root):
         for rec in _read_jsonl(ev_file):
+            if ttl is not None and not _is_record_fresh(rec, ttl, now_ts):
+                continue
             loaded.append((slug, rec))
     return loaded
+
+
+def _load_read_cache_candidates(
+    query_text: str,
+    objective: str,
+    top_n: int,
+    ttl: float | None = None,
+) -> list[dict]:
+    """Query indexed `read_cache/index.jsonl` and convert matches to quick.py item candidates."""
+    rows = core.search_read_cache(query_text, limit=max(8, top_n), ttl=ttl)
+    items: list[dict] = []
+    for row in rows:
+        raw_text = str(row.get("preview") or "")
+        cached_path = row.get("path") or ""
+        if cached_path and os.path.isfile(cached_path):
+            try:
+                with open(cached_path, encoding="utf-8") as f:
+                    payload = json.load(f)
+                c_items = payload.get("items") if isinstance(payload, dict) else None
+                if isinstance(c_items, list):
+                    joined = "\n\n".join(str(x.get("snippet") or "") for x in c_items if isinstance(x, dict) and x.get("snippet"))
+                    if joined.strip():
+                        raw_text = joined.strip()
+            except (OSError, json.JSONDecodeError):
+                pass
+        url = str(row.get("url") or "").strip()
+        aid = str(row.get("arxiv_id") or "").strip()
+        if not url and aid:
+            url = f"https://www.alphaxiv.org/abs/{aid}"
+        canon = canonicalize_url(url) if url else ""
+        key = f"arxiv:{aid}" if aid else (dedup_key(canon) if canon else f"cache:{row.get('sha256', '')[:16]}")
+        snippet, obj_score = extract_verbatim_snippet(raw_text, objective, max_chars=480)
+        ns = str(row.get("namespace") or "cache")
+        score = float(row.get("score") or 0.0)
+        items.append({
+            "kind": "paper" if ns == "pdf" or aid else "web",
+            "id": key,
+            "title": str(row.get("title") or aid or canon),
+            "url": canon or url,
+            "canonical_url": canon or url,
+            "source": f"read_cache:{ns}",
+            "sources": [f"read_cache:{ns}"],
+            "multi_source_hits": 1,
+            "metrics": {},
+            "links": {"pdf": f"https://arxiv.org/pdf/{aid}.pdf"} if aid else {},
+            "extra": {"reuse_score": round(score, 4), "cache_namespace": ns},
+            "rrf_score": round(min(0.03, 0.01 + score * 0.001), 6),
+            "snippet": snippet,
+            "reused_from_vault": "read_cache",
+            "read_cache_sha256": row.get("sha256"),
+            "cache_hit": True,
+            "_raw_text": raw_text,
+            "_obj_score": obj_score,
+        })
+    return items
+
+
+def enrich_fulltext_to_cache(items: list[dict], objective: str, *, max_items: int = 2) -> None:
+    """Fetch full text for up to `max_items` top arXiv/web hits lacking rich text and persist in `read_cache`."""
+    fetched = 0
+    for it in items:
+        if fetched >= max_items:
+            break
+        url = str(it.get("canonical_url") or it.get("url") or "").strip()
+        if not url or parse_github_repo_url(url):
+            continue
+        if it.get("read_cache_sha256"):
+            continue
+        if it.get("kind") not in ("paper", "web"):
+            continue
+        if len(str(it.get("_raw_text") or "")) >= 2500:
+            continue
+
+        aid = core.norm_arxiv(url)
+        if not aid and str(it.get("id") or "").startswith("arxiv:"):
+            aid = core.norm_arxiv(str(it["id"]).split(":", 1)[1])
+
+        try:
+            if aid and core.secret("ALPHAXIV_API_KEY"):
+                pdf_args = SimpleNamespace(
+                    paper=aid,
+                    question=[objective],
+                    max_chars=20000,
+                    no_cache=False,
+                )
+                res = alphaxiv_op.cmd_pdf(pdf_args)
+                sha = core.cache_digest({"paper": aid, "questions": [objective], "max_chars": 20000})
+            else:
+                target_url = f"https://arxiv.org/html/{aid}" if aid else url
+                fetch_args = SimpleNamespace(
+                    url=[target_url],
+                    objective=objective,
+                    provider="auto",
+                    max_chars=20000,
+                    no_cache=False,
+                )
+                res = web_op.cmd_fetch(fetch_args)
+                sha = core.cache_digest({
+                    "urls": [core.canon_url(target_url)],
+                    "objective": objective or "",
+                    "max_chars": 20000,
+                    "provider": "auto",
+                })
+        except core.Fail as e:
+            core.warn(f"fetch-fulltext skipped for {url}: {e}")
+            continue
+        except Exception as e:  # noqa: BLE001
+            core.warn(f"fetch-fulltext skipped for {url}: {type(e).__name__}: {e}")
+            continue
+
+        blocks = [str(x.get("snippet") or "") for x in (res.get("items") or []) if isinstance(x, dict) and x.get("snippet")]
+        full_text = "\n\n".join(b for b in blocks if b.strip())
+        if full_text:
+            it["_raw_text"] = _merge_raw_text(it.get("_raw_text") or "", full_text)
+            snippet, _ = extract_verbatim_snippet(it["_raw_text"], objective, max_chars=480)
+            if snippet:
+                it["snippet"] = snippet
+            it["read_cache_sha256"] = sha
+            fetched += 1
 
 
 def _record_richness(rec: dict) -> int:
@@ -1421,6 +1580,8 @@ def save_evidence_store(
                     rec["reused_from_vault"] = it["reused_from_vault"]
                 if it.get("reused_from_evidence_id") and not rec.get("reused_from_evidence_id"):
                     rec["reused_from_evidence_id"] = it["reused_from_evidence_id"]
+                if it.get("read_cache_sha256") and not rec.get("read_cache_sha256"):
+                    rec["read_cache_sha256"] = it["read_cache_sha256"]
                 rec["last_seen"] = now
                 modified_existing = True
                 it["evidence_id"] = rec["evidence_id"]
@@ -1450,6 +1611,7 @@ def save_evidence_store(
                     "readme": readme or None,
                     "reused_from_vault": it.get("reused_from_vault"),
                     "reused_from_evidence_id": it.get("reused_from_evidence_id"),
+                    "read_cache_sha256": it.get("read_cache_sha256"),
                     "first_seen": now,
                     "last_seen": now,
                 })
@@ -1491,6 +1653,8 @@ def _strip_internal_fields(items: list[dict]) -> list[dict]:
             finished["reused_from_evidence_id"] = it["reused_from_evidence_id"]
         if it.get("cache_hit"):
             finished["cache_hit"] = True
+        if it.get("read_cache_sha256"):
+            finished["read_cache_sha256"] = it["read_cache_sha256"]
         cleaned.append(finished)
     return cleaned
 
@@ -1625,6 +1789,11 @@ def cmd_search(a):
     )
 
     t0 = time.monotonic()
+    reuse_ttl = float(a.reuse_ttl) if getattr(a, "reuse_ttl", None) is not None else None
+    reuse_first = bool(getattr(a, "reuse_first", False))
+    reuse_threshold = float(getattr(a, "reuse_threshold", DEFAULT_REUSE_THRESHOLD))
+    fetch_fulltext = bool(getattr(a, "fetch_fulltext", False))
+
     reuse_spec, is_auto_reuse = resolve_effective_reuse_spec(a)
     prior_entries: list[tuple[str, dict]] = []
     if reuse_spec:
@@ -1632,35 +1801,83 @@ def cmd_search(a):
             reuse_spec,
             exclude_store=a.save_store,
             vault_root=getattr(a, "vault_root", None),
+            ttl=reuse_ttl,
         )
 
-    results_by_channel, channel_status = run_channels_concurrently(channels, intent, timeout)
-    ranked = merge_and_rank(results_by_channel, objective)
-
+    cache_short_circuit = False
+    ranked: list[dict] = []
+    channel_status: dict[str, dict] = {}
     reuse_meta: dict | None = None
     semantic_reused: list[dict] = []
-    if reuse_spec:
-        semantic_reused, reuse_meta = apply_cross_vault_reuse(
-            ranked,
+
+    if reuse_first and not getattr(a, "no_reuse", False):
+        query_text = " ".join([objective, *raw_queries, *entities]).strip()
+        vault_sem, pre_meta = apply_cross_vault_reuse(
+            [],
             prior_entries,
             objective=objective,
             queries=raw_queries,
             entities=entities,
+            max_semantic=max(MAX_REUSED_SEMANTIC, top_n),
         )
-        reuse_meta["mode"] = "auto" if is_auto_reuse else "explicit"
+        rc_cands = _load_read_cache_candidates(query_text, objective, top_n, ttl=reuse_ttl)
+        merged_local: list[dict] = []
+        seen_local: set[str] = set()
+        for cand in [*vault_sem, *rc_cands]:
+            key = cand.get("id") or cand.get("canonical_url") or cand.get("url")
+            if not key or key in seen_local:
+                continue
+            seen_local.add(key)
+            merged_local.append(cand)
+        merged_local.sort(key=lambda it: -float((it.get("extra") or {}).get("reuse_score") or 0.0))
+        high_conf = [it for it in merged_local if float((it.get("extra") or {}).get("reuse_score") or 0.0) >= reuse_threshold]
+        need_count = max(3, top_n // 2)
+        if len(high_conf) >= need_count:
+            cache_short_circuit = True
+            ranked = high_conf
+            selected = high_conf[:top_n]
+            channel_status = {ch: {"status": "skipped_cache", "count": 0, "ms": 0} for ch in channels}
+            reuse_meta = {
+                **pre_meta,
+                "mode": "cache_first",
+                "short_circuit": True,
+                "threshold": reuse_threshold,
+            }
 
-    # Top-3 GitHub Auto-Verification (live stars, updated date, concise README excerpt)
-    # Repos already hydrated from prior vault cache have stars + updated + _readme and are skipped automatically.
-    enrich_top_github_repos(ranked, objective, timeout)
+    if not cache_short_circuit:
+        results_by_channel, channel_status = run_channels_concurrently(channels, intent, timeout)
+        ranked = merge_and_rank(results_by_channel, objective)
 
-    if semantic_reused:
-        if len(ranked) + len(semantic_reused) <= top_n:
-            selected = ranked + semantic_reused
+        if reuse_spec:
+            semantic_reused, reuse_meta = apply_cross_vault_reuse(
+                ranked,
+                prior_entries,
+                objective=objective,
+                queries=raw_queries,
+                entities=entities,
+            )
+            reuse_meta["mode"] = "auto" if is_auto_reuse else "explicit"
+            if reuse_first:
+                reuse_meta["short_circuit"] = False
+
+        # Top-3 GitHub Auto-Verification (live stars, updated date, concise README excerpt)
+        # Skip when GitHub channel hit HTTP 403/429 rate-limit to avoid wasting quota.
+        if (channel_status.get("github") or {}).get("rate_limited"):
+            core.warn("github auto-verify skipped: github channel rate-limited")
         else:
-            reuse_slots = min(len(semantic_reused), max(1, top_n // 3))
-            selected = ranked[: max(0, top_n - reuse_slots)] + semantic_reused[:reuse_slots]
-    else:
-        selected = ranked[:top_n]
+            enrich_top_github_repos(ranked, objective, timeout)
+
+        if semantic_reused:
+            if len(ranked) + len(semantic_reused) <= top_n:
+                selected = ranked + semantic_reused
+            else:
+                reuse_slots = min(len(semantic_reused), max(1, top_n // 3))
+                selected = ranked[: max(0, top_n - reuse_slots)] + semantic_reused[:reuse_slots]
+        else:
+            selected = ranked[:top_n]
+
+        if fetch_fulltext:
+            enrich_fulltext_to_cache(selected, objective, max_items=2)
 
     # Allocate snippet budget cleanly per returned item before formatting
     per_item_snippet = max(160, min(520, (max_chars - 1600) // max(1, len(selected))))
@@ -1709,7 +1926,8 @@ def cmd_search(a):
     else:
         next_hint = (
             "Synthesize answer from verbatim snippets above with clickable source URLs; "
-            "for deeper causal scoping run: moyu playbook get question-graph"
+            "for deeper question-tree rediscovery run: moyu playbook get question-graph "
+            "(or moyu qgraph prompt --store <vault> --mode rediscover)"
         )
     payload = {
         "objective": objective,
@@ -1720,6 +1938,7 @@ def cmd_search(a):
         "elapsed_ms": int((time.monotonic() - t0) * 1000),
         "channels": channel_status,
         "total_merged": len(ranked) + len(semantic_reused),
+        **({"cache_short_circuit": True} if cache_short_circuit else {}),
         **store_meta,
         **({"reuse": reuse_meta} if reuse_meta is not None else {}),
         "items": public_items,
@@ -1863,6 +2082,10 @@ def build_parser():
     s.add_argument("--question-id", help="optional question ID tag (e.g. Q3) saved with evidence records")
     s.add_argument("--reuse-from", metavar="DIRS", help="vault root or comma-separated vault dirs to reuse cached evidence from (auto-enabled from default vault root unless --no-reuse)")
     s.add_argument("--no-reuse", action="store_true", help="disable automatic local vault cache reuse")
+    s.add_argument("--reuse-ttl", type=float, default=None, help="ignore cached vault/read_cache evidence older than N seconds")
+    s.add_argument("--reuse-first", action="store_true", help="check local vault + read_cache first and short-circuit live search when coverage suffices")
+    s.add_argument("--reuse-threshold", type=float, default=DEFAULT_REUSE_THRESHOLD, help=f"min relevance score for --reuse-first short-circuit (default: {DEFAULT_REUSE_THRESHOLD})")
+    s.add_argument("--fetch-fulltext", action="store_true", help="fetch & cache full text via alphaXiv/web.py into read_cache for top-2 arXiv/web hits")
     s.add_argument("--vault-root", metavar="DIR", help="default permanent vault root (default: MOYU_VAULT_ROOT or ~/.moyu/vault)")
 
     r = add("read", aliases=["drill-down"], help="zero-network verbatim drill-down from saved evidence.jsonl")

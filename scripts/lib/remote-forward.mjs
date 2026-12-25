@@ -255,9 +255,9 @@ export async function runRemoteCommand(cmd, args, { remote, token }) {
         'moyu recall "<query>" [--top 5] [--max-chars 6000]',
       );
     }
-    const { flags, positional } = parseFlags(args, new Set(['text', 'help']));
+    const { flags, positional } = parseFlags(args, new Set(['text', 'no-read-cache', 'help']));
     if (flags.help) {
-      console.log('Usage: moyu recall "<query>" [--top 5] [--max-chars 6000] [--text]');
+      console.log('Usage: moyu recall "<query>" [--top 5] [--max-chars 6000] [--no-read-cache] [--text]');
       return 0;
     }
     const query = String(flags.query || positional.join(' ')).trim();
@@ -270,6 +270,7 @@ export async function runRemoteCommand(cmd, args, { remote, token }) {
     const payload = { query };
     if (flags.top !== undefined) payload.top = Number(flags.top);
     if (flags['max-chars'] !== undefined) payload.maxChars = Number(flags['max-chars']);
+    if (flags['no-read-cache']) payload.noReadCache = true;
     if (flags.text) payload.text = true;
 
     const { status, data } = await hubRequest(remote, 'POST', '/api/rpc/recall', payload, token);
@@ -320,7 +321,7 @@ export async function runRemoteCommand(cmd, args, { remote, token }) {
     const searchArgs = args[0] === 'search' ? args.slice(1) : args;
     const { flags, positional } = parseFlags(
       searchArgs,
-      new Set(['deep', 'no-reuse', 'help']),
+      new Set(['deep', 'no-reuse', 'reuse-first', 'fetch-fulltext', 'help']),
       new Set(['queries', 'entities']),
     );
     const payload = { subcommand: 'search' };
@@ -334,6 +335,10 @@ export async function runRemoteCommand(cmd, args, { remote, token }) {
     if (flags['max-chars'] !== undefined) payload.maxChars = Number(flags['max-chars']);
     if (flags.deep) payload.deep = true;
     if (flags['no-reuse']) payload.noReuse = true;
+    if (flags['reuse-ttl'] !== undefined) payload.reuseTtl = Number(flags['reuse-ttl']);
+    if (flags['reuse-first']) payload.reuseFirst = true;
+    if (flags['reuse-threshold'] !== undefined) payload.reuseThreshold = Number(flags['reuse-threshold']);
+    if (flags['fetch-fulltext']) payload.fetchFulltext = true;
     if (flags['save-store']) payload.saveSlug = normalizeSlug(flags['save-store']);
     if (flags['question-id']) payload.questionId = String(flags['question-id']);
 
@@ -345,18 +350,18 @@ export async function runRemoteCommand(cmd, args, { remote, token }) {
   if (cmd === 'qgraph') {
     if (args.length === 0) {
       return emitError(
-        'Missing subcommand for `moyu qgraph`. Expected: sync, plan, record, index, pivot, merge-pivot, check-report, vaults, focus, reuse-check.',
+        'Missing subcommand for `moyu qgraph`. Expected: sync, plan, prompt, record, index, pivot, merge-pivot, check-report, vaults, focus, reuse-check.',
         'moyu qgraph sync --store <slug> --mermaid-file <graph.mmd>',
       );
     }
     const sub = args[0];
     if (sub === '-h' || sub === '--help' || sub === 'help') {
-      console.log('Usage: moyu qgraph <vaults|index|plan|pivot|sync|merge-pivot|record|focus|reuse-check|check-report> [options]');
+      console.log('Usage: moyu qgraph <vaults|index|plan|prompt|pivot|sync|merge-pivot|record|focus|reuse-check|check-report> [options]');
       return 0;
     }
     const { flags } = parseFlags(
       args.slice(1),
-      new Set(['merge', 'include-all', 'help']),
+      new Set(['merge', 'include-all', 'all', 'allow-sim', 'strict-grounding', 'json', 'help']),
       new Set(['evidence', 'discover', 'question-id']),
     );
     const payload = { subcommand: sub };
@@ -370,6 +375,11 @@ export async function runRemoteCommand(cmd, args, { remote, token }) {
     }
     if (flags.merge) payload.merge = true;
     if (flags['include-all']) payload.includeAll = true;
+    if (flags.all) payload.all = true;
+    if (flags.mode) payload.mode = String(flags.mode);
+    if (flags['budget-min'] !== undefined) payload.budgetMin = Number(flags['budget-min']);
+    if (flags['allow-sim']) payload.allowSim = true;
+    if (flags['strict-grounding']) payload.strictGrounding = true;
     if (flags.id) payload.id = String(flags.id);
     if (flags.gist) payload.gist = String(flags.gist);
     if (flags.status) payload.status = String(flags.status);
