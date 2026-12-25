@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 import { parseQuestionGraph } from '../../packages/moyu-console/lib/graph-utils.mjs';
 import { searchReadCacheNode } from './cache-cli.mjs';
+import { canonUrl as corpusCanonUrl, searchCorpusNode } from './corpus-cli.mjs';
 
 export const DEFAULT_TOP = 5;
 export const DEFAULT_MAX_CHARS = 6000;
@@ -339,10 +340,13 @@ function buildDrillDownCommand(vaultPath, nodeId, query) {
   return `moyu search read --store ${safeStore} --question-id ${nodeId} --goal "${safeGoal}"`;
 }
 
-function buildRecallNext(query, hits, readCacheHits = []) {
+function buildRecallNext(query, hits, readCacheHits = [], corpusHits = []) {
   const safeQuery = String(query || '').replace(/"/g, '\\"');
   if (Array.isArray(hits) && hits.length > 0 && hits[0]?.drill_down) {
     return `Drill down top hit: ${hits[0].drill_down} — or if coverage is insufficient, run: moyu search --objective "${safeQuery}" --queries "<en_q1>" "<en_q2>"`;
+  }
+  if (Array.isArray(corpusHits) && corpusHits.length > 0) {
+    return `No vault node hit, but ${corpusHits.length} global corpus match(es) (top: ${corpusHits[0].canon_id}). Inspect with: moyu corpus show ${corpusHits[0].canon_id}`;
   }
   if (Array.isArray(readCacheHits) && readCacheHits.length > 0) {
     return `No vault hit, but ${readCacheHits.length} cached paper/article match(es) in read_cache (top: "${trimVerbatim(readCacheHits[0].title, 60)}"). Inspect its path or run: moyu search --objective "${safeQuery}" --queries "<en_q1>" "<en_q2>"`;
@@ -498,7 +502,7 @@ function enforceJsonBudget(payload, maxChars) {
 
   const out = structuredClone(payload);
 
-  // Pass 0: compact/drop optional read_cache_hits before touching primary vault hits
+  // Pass 0a: compact/drop optional read_cache_hits before corpus_hits & primary vault hits
   if (Array.isArray(out.read_cache_hits) && out.read_cache_hits.length > 0) {
     for (const cap of [180, 100, 60]) {
       for (const ch of out.read_cache_hits) {
@@ -513,6 +517,32 @@ function enforceJsonBudget(payload, maxChars) {
     }
     if (measure(out) <= maxChars) return out;
   }
+
+  // Pass 0b: compact/drop optional corpus_hits before touching primary vault hits
+  if (Array.isArray(out.corpus_hits) && out.corpus_hits.length > 0) {
+    for (const cap of [180, 100, 60]) {
+      for (const ch of out.corpus_hits) {
+        if (ch.preview && ch.preview.length > cap) {
+          ch.preview = trimVerbatim(ch.preview, cap);
+        }
+      }
+      if (measure(out) <= maxChars) return out;
+    }
+    while (out.corpus_hits.length > 0 && measure(out) > maxChars) {
+      out.corpus_hits.pop();
+    }
+    if (measure(out) <= maxChars) return out;
+  }
+
+  if (measure(out) > maxChars && Array.isArray(out.read_cache_hits) && out.read_cache_hits.length === 0) {
+    delete out.read_cache_hits;
+    delete out.read_cache_scanned;
+  }
+  if (measure(out) > maxChars && Array.isArray(out.corpus_hits) && out.corpus_hits.length === 0) {
+    delete out.corpus_hits;
+    delete out.corpus_scanned;
+  }
+  if (measure(out) <= maxChars) return out;
 
   // Pass 1: progressively shrink evidence snippets
   for (const cap of [180, 120, 72]) {
@@ -608,6 +638,16 @@ export function formatRecallText(result, maxChars = DEFAULT_MAX_CHARS) {
     lines.push(`- Drill-down: \`${h.drill_down}\``);
     lines.push('');
   }
+  if (Array.isArray(result.corpus_hits) && result.corpus_hits.length > 0) {
+    lines.push('## Global Corpus (SSOT)');
+    for (const ch of result.corpus_hits) {
+      const refs = Array.isArray(ch.vault_refs) && ch.vault_refs.length > 0 ? ` [refs: ${ch.vault_refs.slice(0, 3).join(', ')}]` : '';
+      const ft = ch.has_fulltext ? ' [fulltext]' : '';
+      lines.push(`- [${ch.canon_id}] ${ch.title}${ft}${refs} (${ch.url || ''}, score: ${ch.score})`);
+      if (ch.preview) lines.push(`  > ${ch.preview}`);
+    }
+    lines.push('');
+  }
   if (Array.isArray(result.read_cache_hits) && result.read_cache_hits.length > 0) {
     lines.push('## Cached Papers & Articles (read_cache)');
     for (const ch of result.read_cache_hits) {
@@ -635,6 +675,8 @@ export function recallVaults({
   vaultRoot = '',
   maxChars = DEFAULT_MAX_CHARS,
   includeReadCache = true,
+  includeCorpus = true,
+  corpusRoot = '',
   cacheDir = '',
   env = process.env,
 } = {}) {
@@ -652,10 +694,34 @@ export function recallVaults({
   const maxC = Number.isFinite(Number(maxChars)) && Number(maxChars) > 0 ? Math.floor(Number(maxChars)) : DEFAULT_MAX_CHARS;
   const resolvedRoot = resolveVaultRoot(vaultRoot, env);
 
+  const corpusRes = includeCorpus
+    ? searchCorpusNode({ query: cleanQuery, top: Math.min(topN, 6), corpusRoot, env })
+    : { ok: true, corpus_root: null, scanned: 0, hits: [] };
+  const corpusEnabled = includeCorpus && corpusRes?.corpus_root !== null;
+  const corpusHits = corpusEnabled && Array.isArray(corpusRes?.hits) ? corpusRes.hits : [];
+  const corpusScanned = corpusEnabled ? Number(corpusRes?.scanned || 0) : 0;
+
+  const corpusUrlSet = new Set();
+  const corpusArxivSet = new Set();
+  for (const ch of corpusHits) {
+    const cu = corpusCanonUrl(ch.canonical_url || ch.url || '').toLowerCase();
+    if (cu) corpusUrlSet.add(cu);
+    if (String(ch.canon_id || '').startsWith('arxiv:')) {
+      corpusArxivSet.add(String(ch.canon_id).slice(6).toLowerCase());
+    }
+  }
+
   const readCacheRes = includeReadCache
     ? searchReadCacheNode({ query: cleanQuery, top: Math.min(topN, 6), cacheDir, env, writeIndex: false })
     : { ok: true, scanned: 0, hits: [] };
-  const readCacheHits = readCacheRes?.ok && Array.isArray(readCacheRes.hits) ? readCacheRes.hits : [];
+  const rawReadCacheHits = readCacheRes?.ok && Array.isArray(readCacheRes.hits) ? readCacheRes.hits : [];
+  const readCacheHits = rawReadCacheHits.filter((ch) => {
+    const aid = String(ch.arxiv_id || '').toLowerCase();
+    if (aid && corpusArxivSet.has(aid)) return false;
+    const cu = ch.url ? corpusCanonUrl(ch.url).toLowerCase() : '';
+    if (cu && corpusUrlSet.has(cu)) return false;
+    return true;
+  });
   const readCacheScanned = readCacheRes?.ok ? Number(readCacheRes.scanned || 0) : 0;
 
   if (!existsSync(resolvedRoot)) {
@@ -667,8 +733,9 @@ export function recallVaults({
       vaults_scanned: 0,
       total_hits: 0,
       hits: [],
+      ...(corpusEnabled ? { corpus_scanned: corpusScanned, corpus_hits: corpusHits } : {}),
       ...(includeReadCache ? { read_cache_scanned: readCacheScanned, read_cache_hits: readCacheHits } : {}),
-      next: buildRecallNext(cleanQuery, [], readCacheHits),
+      next: buildRecallNext(cleanQuery, [], readCacheHits, corpusHits),
     };
     return enforceJsonBudget(emptyPayload, maxC);
   }
@@ -798,8 +865,9 @@ export function recallVaults({
     vaults_scanned: vaultsScanned,
     total_hits: scoredHits.length,
     hits: topHits,
+    ...(corpusEnabled ? { corpus_scanned: corpusScanned, corpus_hits: corpusHits } : {}),
     ...(includeReadCache ? { read_cache_scanned: readCacheScanned, read_cache_hits: readCacheHits } : {}),
-    next: buildRecallNext(cleanQuery, topHits, readCacheHits),
+    next: buildRecallNext(cleanQuery, topHits, readCacheHits, corpusHits),
   };
 
   return enforceJsonBudget(rawPayload, maxC);
@@ -812,6 +880,8 @@ function parseArgs(argv) {
     vaultRoot: '',
     maxChars: DEFAULT_MAX_CHARS,
     noReadCache: false,
+    noCorpus: false,
+    corpusRoot: '',
     cacheDir: '',
     text: false,
     help: false,
@@ -833,6 +903,10 @@ function parseArgs(argv) {
       flags.noReadCache = true;
       continue;
     }
+    if (tok === '--no-corpus') {
+      flags.noCorpus = true;
+      continue;
+    }
     if (tok === '--') {
       positional.push(...argv.slice(i + 1));
       break;
@@ -841,7 +915,7 @@ function parseArgs(argv) {
       const eq = tok.indexOf('=');
       const key = eq !== -1 ? tok.slice(2, eq) : tok.slice(2);
       const val = eq !== -1 ? tok.slice(eq + 1) : argv[i + 1];
-      if (!['query', 'top', 'vault-root', 'max-chars', 'cache-dir'].includes(key)) {
+      if (!['query', 'top', 'vault-root', 'max-chars', 'cache-dir', 'corpus-root'].includes(key)) {
         unknownFlags.push(`--${key}`);
         continue;
       }
@@ -856,6 +930,7 @@ function parseArgs(argv) {
       else if (key === 'vault-root') flags.vaultRoot = val;
       else if (key === 'max-chars') flags.maxChars = val;
       else if (key === 'cache-dir') flags.cacheDir = val;
+      else if (key === 'corpus-root') flags.corpusRoot = val;
       continue;
     }
     positional.push(tok);
@@ -971,6 +1046,8 @@ export function runRecallCli(argv, env = process.env) {
     vaultRoot: flags.vaultRoot,
     maxChars: maxCharsNum,
     includeReadCache: !flags.noReadCache,
+    includeCorpus: !flags.noCorpus,
+    corpusRoot: flags.corpusRoot,
     cacheDir: flags.cacheDir,
     env,
   });

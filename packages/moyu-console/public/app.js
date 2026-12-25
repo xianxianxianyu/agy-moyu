@@ -2479,6 +2479,7 @@ function renderNodeAndEvidencePanel() {
       : "";
 
   const focalDot = getNodeDotSpec(node);
+  const nodeReport = (vault.views || []).find((v) => v.nodeId === node.id) || null;
   const focalHtml = `
     <section class="focal-node-card${isPivot ? " is-pivot" : ""}" aria-label="当前焦点问题">
       <div class="focal-node-head">
@@ -2487,9 +2488,12 @@ function renderNodeAndEvidencePanel() {
           <span>${escapeHtml(STATUS_LABELS[node.status] || node.status || "待检索")}</span>
           ${isPivot ? '<span class="node-pivot-inline">· ★ 延伸焦点</span>' : ""}
         </div>
-        <button class="btn sm quiet focal-hydrate-btn" type="button" id="insp-btn-hydrate" ${state.hydratingNodeId ? "disabled" : ""}>
-          ${isHydrating ? '<span class="spinner"></span> 检索中' : "⚡ 检索"}
-        </button>
+        <div class="focal-node-actions">
+          ${nodeReport ? `<button class="btn sm quiet" type="button" id="insp-btn-node-report" data-report-name="${escapeHtml(nodeReport.name)}">📄 节点报告</button>` : ""}
+          <button class="btn sm quiet focal-hydrate-btn" type="button" id="insp-btn-hydrate" ${state.hydratingNodeId ? "disabled" : ""}>
+            ${isHydrating ? '<span class="spinner"></span> 检索中' : "⚡ 检索"}
+          </button>
+        </div>
       </div>
       <h3 class="focal-node-question">${escapeHtml(node.question)}</h3>
       ${
@@ -2524,6 +2528,14 @@ function renderNodeAndEvidencePanel() {
 
   el.nodeInspectorCard.innerHTML = `${upstreamHtml}${focalHtml}${downstreamHtml}`;
 
+  el.nodeInspectorCard.querySelector("#insp-btn-node-report")?.addEventListener("click", (ev) => {
+    const rName = ev.currentTarget.dataset.reportName;
+    if (rName) {
+      state.activeViewName = rName;
+      renderPivotsPanel();
+      switchInspectorTab("pivots");
+    }
+  });
   el.nodeInspectorCard.querySelector("#insp-btn-hydrate")?.addEventListener("click", () => {
     void hydrateNode(node.id);
   });

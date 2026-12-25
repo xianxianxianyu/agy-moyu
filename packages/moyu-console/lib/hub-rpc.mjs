@@ -9,6 +9,13 @@ import { renderMermaidSvg } from "../../../plugins/pele/dist/render.mjs";
 import { renderBrief } from "../../../scripts/lib/brief-cli.mjs";
 import { buildCapabilitiesManifest } from "../../../scripts/lib/capabilities.mjs";
 import {
+  backlinksCorpusNode,
+  listCorpusNode,
+  migrateToCorpusNode,
+  searchCorpusNode,
+  showCorpusNode,
+} from "../../../scripts/lib/corpus-cli.mjs";
+import {
   buildOrcaHtml,
   editDiagram,
   getDiagram,
@@ -30,6 +37,7 @@ const execFileAsync = promisify(execFile);
 
 export const HUB_RPC_ENDPOINTS = [
   "/api/rpc/recall",
+  "/api/rpc/corpus",
   "/api/rpc/search",
   "/api/rpc/qgraph",
   "/api/rpc/pele",
@@ -45,6 +53,7 @@ const VALID_QGRAPH_SUBCOMMANDS = new Set([
   "merge-pivot",
   "plan",
   "prompt",
+  "recompile",
   "record",
   "index",
   "pivot",
@@ -173,7 +182,7 @@ function inferMermaidTitle(mermaid, diagramType) {
   return `Untitled ${pretty}`;
 }
 
-export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, peleEnv, token, broadcast }) {
+export function createHubRpc({ repoRoot, vaultRoot, corpusRoot, peleDataDir, peleEnv, token, broadcast }) {
   const quickScript = path.join(
     repoRoot,
     "plugins",
@@ -247,6 +256,8 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, peleEnv, token,
       vaultRoot,
       maxChars,
       includeReadCache: !body.noReadCache,
+      includeCorpus: !body.noCorpus,
+      corpusRoot: body.corpusRoot || corpusRoot || "",
       env: buildHubEnv(),
     });
 
@@ -336,6 +347,7 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, peleEnv, token,
     if (body.reuseFirst) args.push("--reuse-first");
     if (body.reuseThreshold !== undefined) args.push("--reuse-threshold", String(body.reuseThreshold));
     if (body.fetchFulltext) args.push("--fetch-fulltext");
+    if (body.corpusRoot || corpusRoot) args.push("--corpus-root", String(body.corpusRoot || corpusRoot));
 
     let savedSlug = null;
     if (body.saveSlug || body.saveStore) {
@@ -403,12 +415,15 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, peleEnv, token,
         }
       } else if (sub === "plan") {
         if (body.includeAll) args.push("--include-all");
-      } else if (sub === "prompt") {
+      } else if (sub === "prompt" || sub === "recompile") {
         if (body.node) args.push("--node", String(body.node));
         if (body.all) args.push("--all");
         if (body.mode) args.push("--mode", String(body.mode));
         if (body.budgetMin !== undefined) args.push("--budget-min", String(body.budgetMin));
-        if (body.allowSim) args.push("--allow-sim");
+        if (sub === "prompt" && body.allowSim) args.push("--allow-sim");
+        if (sub === "recompile" && (body.corpusRoot || corpusRoot)) {
+          args.push("--corpus-root", String(body.corpusRoot || corpusRoot));
+        }
       } else if (sub === "record") {
         if (!body.id) {
           throw rpcError(400, 'Missing "id" for qgraph record.', `moyu qgraph record --store ${slug} --id Q1 --gist "..." --status verified`);
@@ -422,6 +437,9 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, peleEnv, token,
         args.push("--id", String(body.id), "--gist", String(body.gist), "--status", String(body.status));
         const ev = toStringArray(body.evidence);
         if (ev.length > 0) args.push("--evidence", ...ev);
+        const srcRefs = toStringArray(body.sourceRefs ?? body.sourceRef);
+        if (srcRefs.length > 0) args.push("--source-ref", ...srcRefs);
+        if (body.reportRef) args.push("--report-ref", String(body.reportRef));
         const discovers = toStringArray(body.discover);
         for (const d of discovers) {
           args.push("--discover", d);
@@ -442,6 +460,7 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, peleEnv, token,
       } else if (sub === "check-report") {
         if (body.mode) args.push("--mode", String(body.mode));
         if (body.strictGrounding) args.push("--strict-grounding");
+        if (body.corpusRoot || corpusRoot) args.push("--corpus-root", String(body.corpusRoot || corpusRoot));
         if (typeof body.reportMd === "string") {
           tmpDir = await mkdtemp(path.join(os.tmpdir(), "moyu-hub-qgraph-"));
           const repPath = path.join(tmpDir, "report.md");
@@ -797,6 +816,70 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, peleEnv, token,
     }
   }
 
+  function handleCorpus(body = {}) {
+    const sub = String(body.subcommand ?? body.action ?? "list").trim().toLowerCase();
+    const env = buildHubEnv();
+    const effectiveCorpusRoot = body.corpusRoot || corpusRoot || "";
+    if (sub === "list") {
+      const res = listCorpusNode({
+        corpusRoot: effectiveCorpusRoot,
+        limit: body.limit !== undefined ? Number(body.limit) : 20,
+        kind: body.kind || "",
+        env,
+      });
+      return { statusCode: res.ok ? 200 : 400, body: res };
+    }
+    if (sub === "search") {
+      const res = searchCorpusNode({
+        query: body.query || "",
+        top: body.top !== undefined ? Number(body.top) : 8,
+        kind: body.kind || "",
+        corpusRoot: effectiveCorpusRoot,
+        env,
+      });
+      return { statusCode: res.ok ? 200 : 400, body: res };
+    }
+    if (sub === "show") {
+      const res = showCorpusNode({
+        canonId: body.canonId ?? body.id ?? "",
+        corpusRoot: effectiveCorpusRoot,
+        env,
+      });
+      if (!res.ok) {
+        const isNotFound = /not found/i.test(res.error || "");
+        return { statusCode: isNotFound ? 404 : 400, body: res };
+      }
+      return { statusCode: 200, body: res };
+    }
+    if (sub === "backlinks") {
+      const res = backlinksCorpusNode({
+        canonId: body.canonId ?? body.id ?? "",
+        corpusRoot: effectiveCorpusRoot,
+        vaultRoot,
+        env,
+      });
+      if (!res.ok) {
+        const isNotFound = /not found/i.test(res.error || "");
+        return { statusCode: isNotFound ? 404 : 400, body: res };
+      }
+      return { statusCode: 200, body: res };
+    }
+    if (sub === "migrate") {
+      const res = migrateToCorpusNode({
+        vaultRoot,
+        cacheDir: body.cacheDir || "",
+        corpusRoot: effectiveCorpusRoot,
+        env,
+      });
+      return { statusCode: res.ok ? 200 : 400, body: res };
+    }
+    throw rpcError(
+      400,
+      `Unknown corpus subcommand "${sub}". Expected: list, search, show, backlinks, migrate.`,
+      "moyu corpus list",
+    );
+  }
+
   async function handlePlaybook(body = {}) {
     const rawSub = String(body.subcommand ?? body.action ?? "").trim().toLowerCase();
     const sub = rawSub || (body.name ? "get" : "list");
@@ -829,6 +912,7 @@ export function createHubRpc({ repoRoot, vaultRoot, peleDataDir, peleEnv, token,
   return {
     handleCapabilities,
     handleRecall,
+    handleCorpus,
     handleSearch,
     handleQgraph,
     handlePele,

@@ -21,6 +21,12 @@ import {
   updateBallConfig,
   updateDesktopDisplayConfig,
 } from "../../scripts/lib/ball-cli.mjs";
+import {
+  backlinksCorpusNode,
+  listCorpusNode,
+  searchCorpusNode,
+  showCorpusNode,
+} from "../../scripts/lib/corpus-cli.mjs";
 import { setupOrcaBot } from "../../scripts/lib/orca-cli.mjs";
 import { getMultiStoreRevision, resolvePeleDataDirs } from "../../scripts/lib/pele-cli.mjs";
 import {
@@ -265,6 +271,7 @@ async function serveStatic(res, reqPath) {
 export async function createConsoleServer(options = {}) {
   const repoRoot = path.resolve(options.repoRoot || DEFAULT_REPO_ROOT);
   const vaultRoot = expandHome(options.vaultRoot || path.join(os.homedir(), ".moyu", "vault"));
+  const corpusRoot = options.corpusRoot !== undefined ? String(options.corpusRoot) : "";
   const extraRoots = (options.extraRoots || []).filter(Boolean).map((r) => expandHome(r));
   const peleDataDir = options.peleDataDir ? expandHome(options.peleDataDir) : undefined;
   const peleEnv = options.peleEnv || process.env;
@@ -313,6 +320,7 @@ export async function createConsoleServer(options = {}) {
   const hubRpc = createHubRpc({
     repoRoot,
     vaultRoot,
+    corpusRoot: corpusRoot || undefined,
     peleDataDir,
     peleEnv,
     token,
@@ -546,6 +554,13 @@ export async function createConsoleServer(options = {}) {
       return;
     }
 
+    if (method === "POST" && pathname === "/api/rpc/corpus") {
+      const body = await readJsonBody(req);
+      const out = hubRpc.handleCorpus(body);
+      sendJson(res, out.statusCode, out.body);
+      return;
+    }
+
     if (method === "POST" && pathname === "/api/rpc/search") {
       const body = await readJsonBody(req);
       const out = await hubRpc.handleSearch(body);
@@ -644,6 +659,36 @@ export async function createConsoleServer(options = {}) {
       const limit = Math.min(60, Math.max(1, Number(parsedUrl.searchParams.get("limit")) || 30));
       const data = await vaults.searchVaults(q, limit);
       sendJson(res, 200, data);
+      return;
+    }
+
+    // Read-only Global Corpus (SSOT) browser & backlinks
+    if (method === "GET" && pathname === "/api/corpus") {
+      const q = (parsedUrl.searchParams.get("q") || "").trim();
+      const kind = (parsedUrl.searchParams.get("kind") || "").trim();
+      const limit = Math.min(100, Math.max(1, Number(parsedUrl.searchParams.get("limit")) || 20));
+      const env = { ...process.env, MOYU_VAULT_ROOT: vaultRoot };
+      const data = q
+        ? searchCorpusNode({ query: q, top: limit, kind, corpusRoot, env })
+        : listCorpusNode({ limit, kind, corpusRoot, env });
+      sendJson(res, data.ok ? 200 : 400, data);
+      return;
+    }
+
+    const corpusItemMatch = pathname.match(/^\/api\/corpus\/(.+)$/);
+    if (method === "GET" && corpusItemMatch) {
+      const canonId = decodeURIComponent(corpusItemMatch[1]);
+      const env = { ...process.env, MOYU_VAULT_ROOT: vaultRoot };
+      const shown = showCorpusNode({ canonId, corpusRoot, env });
+      if (!shown.ok) {
+        sendJson(res, 404, shown);
+        return;
+      }
+      const bl = backlinksCorpusNode({ canonId: shown.canon_id, corpusRoot, vaultRoot, env });
+      sendJson(res, 200, {
+        ...shown,
+        backlinks: bl.ok ? bl.backlinks : [],
+      });
       return;
     }
 

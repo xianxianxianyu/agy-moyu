@@ -5,6 +5,7 @@ import path from 'node:path';
 export const REMOTE_FORWARD_COMMANDS = new Set([
   'capabilities',
   'recall',
+  'corpus',
   'search',
   'qgraph',
   'pele',
@@ -255,9 +256,9 @@ export async function runRemoteCommand(cmd, args, { remote, token }) {
         'moyu recall "<query>" [--top 5] [--max-chars 6000]',
       );
     }
-    const { flags, positional } = parseFlags(args, new Set(['text', 'no-read-cache', 'help']));
+    const { flags, positional } = parseFlags(args, new Set(['text', 'no-read-cache', 'no-corpus', 'help']));
     if (flags.help) {
-      console.log('Usage: moyu recall "<query>" [--top 5] [--max-chars 6000] [--no-read-cache] [--text]');
+      console.log('Usage: moyu recall "<query>" [--top 5] [--max-chars 6000] [--no-corpus] [--no-read-cache] [--text]');
       return 0;
     }
     const query = String(flags.query || positional.join(' ')).trim();
@@ -271,6 +272,7 @@ export async function runRemoteCommand(cmd, args, { remote, token }) {
     if (flags.top !== undefined) payload.top = Number(flags.top);
     if (flags['max-chars'] !== undefined) payload.maxChars = Number(flags['max-chars']);
     if (flags['no-read-cache']) payload.noReadCache = true;
+    if (flags['no-corpus']) payload.noCorpus = true;
     if (flags.text) payload.text = true;
 
     const { status, data } = await hubRequest(remote, 'POST', '/api/rpc/recall', payload, token);
@@ -284,6 +286,30 @@ export async function runRemoteCommand(cmd, args, { remote, token }) {
     }
     emitJson(data);
     return 0;
+  }
+
+  if (cmd === 'corpus') {
+    if (args.length === 0) {
+      return emitError(
+        'Missing subcommand for `moyu corpus`. Expected: list, search, show, backlinks, migrate.',
+        'moyu corpus list [--limit 20]',
+      );
+    }
+    const sub = args[0];
+    if (sub === '-h' || sub === '--help' || sub === 'help') {
+      console.log('Usage: moyu corpus <list|search|show|backlinks|migrate> [options]');
+      return 0;
+    }
+    const { flags, positional } = parseFlags(args.slice(1), new Set(['help']));
+    const payload = { subcommand: sub };
+    if (flags.limit !== undefined) payload.limit = Number(flags.limit);
+    if (flags.top !== undefined) payload.top = Number(flags.top);
+    if (flags.kind) payload.kind = String(flags.kind);
+    if (sub === 'search') payload.query = positional.join(' ');
+    if (sub === 'show' || sub === 'backlinks') payload.canonId = positional[0] || '';
+    const { status, data } = await hubRequest(remote, 'POST', '/api/rpc/corpus', payload, token);
+    emitJson(data);
+    return status >= 200 && status < 300 && data.ok !== false ? 0 : 1;
   }
 
   if (cmd === 'search') {
@@ -350,19 +376,19 @@ export async function runRemoteCommand(cmd, args, { remote, token }) {
   if (cmd === 'qgraph') {
     if (args.length === 0) {
       return emitError(
-        'Missing subcommand for `moyu qgraph`. Expected: sync, plan, prompt, record, index, pivot, merge-pivot, check-report, vaults, focus, reuse-check.',
+        'Missing subcommand for `moyu qgraph`. Expected: sync, plan, prompt, recompile, record, index, pivot, merge-pivot, check-report, vaults, focus, reuse-check.',
         'moyu qgraph sync --store <slug> --mermaid-file <graph.mmd>',
       );
     }
     const sub = args[0];
     if (sub === '-h' || sub === '--help' || sub === 'help') {
-      console.log('Usage: moyu qgraph <vaults|index|plan|prompt|pivot|sync|merge-pivot|record|focus|reuse-check|check-report> [options]');
+      console.log('Usage: moyu qgraph <vaults|index|plan|prompt|recompile|pivot|sync|merge-pivot|record|focus|reuse-check|check-report> [options]');
       return 0;
     }
     const { flags } = parseFlags(
       args.slice(1),
       new Set(['merge', 'include-all', 'all', 'allow-sim', 'strict-grounding', 'json', 'help']),
-      new Set(['evidence', 'discover', 'question-id']),
+      new Set(['evidence', 'source-ref', 'discover', 'question-id']),
     );
     const payload = { subcommand: sub };
     if (flags.store || flags.slug) payload.slug = normalizeSlug(flags.store || flags.slug);
@@ -384,6 +410,8 @@ export async function runRemoteCommand(cmd, args, { remote, token }) {
     if (flags.gist) payload.gist = String(flags.gist);
     if (flags.status) payload.status = String(flags.status);
     if (flags.evidence) payload.evidence = flags.evidence;
+    if (flags['source-ref']) payload.sourceRefs = flags['source-ref'];
+    if (flags['report-ref']) payload.reportRef = String(flags['report-ref']);
     if (flags.discover) payload.discover = flags.discover;
     if (flags['discover-edge']) payload.discoverEdge = String(flags['discover-edge']);
     if (flags.node) payload.node = String(flags.node);

@@ -1220,6 +1220,7 @@ def enrich_fulltext_to_cache(items: list[dict], objective: str, *, max_items: in
         full_text = "\n\n".join(b for b in blocks if b.strip())
         if full_text:
             it["_raw_text"] = _merge_raw_text(it.get("_raw_text") or "", full_text)
+            it["_fulltext"] = _merge_raw_text(it.get("_fulltext") or "", full_text)
             snippet, _ = extract_verbatim_snippet(it["_raw_text"], objective, max_chars=480)
             if snippet:
                 it["snippet"] = snippet
@@ -1518,17 +1519,21 @@ def save_evidence_store(
     *,
     objective: str,
     question_id: str | None = None,
+    corpus_root_arg: str | None = None,
 ) -> tuple[str, int]:
     """Persist normalized multi-source records into `<dir>/evidence.jsonl` with canonical-URL dedup.
 
-    Assigns stable IDs (`E01`, `E02`, ...) and writes `evidence_id` (and `question_ids`) onto each item.
-    Appends directly when all records are new; atomically updates in place when existing URLs merge.
+    Assigns stable IDs (`E01`, `E02`, ...), writes `canon_id` + `evidence_id` (and `question_ids`)
+    onto each item, and atomically upserts each source into the global `~/.moyu/corpus/` SSOT.
     """
     store_path = _resolve_store_path(store_arg)
     store_dir = os.path.dirname(store_path)
+    vault_slug = os.path.basename(os.path.abspath(store_dir))
+    vault_ref = f"{vault_slug}#{question_id}" if (vault_slug and question_id) else (vault_slug or None)
     os.makedirs(store_dir, exist_ok=True)
     lock_path = os.path.join(store_dir, ".evidence.lock")
     now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    corpus_queue: list[tuple[dict, str]] = []
 
     with open(lock_path, "a+", encoding="utf-8") as lock_f:
         fcntl.flock(lock_f, fcntl.LOCK_EX)
@@ -1549,17 +1554,21 @@ def save_evidence_store(
         for it in items:
             canon = it.get("canonical_url") or canonicalize_url(it.get("url") or "")
             key = it.get("id") or dedup_key(canon)
+            canon_id = it.get("canon_id") or core.canon_id_for_url(canon or it.get("url") or "", key=key)
             existing_idx = by_key.get(key)
             if existing_idx is None and canon:
                 existing_idx = by_key.get(f"canon:{canon}")
 
             raw_text = it.get("_raw_text") or it.get("snippet") or ""
             readme = it.get("_readme") or ""
+            fulltext = it.get("_fulltext") or ""
             qids = [question_id] if question_id else []
             sources = list(it.get("sources") or ([it["source"]] if it.get("source") else []))
 
             if existing_idx is not None:
                 rec = records[existing_idx]
+                if canon_id and not rec.get("canon_id"):
+                    rec["canon_id"] = canon_id
                 rec["sources"] = _unique_extend(rec.get("sources") or [], sources)
                 rec["multi_source_hits"] = len(rec["sources"])
                 rec["question_ids"] = _unique_extend(rec.get("question_ids") or [], qids)
@@ -1585,13 +1594,17 @@ def save_evidence_store(
                 rec["last_seen"] = now
                 modified_existing = True
                 it["evidence_id"] = rec["evidence_id"]
+                if rec.get("canon_id"):
+                    it["canon_id"] = rec["canon_id"]
                 if rec["question_ids"]:
                     it["question_ids"] = list(rec["question_ids"])
+                corpus_queue.append((dict(rec), fulltext))
             else:
                 eid = _format_evidence_id(next_num)
                 next_num += 1
                 rec = core.prune({
                     "evidence_id": eid,
+                    "canon_id": canon_id or None,
                     "key": key,
                     "canonical_url": canon,
                     "url": it.get("url") or canon,
@@ -1623,8 +1636,11 @@ def save_evidence_store(
                 if canon:
                     by_key[f"canon:{canon}"] = idx
                 it["evidence_id"] = eid
+                if canon_id:
+                    it["canon_id"] = canon_id
                 if qids:
                     it["question_ids"] = list(qids)
+                corpus_queue.append((dict(rec), fulltext))
 
         if modified_existing:
             tmp = f"{store_path}.{os.getpid()}.tmp"
@@ -1636,6 +1652,19 @@ def save_evidence_store(
             with open(store_path, "a", encoding="utf-8") as f:
                 for rec in new_records:
                     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    for rec, ft in corpus_queue:
+        try:
+            core.upsert_corpus_item(
+                rec,
+                vault_ref=vault_ref,
+                raw_text=rec.get("raw_text") or "",
+                readme=rec.get("readme") or "",
+                fulltext=ft,
+                corpus_root_arg=corpus_root_arg,
+            )
+        except OSError as e:
+            core.warn(f"corpus upsert skipped: {e}")
 
     return store_path, len(records)
 
@@ -1653,6 +1682,8 @@ def _strip_internal_fields(items: list[dict]) -> list[dict]:
             finished["reused_from_evidence_id"] = it["reused_from_evidence_id"]
         if it.get("cache_hit"):
             finished["cache_hit"] = True
+        if it.get("canon_id"):
+            finished["canon_id"] = it["canon_id"]
         if it.get("read_cache_sha256"):
             finished["read_cache_sha256"] = it["read_cache_sha256"]
         cleaned.append(finished)
@@ -1894,6 +1925,7 @@ def cmd_search(a):
             selected,
             objective=objective,
             question_id=a.question_id,
+            corpus_root_arg=getattr(a, "corpus_root", None),
         )
         store_meta = {"store": store_path, "store_count": total_stored}
         if a.question_id:
@@ -2087,6 +2119,7 @@ def build_parser():
     s.add_argument("--reuse-threshold", type=float, default=DEFAULT_REUSE_THRESHOLD, help=f"min relevance score for --reuse-first short-circuit (default: {DEFAULT_REUSE_THRESHOLD})")
     s.add_argument("--fetch-fulltext", action="store_true", help="fetch & cache full text via alphaXiv/web.py into read_cache for top-2 arXiv/web hits")
     s.add_argument("--vault-root", metavar="DIR", help="default permanent vault root (default: MOYU_VAULT_ROOT or ~/.moyu/vault)")
+    s.add_argument("--corpus-root", metavar="DIR", help="global content-addressed corpus root (default: MOYU_CORPUS_ROOT or ~/.moyu/corpus)")
 
     r = add("read", aliases=["drill-down"], help="zero-network verbatim drill-down from saved evidence.jsonl")
     r.add_argument("--store", required=True, help="evidence store directory or evidence.jsonl path")

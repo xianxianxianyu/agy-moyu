@@ -37,8 +37,12 @@ class QuickResearchUnitTests(unittest.TestCase):
     def setUp(self):
         core.WARNINGS.clear()
         core.CALLS.clear()
-        # Isolate unit tests from the developer's real ~/.moyu/vault by default
-        self._env_patcher = mock.patch.dict(os.environ, {"MOYU_VAULT_ROOT": ""}, clear=False)
+        # Isolate unit tests from the developer's real ~/.moyu/vault and ~/.moyu/corpus by default
+        self._env_patcher = mock.patch.dict(
+            os.environ,
+            {"MOYU_VAULT_ROOT": "", "MOYU_CORPUS_ROOT": ""},
+            clear=False,
+        )
         self._env_patcher.start()
         self.addCleanup(self._env_patcher.stop)
 
@@ -1034,6 +1038,94 @@ class QuickResearchUnitTests(unittest.TestCase):
             self.assertEqual(stored[0]["read_cache_sha256"], out_ft["items"][0]["read_cache_sha256"])
             self.assertIn("3.1x on H100", stored[0]["raw_text"])
             self.assertTrue(os.path.isfile(os.path.join(cache_home, "topic-research", "read_cache", "index.jsonl")))
+
+    def test_global_corpus_upsert_canon_id_backlinks_and_fulltext_promotion(self):
+        # Deterministic corpus_safe_id and canon_id parity
+        self.assertEqual(core.canon_id_for_url("https://arxiv.org/abs/2606.26479v2"), "arxiv:2606.26479")
+        self.assertEqual(core.corpus_safe_id("arxiv:2606.26479"), "arxiv__2606.26479")
+        self.assertEqual(core.canon_id_for_url("https://github.com/Owner/Repo.git/"), "gh:owner/repo")
+        self.assertEqual(core.corpus_safe_id("gh:owner/repo"), "gh__owner__repo")
+        generic_cid = core.canon_id_for_url("https://example.dev/blog/kv-cache?utm_source=x")
+        self.assertRegex(generic_cid, r"^url:[0-9a-f]{12}$")
+        self.assertEqual(core.corpus_safe_id(generic_cid), generic_cid.replace(":", "__"))
+
+        with tempfile.TemporaryDirectory(prefix="quick-corpus-test-") as td:
+            corpus_dir = os.path.join(td, "corpus")
+            cache_home = os.path.join(td, "cache")
+            vault_a = os.path.join(td, "vault-alpha")
+            vault_b = os.path.join(td, "vault-beta")
+
+            fake_live = {
+                "parallel": lambda intent, timeout: [{
+                    "kind": "paper",
+                    "url": "https://arxiv.org/abs/2606.26479",
+                    "title": "Content-Addressed Memory Paper",
+                    "source": "parallel",
+                    "snippet": "Abstract snippet on global corpus indexing.",
+                }],
+                "exa": lambda intent, timeout: [],
+            }
+
+            def fake_web_fetch(a):
+                payload = {
+                    "query": a.url,
+                    "provider": "parallel",
+                    "items": [{
+                        "kind": "page",
+                        "id": "url:" + a.url[0],
+                        "title": "Content-Addressed Memory HTML",
+                        "url": a.url[0],
+                        "snippet": "# Full Text\n\nContent-addressed memory cuts duplicate paper reads by 78%.",
+                    }],
+                }
+                core.cache_put(
+                    "fetch",
+                    {"urls": [core.canon_url(a.url[0])], "objective": a.objective or "", "max_chars": a.max_chars, "provider": a.provider},
+                    payload,
+                )
+                return payload
+
+            with mock.patch.dict(os.environ, {"MOYU_VAULT_ROOT": "", "MOYU_CORPUS_ROOT": corpus_dir, "XDG_CACHE_HOME": cache_home}, clear=False), \
+                 mock.patch.dict(quick.CHANNEL_RUNNERS, fake_live), \
+                 mock.patch.object(core, "secret", return_value=None), \
+                 mock.patch.object(quick.web_op, "cmd_fetch", side_effect=fake_web_fetch):
+                c1, out1, _ = _run_quick_main([
+                    "--objective", "content-addressed memory",
+                    "--queries", "content addressed memory",
+                    "--sources", "web",
+                    "--fetch-fulltext",
+                    "--save-store", vault_a,
+                    "--question-id", "Q1",
+                ])
+                c2, out2, _ = _run_quick_main([
+                    "--objective", "content-addressed memory reuse",
+                    "--queries", "content addressed memory",
+                    "--sources", "web",
+                    "--save-store", vault_b,
+                    "--question-id", "Q3",
+                ])
+
+            self.assertEqual(c1, 0)
+            self.assertEqual(c2, 0)
+            self.assertEqual(out1["items"][0]["canon_id"], "arxiv:2606.26479")
+            self.assertEqual(out2["items"][0]["canon_id"], "arxiv:2606.26479")
+
+            ev_a = quick._read_jsonl(os.path.join(vault_a, "evidence.jsonl"))
+            self.assertEqual(ev_a[0]["canon_id"], "arxiv:2606.26479")
+
+            catalog_rows = core.load_corpus_catalog(corpus_dir)
+            self.assertEqual(len(catalog_rows), 1)
+            row = catalog_rows[0]
+            self.assertEqual(row["canon_id"], "arxiv:2606.26479")
+            self.assertTrue(row["has_fulltext"])
+            self.assertEqual(sorted(row["vault_refs"]), ["vault-alpha#Q1", "vault-beta#Q3"])
+
+            item_path = os.path.join(corpus_dir, "items", "arxiv__2606.26479.json")
+            ft_path = os.path.join(corpus_dir, "fulltext", "arxiv__2606.26479.md")
+            self.assertTrue(os.path.isfile(item_path))
+            self.assertTrue(os.path.isfile(ft_path))
+            with open(ft_path, encoding="utf-8") as f:
+                self.assertIn("78%", f.read())
 
 
 if __name__ == "__main__":

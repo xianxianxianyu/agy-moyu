@@ -357,9 +357,9 @@ def cmd_recall(remote: str, token: str, args: list[str]) -> int:
             "Missing search query for \`moyu recall\`.",
             'moyu recall "<query>" [--top 5] [--max-chars 6000]',
         )
-    flags, pos = parse_cli_flags(args, bool_flags={"text", "no-read-cache", "help"})
+    flags, pos = parse_cli_flags(args, bool_flags={"text", "no-read-cache", "no-corpus", "help"})
     if flags.get("help"):
-        print('Usage: moyu recall "<query>" [--top 5] [--max-chars 6000] [--no-read-cache] [--text]')
+        print('Usage: moyu recall "<query>" [--top 5] [--max-chars 6000] [--no-corpus] [--no-read-cache] [--text]')
         return 0
     query = str(flags.get("query") or " ".join(pos)).strip()
     if not query:
@@ -380,6 +380,8 @@ def cmd_recall(remote: str, token: str, args: list[str]) -> int:
             return emit_error(f'Invalid --max-chars value "{flags["max-chars"]}". Expected an integer >= 200.', f'moyu recall "{query}" --max-chars 6000')
     if flags.get("no-read-cache"):
         payload["noReadCache"] = True
+    if flags.get("no-corpus"):
+        payload["noCorpus"] = True
     if flags.get("text"):
         payload["text"] = True
 
@@ -392,6 +394,33 @@ def cmd_recall(remote: str, token: str, args: list[str]) -> int:
         return 0
     emit_json(data)
     return 0
+
+
+def cmd_corpus(remote: str, token: str, args: list[str]) -> int:
+    if not args:
+        return emit_error(
+            "Missing subcommand for \`moyu corpus\`. Expected: list, search, show, backlinks, migrate.",
+            "moyu corpus list [--limit 20]",
+        )
+    sub = args[0]
+    if sub in ("-h", "--help", "help"):
+        print("Usage: moyu corpus <list|search|show|backlinks|migrate> [options]")
+        return 0
+    flags, pos = parse_cli_flags(args[1:], bool_flags={"help"})
+    payload: dict = {"subcommand": sub}
+    if "limit" in flags:
+        payload["limit"] = int(flags["limit"])
+    if "top" in flags:
+        payload["top"] = int(flags["top"])
+    if flags.get("kind"):
+        payload["kind"] = str(flags["kind"])
+    if sub == "search":
+        payload["query"] = " ".join(pos)
+    elif sub in ("show", "backlinks"):
+        payload["canonId"] = pos[0] if pos else ""
+    status, data = hub_request(remote, "POST", "/api/rpc/corpus", payload=payload, token=token)
+    emit_json(data)
+    return 0 if (200 <= status < 300 and data.get("ok") is not False) else 1
 
 
 def cmd_search(remote: str, token: str, args: list[str]) -> int:
@@ -480,18 +509,18 @@ def cmd_search(remote: str, token: str, args: list[str]) -> int:
 def cmd_qgraph(remote: str, token: str, args: list[str]) -> int:
     if not args:
         return emit_error(
-            "Missing subcommand for \`moyu qgraph\`. Expected: sync, plan, prompt, record, index, pivot, merge-pivot, check-report, vaults, focus, reuse-check.",
+            "Missing subcommand for \`moyu qgraph\`. Expected: sync, plan, prompt, recompile, record, index, pivot, merge-pivot, check-report, vaults, focus, reuse-check.",
             "moyu qgraph sync --store <slug> --mermaid-file <graph.mmd>",
         )
     sub = args[0]
     if sub in ("-h", "--help", "help"):
-        print("Usage: moyu qgraph <vaults|index|plan|prompt|pivot|sync|merge-pivot|record|focus|reuse-check|check-report> [options]")
+        print("Usage: moyu qgraph <vaults|index|plan|prompt|recompile|pivot|sync|merge-pivot|record|focus|reuse-check|check-report> [options]")
         return 0
 
     flags, _ = parse_cli_flags(
         args[1:],
         bool_flags={"merge", "include-all", "all", "allow-sim", "strict-grounding", "json", "help"},
-        multi_flags={"evidence", "discover", "question-id"},
+        multi_flags={"evidence", "source-ref", "discover", "question-id"},
     )
     if flags.get("help"):
         print(f"Usage: moyu qgraph {sub} --store <slug> [options]")
@@ -531,6 +560,10 @@ def cmd_qgraph(remote: str, token: str, args: list[str]) -> int:
         payload["status"] = str(flags["status"])
     if flags.get("evidence"):
         payload["evidence"] = flags["evidence"]
+    if flags.get("source-ref"):
+        payload["sourceRefs"] = flags["source-ref"]
+    if flags.get("report-ref"):
+        payload["reportRef"] = str(flags["report-ref"])
     if flags.get("discover"):
         payload["discover"] = flags["discover"]
     if flags.get("discover-edge"):
@@ -839,6 +872,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_capabilities(remote, token, sub_args)
     if cmd == "recall":
         return cmd_recall(remote, token, sub_args)
+    if cmd == "corpus":
+        return cmd_corpus(remote, token, sub_args)
     if cmd == "search":
         return cmd_search(remote, token, sub_args)
     if cmd == "qgraph":
@@ -851,7 +886,7 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_self_update(remote, token, sub_args)
 
     return emit_error(
-        f'Unknown command: "{cmd}". Expected one of: recall, search, qgraph, pele, brief, capabilities, self-update, help.',
+        f'Unknown command: "{cmd}". Expected one of: recall, corpus, search, qgraph, pele, brief, capabilities, self-update, help.',
         "moyu help --agent",
     )
 

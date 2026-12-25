@@ -43,6 +43,7 @@ import { buildCapabilitiesManifest } from './lib/capabilities.mjs';
 import { runBallCli } from './lib/ball-cli.mjs';
 import { runCacheCli } from './lib/cache-cli.mjs';
 import { runConnectCli } from './lib/connect-cli.mjs';
+import { runCorpusCli } from './lib/corpus-cli.mjs';
 import { runPlaybookCli } from './lib/playbook-cli.mjs';
 import { runRecallCli } from './lib/recall-cli.mjs';
 import { runServiceCli } from './lib/service-cli.mjs';
@@ -93,18 +94,18 @@ const ROUTES = {
 
 function printAgentHelp() {
   console.log(`# moyu CLI — Self-Serving Agent Protocol (follow \`next\` in JSON outputs)
-1. Recall local/Hub vaults + read_cache FIRST (<100ms):
-   moyu recall "<query>" [--top 5] [--max-chars 6000] [--no-read-cache] [--text]
-   moyu cache <index|search> "<query>"  |  moyu search read --store <vault> --question-id Q1 --goal "<focus>"
-2. Multi-source search (auto-reuses cache; --reuse-first / --fetch-fulltext / --reuse-ttl / --no-reuse):
-   moyu search --objective "<question>" --queries "<en_q1>" "<en_q2>" [--entities owner/repo]
-   moyu search --objective "<question>" --queries "<en_q1>" --save-store <vault> --question-id Q1
+1. Recall local/Hub vaults + corpus + read_cache FIRST (<100ms):
+   moyu recall "<query>" [--top 5] [--max-chars 6000] [--no-corpus] [--no-read-cache] [--text]
+   moyu corpus <list|search|show|backlinks|migrate>  |  moyu cache <index|search> "<query>"
+2. Multi-source search (auto-reuses cache & syncs corpus; --reuse-first / --fetch-fulltext / --no-reuse):
+   moyu search --objective "<question>" --queries "<en_q1>" "<en_q2>" [--save-store <vault> --question-id Q1]
+   moyu search read --store <vault> --question-id Q1 --goal "<focus>"
 3. On-demand Playbooks (100% local offline — zero skill copying):
    moyu playbook list [--query "<kw>"] [--category "<cat>"] [--text]
    moyu playbook get <name> [--json]    # e.g. question-graph, quick-research, bug-fix
-4. Rediscovery question graph, Pele diagrams & HTML briefs:
-   moyu qgraph <sync|plan|prompt|record|index|pivot|merge-pivot|check-report|vaults|focus|reuse-check>
-   moyu qgraph prompt --store <vault> --mode rediscover [--allow-sim] [--budget-min 35]
+4. 4-layer question graph (reports/Q*.md), zero-net recompile, Pele & briefs:
+   moyu qgraph <sync|plan|prompt|recompile|record|index|pivot|merge-pivot|check-report|vaults|focus|reuse-check>
+   moyu qgraph prompt --store <vault> --mode rediscover  |  moyu qgraph recompile --store <vault>
    moyu pele <render|edit|get|list>  |  moyu brief render --input <report.md> --target orca-visual|standalone --out <out.html>
 5. Hub connection, 7x24 daemon, desktop ball, auto-update & capabilities:
    moyu connect <hub-url> [--token <secret>]  |  moyu disconnect  |  moyu status [--json]
@@ -125,11 +126,13 @@ Usage:
   moyu help --agent              Compact Agent cheat sheet (<400 tokens)
 
 Commands:
-  recall "<query>" [--top 5]     Fast (<100ms) pure-Node local vault & read_cache recall
+  recall "<query>" [--top 5]     Fast (<100ms) pure-Node local vault, corpus & read_cache recall
+  corpus <list|search|show|backlinks|migrate>
+                                 Global content-addressed source corpus (SSOT: ~/.moyu/corpus/)
   cache <index|search> [...]     Indexed local paper/article read_cache manifest & search
   search <query|--objective ...> Fast hourglass search across Parallel/Exa/GitHub/HN/arXiv (auto-reuses cache)
   playbook <list|get> [...]      Self-serving local Playbook catalog & reader (100% offline)
-  qgraph <subcommand> [...]      Mermaid question-graph vault engine (sync/plan/prompt/record/index/pivot/merge-pivot/check-report/vaults/focus/reuse-check)
+  qgraph <subcommand> [...]      Mermaid question-graph vault engine (sync/plan/prompt/recompile/record/index/pivot/merge-pivot/check-report/vaults/focus/reuse-check)
   pele <render|edit|get|list>    Headless obsidianmd/pele SVG/PNG/Orca-HTML renderer & flowchart editor
   brief render --input <md> ...  Host-adaptive Markdown/vault HTML renderer (orca-visual|standalone)
   connect <hub-url> [...]        Connect CLI to a remote Tailnet Hub (stores ~/.moyu/config.json)
@@ -238,6 +241,10 @@ async function main() {
     process.exit(runRecallCli(rest, process.env));
   }
 
+  if (cmd === 'corpus') {
+    process.exit(runCorpusCli(rest, process.env));
+  }
+
   if (cmd === 'cache') {
     process.exit(runCacheCli(rest, process.env));
   }
@@ -267,7 +274,7 @@ async function main() {
         );
       } else {
         emitErrorHint(
-          'Missing subcommand for `moyu qgraph`. Expected: sync, plan, prompt, record, index, pivot, merge-pivot, check-report, vaults, focus, reuse-check.',
+          'Missing subcommand for `moyu qgraph`. Expected: sync, plan, prompt, recompile, record, index, pivot, merge-pivot, check-report, vaults, focus, reuse-check.',
           'moyu qgraph sync --store <vault_dir> --mermaid-file <graph.mmd>'
         );
       }
@@ -292,6 +299,7 @@ async function main() {
   if (!route) {
     const validCmds = [
       'recall',
+      'corpus',
       'cache',
       'search',
       'playbook',

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { resolveCorpusRoot } from './corpus-cli.mjs';
 import { findChromeBinary, resolvePeleDataDir } from './pele-cli.mjs';
 import { getKeysFilePath, inspectKeysStatus } from '../setup-keys.mjs';
 
@@ -77,11 +78,17 @@ export function buildCapabilitiesManifest(env = process.env, { repoRoot = DEFAUL
     version: pkgVersion,
     default_vault_root: vault.path,
     vault_root_source: vault.source,
+    default_corpus_root: resolveCorpusRoot('', env),
     pele_data_dir: resolvePeleDataDir('', env),
     commands: {
       recall: {
-        description: 'Fast (<100ms) pure-Node local vault & read_cache recall with causal links & verbatim evidence',
-        options: ['--query', '--top', '--vault-root', '--max-chars', '--no-read-cache', '--cache-dir', '--text'],
+        description: 'Fast (<100ms) pure-Node local vault, corpus & read_cache recall with causal links & verbatim evidence',
+        options: ['--query', '--top', '--vault-root', '--corpus-root', '--max-chars', '--no-read-cache', '--no-corpus', '--cache-dir', '--text'],
+      },
+      corpus: {
+        description: 'Global content-addressed source corpus (SSOT ~/.moyu/corpus/) with vault backlinks & fulltext',
+        subcommands: ['list', 'search', 'show', 'backlinks', 'migrate'],
+        options: ['--limit', '--top', '--kind', '--corpus-root', '--vault-root', '--cache-dir'],
       },
       cache: {
         description: 'Indexed local paper/article read_cache manifest & lexical/arXiv-ID search',
@@ -124,12 +131,13 @@ export function buildCapabilitiesManifest(env = process.env, { repoRoot = DEFAUL
         options: ['--json'],
       },
       qgraph: {
-        description: 'Mermaid question-graph vault, wave planning, rediscovery prompts, focus scaling, reuse-check, and pivot engine',
+        description: 'Mermaid question-graph vault, wave planning, rediscovery prompts, zero-network recompile, focus scaling, reuse-check, and pivot engine',
         subcommands: [
           'sync',
           'merge-pivot',
           'plan',
           'prompt',
+          'recompile',
           'record',
           'index',
           'pivot',

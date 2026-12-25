@@ -2706,4 +2706,150 @@ describe("public/markdown.js renderEvidenceMarkdown & XSS safety", () => {
       await rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it("discovers unified node reports (reports > nodes > views), serves /api/corpus, RPC corpus/recompile, and keeps strictly 3 MCP tools", async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "moyu-four-layer-console-"));
+    const vRoot = path.join(tmp, "vault");
+    const cRoot = path.join(tmp, "corpus");
+    const vPath = path.join(vRoot, "four-layer-demo");
+    await mkdir(path.join(vPath, "reports"), { recursive: true });
+    await mkdir(path.join(vPath, "nodes"), { recursive: true });
+    await mkdir(path.join(vPath, "views"), { recursive: true });
+    await mkdir(path.join(cRoot, "items"), { recursive: true });
+    await mkdir(path.join(cRoot, "fulltext"), { recursive: true });
+
+    await writeFile(
+      path.join(vPath, "graph.mmd"),
+      'flowchart TD\n  Q1["前置假设检验？"] --> Q0(("四层架构是否收敛？"))\n',
+      "utf8",
+    );
+    await writeFile(
+      path.join(vPath, "nodes.jsonl"),
+      `${JSON.stringify({ id: "Q1", question: "前置假设检验？", role: "up", status: "verified", answer_gist: "统一 reports 路径避免分裂", evidence_ids: ["E01"], source_refs: ["arxiv:2606.26479"], report_ref: "reports/Q1.md" })}\n`,
+      "utf8",
+    );
+    await writeFile(
+      path.join(vPath, "evidence.jsonl"),
+      `${JSON.stringify({ evidence_id: "E01", canon_id: "arxiv:2606.26479", canonical_url: "https://arxiv.org/abs/2606.26479", url: "https://arxiv.org/abs/2606.26479", kind: "paper", title: "Four Layer Paper", question_ids: ["Q1"], raw_text: "Single source of truth cuts drift." })}\n`,
+      "utf8",
+    );
+
+    // Priority test: Q1 exists in reports/, nodes/, and views/ -> reports/ wins; Q2 only in nodes/; Q3 only in views/
+    await writeFile(
+      path.join(vPath, "reports", "Q1.md"),
+      "---\ncompile_meta:\n  node_id: Q1\n---\n# Q1 新版报告\n\n来自 reports 目录。\n",
+      "utf8",
+    );
+    await writeFile(path.join(vPath, "nodes", "Q1.md"), "# Q1 旧 nodes\n", "utf8");
+    await writeFile(path.join(vPath, "views", "Q1.md"), "# Q1 旧 views\n", "utf8");
+    await writeFile(path.join(vPath, "nodes", "Q2.md"), "# Q2 Legacy Node\n", "utf8");
+    await writeFile(path.join(vPath, "views", "Q3.md"), "# Q3 Legacy View\n", "utf8");
+
+    // Seed global corpus item
+    await writeFile(
+      path.join(cRoot, "catalog.jsonl"),
+      `${JSON.stringify({ canon_id: "arxiv:2606.26479", key: "arxiv:2606.26479", kind: "paper", title: "Four Layer Paper", url: "https://arxiv.org/abs/2606.26479", canonical_url: "https://arxiv.org/abs/2606.26479", preview: "Single source of truth cuts drift.", has_fulltext: true, updated_at: "2026-12-24T00:00:00Z", vault_refs: ["four-layer-demo#Q1"] })}\n`,
+      "utf8",
+    );
+    await writeFile(
+      path.join(cRoot, "items", "arxiv__2606.26479.json"),
+      JSON.stringify({ canon_id: "arxiv:2606.26479", kind: "paper", title: "Four Layer Paper", url: "https://arxiv.org/abs/2606.26479", has_fulltext: true, vault_refs: ["four-layer-demo#Q1"], raw_text: "Single source of truth cuts drift." }),
+      "utf8",
+    );
+    await writeFile(path.join(cRoot, "fulltext", "arxiv__2606.26479.md"), "# Full Text\nDetails here.\n", "utf8");
+
+    const srv = await createConsoleServer({
+      repoRoot: REPO_ROOT,
+      vaultRoot: vRoot,
+      corpusRoot: cRoot,
+      port: 0,
+      watch: false,
+    });
+    try {
+      // 1. listViewFiles priority: reports > nodes > views, pivotCount only counts views/ dir entries
+      const detail = await (await fetch(`${srv.url}/api/vaults/four-layer-demo`)).json();
+      const byNode = new Map(detail.views.map((v) => [v.nodeId, v]));
+      assert.equal(byNode.get("Q1").sourceDir, "reports");
+      assert.equal(byNode.get("Q1").title, "Q1 新版报告");
+      assert.match(byNode.get("Q1").content, /来自 reports 目录/);
+      assert.equal(byNode.get("Q2").sourceDir, "nodes");
+      assert.equal(byNode.get("Q3").sourceDir, "views");
+      // views/ contains Q1.md (overridden by reports/Q1.md) and Q3.md -> only Q3 has sourceDir="views"
+      assert.equal(detail.pivotCount, 1);
+      assert.equal(detail.views.length, 3);
+
+      // 2. Read-only GET /api/corpus & GET /api/corpus/:id (URL-encoded canon_id)
+      const listRes = await fetch(`${srv.url}/api/corpus?kind=paper&limit=10`);
+      assert.equal(listRes.status, 200);
+      const listJson = await listRes.json();
+      assert.equal(listJson.ok, true);
+      assert.equal(listJson.total, 1);
+      assert.equal(listJson.items[0].canon_id, "arxiv:2606.26479");
+
+      const searchRes = await fetch(`${srv.url}/api/corpus?q=${encodeURIComponent("Four Layer")}`);
+      assert.equal(searchRes.status, 200);
+      const searchJson = await searchRes.json();
+      assert.equal(searchJson.hits.length, 1);
+
+      const showRes = await fetch(`${srv.url}/api/corpus/${encodeURIComponent("arxiv:2606.26479")}`);
+      assert.equal(showRes.status, 200);
+      const showJson = await showRes.json();
+      assert.equal(showJson.ok, true);
+      assert.equal(showJson.has_fulltext, true);
+      assert.equal(showJson.backlinks.length, 1);
+      assert.equal(showJson.backlinks[0].vault_ref, "four-layer-demo#Q1");
+      assert.equal(showJson.backlinks[0].report_ref, "reports/Q1.md");
+
+      const missRes = await fetch(`${srv.url}/api/corpus/${encodeURIComponent("arxiv:9999.99999")}`);
+      assert.equal(missRes.status, 404);
+
+      // 3. POST /api/rpc/corpus
+      const rpcCorpusRes = await fetch(`${srv.url}/api/rpc/corpus`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subcommand: "backlinks", canonId: "arxiv:2606.26479" }),
+      });
+      assert.equal(rpcCorpusRes.status, 200);
+      const rpcCorpus = await rpcCorpusRes.json();
+      assert.equal(rpcCorpus.ok, true);
+      assert.equal(rpcCorpus.total, 1);
+
+      // 4. POST /api/rpc/qgraph recompile (zero-network)
+      const rcRes = await fetch(`${srv.url}/api/rpc/qgraph`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subcommand: "recompile", slug: "four-layer-demo", node: "Q1", mode: "rediscover" }),
+      });
+      assert.equal(rcRes.status, 200);
+      const rcJson = await rcRes.json();
+      assert.equal(rcJson.ok, true);
+      assert.equal(rcJson.zero_network, true);
+      assert.match(rcJson.prompt, /严禁/);
+
+      // 5. MCP tools/list strictly 3 tools & moyu_qgraph supports action="recompile"
+      const toolsJson = await (await fetch(`${srv.url}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 10, method: "tools/list" }),
+      })).json();
+      assert.deepEqual(toolsJson.result.tools.map((t) => t.name), ["moyu_recall", "moyu_search", "moyu_qgraph"]);
+
+      const mcpRc = await (await fetch(`${srv.url}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 11,
+          method: "tools/call",
+          params: { name: "moyu_qgraph", arguments: { action: "recompile", slug: "four-layer-demo", node: "Q1", mode: "fast" } },
+        }),
+      })).json();
+      const mcpRcParsed = JSON.parse(mcpRc.result.content[0].text);
+      assert.equal(mcpRcParsed.ok, true);
+      assert.equal(mcpRcParsed.zero_network, true);
+    } finally {
+      await srv.close();
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

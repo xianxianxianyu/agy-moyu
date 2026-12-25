@@ -51,7 +51,11 @@ class QuestionGraphTests(unittest.TestCase):
     def setUp(self):
         core.WARNINGS.clear()
         core.CALLS.clear()
-        self._env_patcher = mock.patch.dict(os.environ, {"MOYU_VAULT_ROOT": ""}, clear=False)
+        self._env_patcher = mock.patch.dict(
+            os.environ,
+            {"MOYU_VAULT_ROOT": "", "MOYU_CORPUS_ROOT": ""},
+            clear=False,
+        )
         self._env_patcher.start()
         self.addCleanup(self._env_patcher.stop)
         self.tmp = tempfile.TemporaryDirectory(prefix="qgraph-test-")
@@ -771,6 +775,113 @@ class QuestionGraphTests(unittest.TestCase):
         self.assertEqual(chk_c["errors"], [])
         self.assertEqual(chk_c["warnings"], [])
         self.assertEqual(chk_c["rediscovery_triage"]["covered"], 3)
+
+    def test_four_layer_reports_prompt_record_source_refs_and_recompile(self):
+        code, _ = _run_qgraph(["sync", "--store", self.store, "--mermaid", SAMPLE_GRAPH])
+        self.assertEqual(code, 0)
+
+        # Seed evidence with canon_id
+        with open(os.path.join(self.store, "evidence.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "evidence_id": "E01",
+                "canon_id": "arxiv:2606.26479",
+                "canonical_url": "https://arxiv.org/abs/2606.26479",
+                "url": "https://arxiv.org/abs/2606.26479",
+                "title": "FlashKV Paper",
+                "question_ids": ["Q1"],
+                "raw_text": "HBM bandwidth saturates past 64K tokens.",
+            }) + "\n")
+
+        # 1. Leaf prompt targets reports/Q1.md with compile_meta frontmatter; center targets report.md + reports/Q0.md
+        c_leaf, p_leaf = _run_qgraph(["prompt", "--store", self.store, "--node", "Q1", "--mode", "rediscover"])
+        self.assertEqual(c_leaf, 0)
+        self.assertIn(os.path.join("reports", "Q1.md"), p_leaf["prompt"])
+        self.assertIn("compile_meta:", p_leaf["prompt"])
+        self.assertIn("moyu corpus search", p_leaf["prompt"])
+
+        c_ctr, p_ctr = _run_qgraph(["prompt", "--store", self.store, "--node", "Q0", "--mode", "rediscover"])
+        self.assertEqual(c_ctr, 0)
+        self.assertIn(os.path.join("reports", "*.md"), p_ctr["prompt"])
+        self.assertIn(os.path.join("reports", "Q0.md"), p_ctr["prompt"])
+        self.assertIn("report.md", p_ctr["prompt"])
+
+        # 2. record auto-resolves source_refs from evidence.jsonl and stores explicit report_ref + extra source_ref
+        c_rec, r_out = _run_qgraph([
+            "record", "--store", self.store,
+            "--id", "Q1",
+            "--gist", "HBM 带宽在 64K 后饱和",
+            "--status", "verified",
+            "--evidence", "E01",
+            "--source-ref", "gh:vllm-project/vllm",
+            "--report-ref", "reports/Q1.md",
+        ])
+        self.assertEqual(c_rec, 0)
+        self.assertEqual(r_out["node"]["source_refs"], ["gh:vllm-project/vllm", "arxiv:2606.26479"])
+        self.assertEqual(r_out["node"]["report_ref"], "reports/Q1.md")
+
+        # sync preserves source_refs and report_ref on unchanged node
+        c_sync, _ = _run_qgraph(["sync", "--store", self.store, "--mermaid", SAMPLE_GRAPH])
+        self.assertEqual(c_sync, 0)
+        nodes_after = qgraph.read_jsonl(os.path.join(self.store, "nodes.jsonl"))
+        q1_row = next(r for r in nodes_after if r["id"] == "Q1")
+        self.assertEqual(q1_row["source_refs"], ["gh:vllm-project/vllm", "arxiv:2606.26479"])
+        self.assertEqual(q1_row["report_ref"], "reports/Q1.md")
+
+        # 3. pivot keeps view_path for backwards compatibility and adds report_path
+        c_piv, piv = _run_qgraph(["pivot", "--store", self.store, "--node", "Q5"])
+        self.assertEqual(c_piv, 0)
+        self.assertEqual(piv["view_path"], os.path.join("views", "Q5.md"))
+        self.assertEqual(piv["report_path"], os.path.join("reports", "Q5.md"))
+
+        # 4. zero-network recompile prompt forbids live web search and anchors on corpus refs
+        c_rc1, rc_one = _run_qgraph(["recompile", "--store", self.store, "--node", "Q1", "--mode", "rediscover"])
+        self.assertEqual(c_rc1, 0)
+        self.assertTrue(rc_one["zero_network"])
+        self.assertIn("arxiv:2606.26479", rc_one["corpus_refs"])
+        self.assertIn("严禁", rc_one["prompt"])
+        self.assertIn("moyu corpus show", rc_one["prompt"])
+        self.assertIn("compile_meta:", rc_one["prompt"])
+
+        c_rc_all, rc_all = _run_qgraph(["recompile", "--store", self.store, "--all", "--mode", "fast"])
+        self.assertEqual(c_rc_all, 0)
+        self.assertTrue(rc_all["zero_network"])
+        self.assertEqual(rc_all["count"], 6)
+        self.assertEqual(rc_all["prompts"][-1]["id"], "Q0")
+
+        # 5. check-report accepts URLs grounded in global corpus even when absent from vault evidence.jsonl,
+        #    and skips sibling node coverage warnings for leaf reports/Q1.md.
+        corpus_dir = os.path.join(self.tmp.name, "corpus")
+        core.upsert_corpus_item(
+            {
+                "canon_id": "url:globalonly01",
+                "url": "https://corpus-only.example.dev/paper",
+                "canonical_url": "https://corpus-only.example.dev/paper",
+                "kind": "paper",
+                "title": "Global Corpus Paper",
+            },
+            vault_ref="other-vault#Q2",
+            raw_text="Verified global paper measurement.",
+            corpus_root_arg=corpus_dir,
+        )
+        os.makedirs(os.path.join(self.store, "reports"), exist_ok=True)
+        leaf_rep = os.path.join(self.store, "reports", "Q1.md")
+        with open(leaf_rep, "w", encoding="utf-8") as f:
+            f.write("\n".join([
+                "# HBM 带宽瓶颈",
+                "",
+                "根据 [全局论文](https://corpus-only.example.dev/paper)，吞吐提升 22%。",
+                "",
+            ]))
+        c_chk, chk = _run_qgraph([
+            "check-report", "--store", self.store,
+            "--report", leaf_rep,
+            "--strict-grounding",
+            "--corpus-root", corpus_dir,
+        ])
+        self.assertEqual(c_chk, 0, f"Unexpected errors: {chk}")
+        self.assertEqual(chk["errors"], [])
+        self.assertEqual(chk["stats"]["ungrounded_urls"], 0)
+        self.assertEqual(chk["stats"]["potentially_skipped_nodes"], 0)
 
 
 if __name__ == "__main__":

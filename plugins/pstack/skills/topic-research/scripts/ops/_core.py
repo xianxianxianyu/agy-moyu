@@ -96,7 +96,7 @@ _local = threading.local()
 ARXIV_ID = r"(?:\d{4}\.\d{4,5}|[a-z][a-z.\-]*/\d{7})"
 TRACKING = re.compile(r"^(utm_\w+|ref|ref_src|fbclid|gclid)$")
 ITEM_ORDER = (
-    "evidence_id", "kind", "id", "title", "url", "canonical_url", "published", "updated",
+    "evidence_id", "canon_id", "kind", "id", "title", "url", "canonical_url", "published", "updated",
     "source", "sources", "multi_source_hits", "rrf_score", "question_ids",
     "snippet", "readme_excerpt", "excerpts", "authors", "venue", "metrics", "links", "extra",
 )
@@ -567,6 +567,312 @@ def cache_put(namespace: str, key_obj, payload: dict, *, enabled: bool = True) -
         return digest
     except OSError:
         return None
+
+
+# ---------------------------------------------------------------- global content-addressed corpus (SSOT)
+
+def corpus_root(explicit: str | None = None) -> str | None:
+    """Resolve global corpus root: explicit > MOYU_CORPUS_ROOT > ~/.moyu/corpus.
+
+    An explicit empty env var `MOYU_CORPUS_ROOT=""` disables global corpus I/O
+    for hermetic unit tests unless `explicit` is supplied.
+    """
+    raw_explicit = (explicit or "").strip()
+    if raw_explicit:
+        return os.path.abspath(os.path.expanduser(raw_explicit))
+    if "MOYU_CORPUS_ROOT" in os.environ:
+        env_raw = os.environ.get("MOYU_CORPUS_ROOT", "").strip()
+        if not env_raw:
+            return None
+        return os.path.abspath(os.path.expanduser(env_raw))
+    return os.path.abspath(os.path.expanduser("~/.moyu/corpus"))
+
+
+def canon_id_for_url(url: str, key: str | None = None) -> str:
+    """Compute canonical content-addressed ID (`arxiv:*`, `doi:*`, `gh:*/*`, or `url:<sha12>`)."""
+    raw_key = str(key or "").strip()
+    raw_url = str(url or "").strip()
+
+    if raw_key:
+        k_low = raw_key.lower()
+        if k_low.startswith("arxiv:"):
+            aid = norm_arxiv(raw_key[6:]) or k_low[6:].strip()
+            if aid:
+                return f"arxiv:{aid}"
+        elif k_low.startswith("doi:"):
+            d = norm_doi(raw_key[4:]) or k_low[4:].strip()
+            if d:
+                return f"arxiv:{d[15:]}" if d.startswith("10.48550/arxiv.") else f"doi:{d}"
+        elif k_low.startswith("gh:"):
+            parts = raw_key[3:].strip().strip("/").lower()
+            if parts and "/" in parts:
+                return f"gh:{parts}"
+        elif re.fullmatch(r"url:[0-9a-f]{12}", k_low):
+            return k_low
+
+    if raw_url:
+        uid = url_id(raw_url)
+        if uid.startswith(("arxiv:", "doi:", "gh:")):
+            return uid
+        cu = canon_url(raw_url)
+        digest = hashlib.sha256(cu.encode("utf-8")).hexdigest()[:12]
+        return f"url:{digest}"
+
+    if raw_key:
+        if raw_key.lower().startswith("url:"):
+            rest = raw_key[4:].strip()
+            norm_rest = canon_url(rest) if re.match(r"^https?://", rest, re.I) else rest
+            return "url:" + hashlib.sha256(norm_rest.encode("utf-8")).hexdigest()[:12]
+        return "url:" + hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:12]
+    return ""
+
+
+def corpus_safe_id(canon_id: str) -> str:
+    """Deterministically convert a `canon_id` into a filesystem-safe filename stem."""
+    raw = str(canon_id or "").strip()
+    s = raw.replace(":", "__").replace("/", "__").replace("\\", "__")
+    s = re.sub(r"[^A-Za-z0-9._-]+", "_", s)
+    while ".." in s:
+        s = s.replace("..", "_")
+    s = s.strip("._")
+    return s or "item"
+
+
+def _merge_corpus_text(existing: str, incoming: str) -> str:
+    ex = (existing or "").strip()
+    inc = (incoming or "").strip()
+    if not inc:
+        return ex
+    if not ex:
+        return inc
+    if inc in ex:
+        return ex
+    ex_norm = " ".join(ex.split())
+    extra_paras = []
+    for para in re.split(r"\n{2,}", inc):
+        p = para.strip()
+        if p and " ".join(p.split()) not in ex_norm:
+            extra_paras.append(p)
+    if not extra_paras:
+        return ex
+    return ex + "\n\n" + "\n\n".join(extra_paras)
+
+
+def _merge_corpus_dicts(dst: dict | None, src: dict | None) -> dict:
+    out = dict(dst or {})
+    for k, v in (src or {}).items():
+        if v in (None, "", [], {}):
+            continue
+        if k not in out or out[k] in (None, "", [], {}):
+            out[k] = v
+    return out
+
+
+def _unique_list_extend(base: list, extra: list) -> list:
+    out = [x for x in (base or []) if x]
+    for x in (extra or []):
+        if x and x not in out:
+            out.append(x)
+    return out
+
+
+def _read_catalog_rows_unlocked(catalog_path: str) -> list[dict]:
+    if not os.path.isfile(catalog_path):
+        return []
+    rows: list[dict] = []
+    try:
+        with open(catalog_path, encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                    if isinstance(obj, dict) and obj.get("canon_id"):
+                        rows.append(obj)
+                except json.JSONDecodeError:
+                    continue
+    except OSError:
+        return []
+    return rows
+
+
+def _write_json_atomic(path: str, data: dict) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def _write_text_atomic(path: str, text: str) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def upsert_corpus_item(
+    item: dict,
+    *,
+    vault_ref: str | None = None,
+    raw_text: str = "",
+    readme: str = "",
+    fulltext: str = "",
+    corpus_root_arg: str | None = None,
+) -> dict | None:
+    """Atomically upsert a canonical source into `~/.moyu/corpus/` with `vault_refs` backlinks."""
+    root = corpus_root(corpus_root_arg)
+    if root is None:
+        return None
+    raw_url = str(item.get("canonical_url") or item.get("url") or "").strip()
+    cu = canon_url(raw_url) if raw_url else ""
+    cid = str(item.get("canon_id") or "").strip() or canon_id_for_url(cu or raw_url, key=item.get("key") or item.get("id"))
+    if not cid:
+        return None
+
+    safe_id = corpus_safe_id(cid)
+    items_dir = os.path.join(root, "items")
+    fulltext_dir = os.path.join(root, "fulltext")
+    item_path = os.path.join(items_dir, f"{safe_id}.json")
+    fulltext_path = os.path.join(fulltext_dir, f"{safe_id}.md")
+    catalog_path = os.path.join(root, "catalog.jsonl")
+    lock_path = os.path.join(root, ".corpus.lock")
+    now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+    os.makedirs(items_dir, exist_ok=True)
+    with open(lock_path, "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f, fcntl.LOCK_EX)
+        existing: dict = {}
+        if os.path.isfile(item_path):
+            try:
+                with open(item_path, encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except (OSError, json.JSONDecodeError):
+                existing = {}
+
+        incoming_refs = [vault_ref] if vault_ref else []
+        if isinstance(item.get("vault_refs"), list):
+            incoming_refs.extend(str(r).strip() for r in item["vault_refs"] if str(r).strip())
+        vault_refs = _unique_list_extend(existing.get("vault_refs") or [], incoming_refs)
+
+        merged_raw = _merge_corpus_text(existing.get("raw_text") or "", raw_text or item.get("raw_text") or item.get("snippet") or "")
+        merged_readme = _merge_corpus_text(existing.get("readme") or "", readme or item.get("readme") or "")
+        sources = _unique_list_extend(
+            existing.get("sources") or [],
+            list(item.get("sources") or ([item["source"]] if item.get("source") else [])),
+        )
+        objectives = _unique_list_extend(existing.get("objectives") or [], list(item.get("objectives") or []))
+
+        clean_fulltext = (fulltext or "").strip()
+        if clean_fulltext:
+            _write_text_atomic(fulltext_path, clean_fulltext + "\n")
+        has_fulltext = bool(clean_fulltext) or os.path.isfile(fulltext_path)
+
+        prev_title = str(existing.get("title") or "").strip()
+        new_title = " ".join(str(item.get("title") or "").split()).strip()
+        title = prev_title if (prev_title and len(prev_title) >= len(new_title)) else (new_title or prev_title)
+
+        kind = str(existing.get("kind") or item.get("kind") or "web")
+        if kind == "web" and item.get("kind") in ("paper", "repo", "discussion"):
+            kind = str(item["kind"])
+
+        updated_val = item.get("updated") or existing.get("updated")
+        if existing.get("updated") and item.get("updated") and str(existing["updated"]) > str(item["updated"]):
+            updated_val = existing["updated"]
+
+        detail_record = prune({
+            "canon_id": cid,
+            "key": str(item.get("key") or item.get("id") or existing.get("key") or cid),
+            "url": str(item.get("url") or existing.get("url") or cu),
+            "canonical_url": cu or str(existing.get("canonical_url") or ""),
+            "kind": kind,
+            "title": title,
+            "published": existing.get("published") or item.get("published"),
+            "updated": updated_val,
+            "authors": existing.get("authors") or item.get("authors"),
+            "metrics": _merge_corpus_dicts(item.get("metrics"), existing.get("metrics")),
+            "links": _merge_corpus_dicts(existing.get("links"), item.get("links")),
+            "sources": sources,
+            "objectives": objectives,
+            "raw_text": merged_raw,
+            "readme": merged_readme or None,
+            "has_fulltext": has_fulltext,
+            "fulltext_path": os.path.abspath(fulltext_path) if has_fulltext else None,
+            "read_cache_sha256": existing.get("read_cache_sha256") or item.get("read_cache_sha256"),
+            "updated_at": now,
+            "vault_refs": vault_refs,
+        })
+        detail_record["has_fulltext"] = has_fulltext
+        detail_record["vault_refs"] = vault_refs
+        _write_json_atomic(item_path, detail_record)
+
+        preview_src = " ".join((merged_raw or merged_readme or clean_fulltext).split()).strip()
+        catalog_row = prune({
+            "canon_id": cid,
+            "key": detail_record.get("key"),
+            "url": detail_record.get("url"),
+            "canonical_url": detail_record.get("canonical_url"),
+            "kind": kind,
+            "title": title,
+            "published": detail_record.get("published"),
+            "authors": detail_record.get("authors"),
+            "metrics": detail_record.get("metrics"),
+            "links": detail_record.get("links"),
+            "preview": preview_src[:300],
+            "updated_at": now,
+        })
+        catalog_row["has_fulltext"] = has_fulltext
+        catalog_row["vault_refs"] = vault_refs
+
+        rows = _read_catalog_rows_unlocked(catalog_path)
+        replaced = False
+        for i, row in enumerate(rows):
+            if row.get("canon_id") == cid:
+                rows[i] = catalog_row
+                replaced = True
+                break
+        if not replaced:
+            rows.append(catalog_row)
+        _write_index_rows_unlocked(catalog_path, rows)
+
+    return catalog_row
+
+
+def load_corpus_catalog(corpus_root_arg: str | None = None) -> list[dict]:
+    """Load all rows from global corpus `catalog.jsonl` (returns [] if disabled or absent)."""
+    root = corpus_root(corpus_root_arg)
+    if root is None:
+        return []
+    return _read_catalog_rows_unlocked(os.path.join(root, "catalog.jsonl"))
+
+
+def load_corpus_grounded_urls(corpus_root_arg: str | None = None) -> tuple[set[str], set[str], int]:
+    """Return `(canonical_urls, url_keys, catalog_count)` from global corpus `catalog.jsonl`."""
+    rows = load_corpus_catalog(corpus_root_arg)
+    canon_urls: set[str] = set()
+    url_keys: set[str] = set()
+    for row in rows:
+        for fld in ("canonical_url", "url"):
+            val = str(row.get(fld) or "").strip()
+            if val:
+                canon_urls.add(canon_url(val).lower())
+                url_keys.add(url_id(val))
+        for fld in ("canon_id", "key"):
+            k = str(row.get(fld) or "").strip()
+            if k:
+                url_keys.add(k)
+        links = row.get("links") if isinstance(row.get("links"), dict) else {}
+        for lval in links.values():
+            vals = lval if isinstance(lval, list) else [lval]
+            for lv in vals:
+                if isinstance(lv, str) and lv.startswith("http"):
+                    canon_urls.add(canon_url(lv).lower())
+                    url_keys.add(url_id(lv))
+    return canon_urls, url_keys, len(rows)
 
 
 def ledger_path() -> str:

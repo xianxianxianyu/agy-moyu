@@ -155,31 +155,44 @@ function inferVaultTitle(slug, meta, reportMd, parsedGraph) {
   return slug;
 }
 
+function stripYamlFrontmatter(content) {
+  return String(content || "").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+}
+
 async function listViewFiles(vaultPath) {
-  const viewsDir = path.join(vaultPath, "views");
-  try {
-    const entries = await readdir(viewsDir, { withFileTypes: true });
-    const views = [];
+  const dirs = ["reports", "nodes", "views"];
+  const byNodeId = new Map();
+  for (const sourceDir of dirs) {
+    const dirPath = path.join(vaultPath, sourceDir);
+    let entries;
+    try {
+      entries = await readdir(dirPath, { withFileTypes: true });
+    } catch (err) {
+      if (err && err.code === "ENOENT") continue;
+      throw err;
+    }
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
-      const fullPath = path.join(viewsDir, entry.name);
-      const [content, info] = await Promise.all([readFile(fullPath, "utf8"), stat(fullPath)]);
       const nodeId = entry.name.replace(/\.md$/i, "");
-      const title = extractTitleFromReport(content) || `${nodeId} 专题视图`;
-      views.push({
+      if (byNodeId.has(nodeId)) continue;
+      const fullPath = path.join(dirPath, entry.name);
+      const [rawContent, info] = await Promise.all([readFile(fullPath, "utf8"), stat(fullPath)]);
+      const content = stripYamlFrontmatter(rawContent);
+      const title = extractTitleFromReport(content) || (sourceDir === "views" ? `${nodeId} 专题视图` : `${nodeId} 节点报告`);
+      byNodeId.set(nodeId, {
         name: entry.name,
         nodeId,
         title,
         content,
         updatedAt: info.mtime.toISOString(),
+        sourceDir,
+        relPath: path.join(sourceDir, entry.name),
       });
     }
-    views.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    return views;
-  } catch (err) {
-    if (err && err.code === "ENOENT") return [];
-    throw err;
   }
+  const views = Array.from(byNodeId.values());
+  views.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return views;
 }
 
 async function computeLatestMtime(vaultPath, views) {
@@ -316,7 +329,8 @@ export class VaultManager {
     const reusedCount = evidenceRows.filter((ev) => Boolean(extractReusedFrom(ev))).length;
     const pivotHistory = extractPivotHistory(meta);
     const metaPivots = countMetaPivots(meta);
-    const pivotCount = Math.max(views.length, metaPivots, parsed.pivotNode ? 1 : 0);
+    const viewsDirCount = views.filter((v) => v.sourceDir === "views").length;
+    const pivotCount = Math.max(viewsDirCount, metaPivots, parsed.pivotNode ? 1 : 0);
     const title = inferVaultTitle(slug, meta, reportMd, parsed);
     const centerQuestion = pickCardSubtitle(title, activeNodes, parsed);
     const updatedAt = await computeLatestMtime(vaultPath, views);
@@ -376,7 +390,8 @@ export class VaultManager {
     });
     const reusedCount = evidence.filter((ev) => Boolean(ev.reused_from_vault)).length;
     const pivotHistory = extractPivotHistory(meta);
-    const pivotCount = Math.max(views.length, countMetaPivots(meta), parsed.pivotNode ? 1 : 0);
+    const viewsDirCount = views.filter((v) => v.sourceDir === "views").length;
+    const pivotCount = Math.max(viewsDirCount, countMetaPivots(meta), parsed.pivotNode ? 1 : 0);
 
     const focusNodeId = options.focus ? String(options.focus).trim() : null;
     const depth = Number(options.depth) === 2 ? 2 : 1;

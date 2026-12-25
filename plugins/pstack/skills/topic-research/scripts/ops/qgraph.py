@@ -43,6 +43,8 @@ EVIDENCE_FILE = "evidence.jsonl"
 REPORT_FILE = "report.md"
 META_FILE = "meta.json"
 VIEWS_DIR = "views"
+REPORTS_DIR = "reports"
+NODES_DIR = "nodes"
 DEFAULT_VAULT_ROOT_PATH = os.path.join("~", ".moyu", "vault")
 
 VALID_STATUSES = ("draft", "verified", "contested", "gap")
@@ -1055,7 +1057,7 @@ def sync_nodes_table(
             else:
                 if was_removed:
                     changed_ids.append(nid)
-                merged_rows.append({
+                row_obj = {
                     "id": nid,
                     "question": q_text,
                     "role": role,
@@ -1064,7 +1066,12 @@ def sync_nodes_table(
                     "evidence_ids": list(prev.get("evidence_ids") or []),
                     "updated_at": now if was_removed else (prev.get("updated_at") or now),
                     "removed": False,
-                })
+                }
+                if prev.get("source_refs"):
+                    row_obj["source_refs"] = list(prev["source_refs"])
+                if prev.get("report_ref"):
+                    row_obj["report_ref"] = str(prev["report_ref"])
+                merged_rows.append(row_obj)
 
     # Keep removed nodes cleanly marked in nodes.jsonl (preserving prior answers/evidence links)
     for r in existing_rows:
@@ -1074,7 +1081,7 @@ def sync_nodes_table(
         was_removed = bool(r.get("removed", False))
         if not was_removed:
             removed_ids.append(nid)
-        merged_rows.append({
+        rem_obj = {
             "id": nid,
             "question": str(r.get("question") or ""),
             "role": r.get("role") if r.get("role") in VALID_ROLES else "down",
@@ -1083,7 +1090,12 @@ def sync_nodes_table(
             "evidence_ids": list(r.get("evidence_ids") or []),
             "updated_at": now if not was_removed else (r.get("updated_at") or now),
             "removed": True,
-        })
+        }
+        if r.get("source_refs"):
+            rem_obj["source_refs"] = list(r["source_refs"])
+        if r.get("report_ref"):
+            rem_obj["report_ref"] = str(r["report_ref"])
+        merged_rows.append(rem_obj)
 
     unhydrated_ids = [
         r["id"] for r in merged_rows
@@ -1275,8 +1287,21 @@ def _render_node_prompt(
     }
     rel_up = ", ".join(f"{e['from']}({e['relation'] or '前置'})" for e in incoming) or "无"
     rel_dn = ", ".join(f"{e['to']}({e['relation'] or '下游'})" for e in outgoing) or "无"
-    node_md_path = os.path.join(store_dir, "nodes", f"{node_id}.md")
+    graph_slug = os.path.basename(os.path.abspath(store_dir))
+    compiled_at = now_iso()
+    report_rel = os.path.join(REPORTS_DIR, f"{node_id}.md")
+    node_md_path = os.path.join(store_dir, report_rel)
     report_md_path = os.path.join(store_dir, REPORT_FILE)
+    frontmatter_block = "\n".join([
+        "---",
+        "compile_meta:",
+        f"  graph_slug: {graph_slug}",
+        f"  node_id: {node_id}",
+        f"  mode: {mode}",
+        f"  prompt_version: v2-{mode}",
+        f"  compiled_at: {compiled_at}",
+        "---",
+    ])
 
     sim_rule = (
         "- **仿真隔离要求（已开启 `--allow-sim`）**：仅在数学/算法机制无法仅靠文献裁决时允许编写轻量验证脚本；"
@@ -1287,6 +1312,8 @@ def _render_node_prompt(
 
     if role == "center":
         sib_str = ", ".join(sibling_ids) if sibling_ids else "（无子节点）"
+        reports_glob = os.path.join(store_dir, REPORTS_DIR, "*.md")
+        legacy_glob = f"{os.path.join(store_dir, NODES_DIR, '*.md')} / {os.path.join(store_dir, VIEWS_DIR, '*.md')}"
         if mode == "fast":
             prompt = "\n".join([
                 f"# Center Synthesis Prompt ({node_id} · fast)",
@@ -1294,11 +1321,11 @@ def _render_node_prompt(
                 f"上游输入：{rel_up} ｜ 下游分支：{rel_dn}",
                 "",
                 "## 执行契约",
-                f"1. 先运行 `moyu qgraph index --store {store_ref}`，通读 `{os.path.join(store_dir, 'nodes', '*.md')}`。",
+                f"1. 先运行 `moyu qgraph index --store {store_ref}`，通读 `{reports_glob}`（若为空再回退读取 `{legacy_glob}`）。",
                 f"2. 按需运行 `moyu search read --store {store_ref} --question-id <Q#> --goal \"<focus>\"` 提取原文证据，禁止重跑已水合子节点（{sib_str}）的全量检索。",
-                f"3. 编译最终报告 `{report_md_path}`（结论先行、动态对比表、正文禁泄 Q#/E#），然后运行：",
+                f"3. 编译最终报告 `{report_md_path}` 并同步镜像到 `{node_md_path}`（结论先行、动态对比表、正文禁泄 Q#/E#），然后运行：",
                 f"   `moyu qgraph check-report --store {store_ref} --report {_fmt_cli_path(report_md_path)}`",
-                f"4. 回写核心结论：`moyu qgraph record --store {store_ref} --id {node_id} --gist '<=120字结论' --status verified --evidence E...`",
+                f"4. 回写核心结论：`moyu qgraph record --store {store_ref} --id {node_id} --gist '<=120字结论' --status verified --evidence E... --report-ref {report_rel}`",
             ])
         else:
             prompt = "\n".join([
@@ -1314,22 +1341,22 @@ def _render_node_prompt(
                 f"- 已分工子节点：{sib_str}",
                 "",
                 "## 硬性检索与防重复规则",
-                f"1. **先读共享树索引**：第一步运行 `moyu qgraph index --store {store_ref}` 并读取 `{os.path.join(store_dir, 'nodes', '*.md')}`。",
-                f"2. **零网络深挖证据**：需要精确数字或原话时运行 `moyu search read --store {store_ref} --question-id <Q#> --goal \"<focus>\"`。"
+                f"1. **先读共享树索引与节点报告**：第一步运行 `moyu qgraph index --store {store_ref}` 并读取 `{reports_glob}`（兼容回退 `{legacy_glob}`）。",
+                f"2. **零网络深挖证据**：需要精确数字或原话时运行 `moyu search read --store {store_ref} --question-id <Q#> --goal \"<focus>\"` 或 `moyu corpus show <canon_id>`。"
                 f"严禁重新对子节点（{sib_str}）执行全量文献检索；仅在明确标注的证据空白处补查 1–2 次 `moyu search --save-store {store_ref} --question-id {node_id}`。",
-                "3. **严禁裸扫缓存文件**：禁止对 `~/.cache/topic-research/read_cache` 执行 `ls`/`glob`；需要查历史缓存请用 `moyu recall` 或 `moyu cache search`。",
+                "3. **严禁裸扫缓存文件**：禁止对 `~/.cache/topic-research/read_cache` 执行 `ls`/`glob`；需要查历史缓存请用 `moyu recall`、`moyu corpus search` 或 `moyu cache search`。",
                 "4. **扇出上限**：最多派 0–1 个专项核查辅助代理，禁止再递归分裂 4–6 个子代理。",
                 sim_rule,
                 "",
                 "## 交付与校验门禁",
-                f"1. 沿因果拓扑流写出 `{report_md_path}`，必须包含：",
+                f"1. 沿因果拓扑流写出 `{report_md_path}`，并同步镜像到 `{node_md_path}`（头部可附 `compile_meta` frontmatter），必须包含：",
                 "   - 核心结论与第一性原理问题定义；",
                 "   - 严格三分类审计：**理论局限** / **工程问题** / **实验缺陷**；",
                 "   - 动态高差异对比表（禁用固定 `What | Why | How | Result` 列头）；",
-                "   - 每条量化数据绑定 `evidence.jsonl` 中真实可点击 URL（或显式标注 `[Synthetic Simulation]`）；",
+                "   - 每条量化数据绑定 `evidence.jsonl` 或全局 `~/.moyu/corpus/` 中真实可点击 URL（或显式标注 `[Synthetic Simulation]`）；",
                 "   - 正文零内部 `Q#/E#` ID 泄漏。",
                 f"2. 运行门禁直到通过：`moyu qgraph check-report --store {store_ref} --report {_fmt_cli_path(report_md_path)} --mode rediscover`",
-                f"3. 回写中心节点：`moyu qgraph record --store {store_ref} --id {node_id} --gist '<=120字核心结论' --status verified --evidence E...`",
+                f"3. 回写中心节点：`moyu qgraph record --store {store_ref} --id {node_id} --gist '<=120字核心结论' --status verified --evidence E... --report-ref {report_rel}`",
                 f"4. 按需渲染 HTML 简报：`moyu brief render --input {_fmt_cli_path(report_md_path)} --store {store_ref} --target standalone --out <brief.html>`",
             ])
         return prompt, timebox
@@ -1342,10 +1369,13 @@ def _render_node_prompt(
             f"上游：{rel_up} ｜ 下游：{rel_dn}",
             "",
             "## 执行契约",
-            f'1. `moyu recall "{safe_q}"`（查本地 vault + `read_cache/index.jsonl`，禁止 `ls`/`glob` 原始缓存目录）。',
+            f'1. `moyu recall "{safe_q}"`（查本地 vault + 全局 `~/.moyu/corpus/` + `read_cache/index.jsonl`，禁止 `ls`/`glob` 原始缓存目录）。',
             f'2. 若不足，运行 `moyu search --objective "{safe_q}" --queries "<en_q1>" "<en_q2>" --sources web,github,hn,arxiv --save-store {store_ref} --question-id {node_id}`。',
             "3. 禁止递归分裂多个子代理（最多 0–1 个）。" + (" 如运行仿真须标 `[Synthetic Simulation]`。" if allow_sim else " 禁止写玩具仿真脚本。"),
-            f"4. 写入简明结论到 `{node_md_path}` 并调用 `moyu qgraph record --store {store_ref} --id {node_id} --gist '<=120字核心结论' --status verified --evidence E...`。",
+            f"4. 写入简明结论到 `{node_md_path}`（头部附 `compile_meta` frontmatter）并调用 `moyu qgraph record --store {store_ref} --id {node_id} --gist '<=120字核心结论' --status verified --evidence E... --report-ref {report_rel}`。",
+            "```yaml",
+            frontmatter_block,
+            "```",
         ])
     else:
         prompt = "\n".join([
@@ -1358,14 +1388,17 @@ def _render_node_prompt(
             f"- 下游去向：{rel_dn}",
             "",
             "## 硬性检索与防爆炸契约",
-            f'1. **Step 1（<100ms 复用本地知识与纸面缓存）**：先运行 `moyu recall "{safe_q}"`（已同时覆盖 `~/.moyu/vault` 与 `read_cache/index.jsonl`）。'
-            "如查指定论文可运行 `moyu cache search \"<arxiv_id or keyword>\"`；**严禁对 `read_cache/*.json` 执行 `ls`/`glob` 扫描！**",
-            f'2. **Step 2（共享取证落盘）**：通过 `moyu search --objective "{safe_q}" --queries "<en_q1>" "<en_q2>" "<en_q3>" --sources web,github,hn,arxiv --save-store {store_ref} --question-id {node_id}` 检索并写回共享 `evidence.jsonl`（按需加 `--reuse-first` / `--fetch-fulltext`）；禁止绕过共享库裸调外部 `search_web`。',
+            f'1. **Step 1（<100ms 复用本地知识与全局语料库）**：先运行 `moyu recall "{safe_q}"`（已同时覆盖 `~/.moyu/vault`、全局 `~/.moyu/corpus/` 与 `read_cache/index.jsonl`）。'
+            "如查指定论文可运行 `moyu corpus search \"<arxiv_id or keyword>\"` 或 `moyu cache search \"<keyword>\"`；**严禁对 `read_cache/*.json` 执行 `ls`/`glob` 扫描！**",
+            f'2. **Step 2（共享取证落盘）**：通过 `moyu search --objective "{safe_q}" --queries "<en_q1>" "<en_q2>" "<en_q3>" --sources web,github,hn,arxiv --save-store {store_ref} --question-id {node_id}` 检索并写回共享 `evidence.jsonl` 与全局 `~/.moyu/corpus/`（按需加 `--reuse-first` / `--fetch-fulltext`）；禁止绕过共享库裸调外部 `search_web`。',
             "3. **扇出上限**：当前节点本身已是并行问题树的一个分支——**禁止再递归派生 4–6 个子代理**（最多 0–1 个定向辅助代理）。",
             sim_rule,
             f"4. **硬冻结收束（最后 {write_min} 分钟立即停搜写盘）**：",
-            f"   - 将本节点批判性分析写入 `{node_md_path}`（包含：核心结论、第一性原理机制、`理论局限 / 工程问题 / 实验缺陷` 三分类、关键证据 URL 及待解分歧）。",
-            f"   - 执行 `moyu qgraph record --store {store_ref} --id {node_id} --gist '<=120字核心结论' --status verified --evidence E...`（可选 `--discover` 挂载边缘问题）。",
+            f"   - 将本节点批判性分析写入 `{node_md_path}`（头部附下方 `compile_meta` frontmatter，正文包含：核心结论、第一性原理机制、`理论局限 / 工程问题 / 实验缺陷` 三分类、关键证据 URL 及待解分歧）。",
+            "```yaml",
+            frontmatter_block,
+            "```",
+            f"   - 执行 `moyu qgraph record --store {store_ref} --id {node_id} --gist '<=120字核心结论' --status verified --evidence E... --report-ref {report_rel}`（可选 `--discover` 挂载边缘问题）。",
         ])
     return prompt, timebox
 
@@ -1458,6 +1491,232 @@ def cmd_prompt(a) -> dict:
     }
 
 
+def _render_recompile_prompt(
+    *,
+    store_dir: str,
+    node_id: str,
+    question: str,
+    role: str,
+    mode: str,
+    budget_min: int,
+    sibling_ids: list[str],
+    corpus_refs: list[str],
+    existing_reports: list[str],
+    incoming: list[dict],
+    outgoing: list[dict],
+) -> tuple[str, dict]:
+    store_ref = _fmt_cli_path(store_dir)
+    graph_slug = os.path.basename(os.path.abspath(store_dir))
+    compiled_at = now_iso()
+    report_rel = os.path.join(REPORTS_DIR, f"{node_id}.md")
+    node_md_path = os.path.join(store_dir, report_rel)
+    report_md_path = os.path.join(store_dir, REPORT_FILE)
+    rel_up = ", ".join(f"{e['from']}({e['relation'] or '前置'})" for e in incoming) or "无"
+    rel_dn = ", ".join(f"{e['to']}({e['relation'] or '下游'})" for e in outgoing) or "无"
+    timebox = {
+        "budget_min": budget_min,
+        "retrieval_min": 0,
+        "analysis_min": max(2, round(budget_min * 0.65)),
+        "write_freeze_min": max(1, budget_min - max(2, round(budget_min * 0.65))),
+    }
+    frontmatter_block = "\n".join([
+        "---",
+        "compile_meta:",
+        f"  graph_slug: {graph_slug}",
+        f"  node_id: {node_id}",
+        f"  mode: {mode}",
+        f"  prompt_version: v2-recompile-{mode}",
+        f"  compiled_at: {compiled_at}",
+        "---",
+    ])
+    refs_str = ", ".join(corpus_refs[:16]) if corpus_refs else "（见 evidence.jsonl）"
+    existing_str = ", ".join(existing_reports[:12]) if existing_reports else "（暂无）"
+    triage_rule = (
+        "严格区分「理论局限」「工程问题」和「实验缺陷」；保持「相信问题可解，怀疑每一种解法」的第一性原理批判视角。"
+        if mode == "rediscover"
+        else "结构清晰、结论先行、事实与推断分离。"
+    )
+
+    if role == "center":
+        sib_str = ", ".join(sibling_ids) if sibling_ids else "（无子节点）"
+        prompt = "\n".join([
+            f"# Zero-Network Recompile Synthesis ({node_id} · {mode})",
+            f"这是一个**零网络重编译**任务：严格基于既有问题树、证据库与全局语料库，重新编译「{question}」的最终研究报告。",
+            triage_rule,
+            "",
+            "## 硬性零网络禁令",
+            "- **严禁**调用 `moyu search`、`search_web` 或任何外部网络抓页接口！所有引用必须来自既有本地证据。",
+            f"- 锚点输入：`graph.mmd`、`nodes.jsonl`、`evidence.jsonl`、既有节点报告（{existing_str}）以及全局 `~/.moyu/corpus/`（关联 `canon_id`：{refs_str}）。",
+            f"- 取证命令仅限零网络：`moyu qgraph index --store {store_ref}`、`moyu search read --store {store_ref} --question-id <Q#> --goal \"<focus>\"`、`moyu corpus show <canon_id>`、`moyu corpus search \"<keyword>\"`。",
+            "",
+            "## DAG 上下文",
+            f"- 中心问题：{node_id} — {question}（上游：{rel_up} ｜ 下游：{rel_dn} ｜ 子节点：{sib_str}）",
+            "",
+            "## 交付与校验门禁",
+            f"1. 覆盖重写 `{report_md_path}` 并同步镜像到 `{node_md_path}`（可附 `compile_meta` frontmatter）。",
+            "2. 要求：动态高差异对比表（禁用固定 `What | Why | How | Result` 列头）、正文零 `Q#/E#` ID 泄漏、所有数字与 URL 均在 `evidence.jsonl` 或 `~/.moyu/corpus/` 中可溯源。",
+            f"3. 运行严格门禁：`moyu qgraph check-report --store {store_ref} --report {_fmt_cli_path(report_md_path)} --mode {mode} --strict-grounding`",
+            f"4. 回写索引：`moyu qgraph record --store {store_ref} --id {node_id} --gist '<=120字结论' --status verified --report-ref {report_rel}`",
+        ])
+    else:
+        prompt = "\n".join([
+            f"# Zero-Network Node Recompile ({node_id} · {role} · {mode})",
+            f"这是一个**零网络重编译**任务：严格基于既有本地证据重新编译分支 **{node_id}**（「{question}」）。",
+            triage_rule,
+            "",
+            "## 硬性零网络禁令",
+            "- **严禁**调用 `moyu search`、`search_web` 或任何外部网络抓页接口！",
+            f"- 仅使用既有本地资产：`graph.mmd`、`nodes.jsonl`、`evidence.jsonl`（通过 `moyu search read --store {store_ref} --question-id {node_id} --goal \"<focus>\"`）、"
+            f"以及全局 `~/.moyu/corpus/`（关联 `canon_id`：{refs_str}；用 `moyu corpus show <canon_id>` 读全文）。",
+            f"- 上游依赖：{rel_up} ｜ 下游去向：{rel_dn}",
+            "",
+            "## 交付",
+            f"1. 重写 `{node_md_path}`（头部附下方 `compile_meta` frontmatter，正文零 `Q#/E#` ID 泄漏，URL 仅引用既有证据）。",
+            "```yaml",
+            frontmatter_block,
+            "```",
+            f"2. 回写索引：`moyu qgraph record --store {store_ref} --id {node_id} --gist '<=120字结论' --status verified --report-ref {report_rel}`",
+        ])
+    return prompt, timebox
+
+
+def _discover_existing_node_reports(store_dir: str) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for subdir in (REPORTS_DIR, NODES_DIR, VIEWS_DIR):
+        full_dir = os.path.join(store_dir, subdir)
+        if not os.path.isdir(full_dir):
+            continue
+        try:
+            names = sorted(os.listdir(full_dir))
+        except OSError:
+            continue
+        for name in names:
+            if not name.endswith(".md"):
+                continue
+            nid = name[:-3]
+            if nid not in found:
+                found[nid] = os.path.join(subdir, name)
+    return found
+
+
+def cmd_recompile(a) -> dict:
+    store_dir = resolve_store_dir(a.store)
+    _, parsed, rows = read_graph_and_nodes(store_dir)
+    by_id = {r["id"]: r for r in rows if r.get("id") and not r.get("removed")}
+    roles = {nid: by_id[nid]["role"] for nid in by_id if by_id[nid].get("role") in VALID_ROLES}
+    if len(roles) < len(parsed["nodes"]):
+        roles = infer_node_roles(parsed, prior_roles=roles)
+
+    active_ids = [n["id"] for n in parsed["nodes"]]
+    _, rediscover_waves = compute_execution_waves(parsed, roles, active_ids)
+    flat_order = [nid for wave in rediscover_waves for nid in wave]
+
+    incoming_map: dict[str, list[dict]] = {nid: [] for nid in active_ids}
+    outgoing_map: dict[str, list[dict]] = {nid: [] for nid in active_ids}
+    for e in parsed["edges"]:
+        if e["from"] in outgoing_map and e["to"] in incoming_map:
+            outgoing_map[e["from"]].append({"to": e["to"], "relation": e["label"], "dashed": e["dashed"]})
+            incoming_map[e["to"]].append({"from": e["from"], "relation": e["label"], "dashed": e["dashed"]})
+
+    ev_rows = read_jsonl(os.path.join(store_dir, EVIDENCE_FILE))
+    ev_by_qid: dict[str, list[str]] = {}
+    all_corpus_refs: list[str] = []
+    for ev in ev_rows:
+        cid = str(ev.get("canon_id") or "").strip() or core.canon_id_for_url(
+            str(ev.get("canonical_url") or ev.get("url") or ""),
+            key=str(ev.get("key") or ""),
+        )
+        if cid and cid not in all_corpus_refs:
+            all_corpus_refs.append(cid)
+        for qid in (ev.get("question_ids") or []):
+            qkey = str(qid).strip()
+            if qkey and cid:
+                ev_by_qid.setdefault(qkey, [])
+                if cid not in ev_by_qid[qkey]:
+                    ev_by_qid[qkey].append(cid)
+
+    existing_reports_map = _discover_existing_node_reports(store_dir)
+    node_arg = (a.node or "").strip()
+    if node_arg:
+        if node_arg not in parsed["node_map"]:
+            raise core.Fail(
+                f"question node {node_arg!r} not found in {GRAPH_FILE}",
+                hint=f"available nodes: {active_ids}",
+            )
+        selected_ids = [node_arg]
+    else:
+        selected_ids = flat_order
+
+    mode = a.mode or "rediscover"
+    budget_min = max(5, int(a.budget_min))
+
+    prompts: list[dict] = []
+    for nid in selected_ids:
+        rec = by_id.get(nid) or {}
+        question = rec.get("question") or parsed["node_map"][nid]["question"]
+        role = roles.get(nid, "down")
+        siblings = [x for x in active_ids if x != nid]
+        node_refs = list(rec.get("source_refs") or [])
+        for cid in (all_corpus_refs if role == "center" else ev_by_qid.get(nid, [])):
+            if cid and cid not in node_refs:
+                node_refs.append(cid)
+        text, timebox = _render_recompile_prompt(
+            store_dir=store_dir,
+            node_id=nid,
+            question=question,
+            role=role,
+            mode=mode,
+            budget_min=budget_min,
+            sibling_ids=siblings,
+            corpus_refs=node_refs,
+            existing_reports=sorted(existing_reports_map.values()),
+            incoming=incoming_map.get(nid, []),
+            outgoing=outgoing_map.get(nid, []),
+        )
+        prompts.append({
+            "id": nid,
+            "role": role,
+            "question": question,
+            "status": rec.get("status", "draft"),
+            "mode": mode,
+            "zero_network": True,
+            "report_path": os.path.join(REPORTS_DIR, f"{nid}.md"),
+            "corpus_refs": node_refs,
+            "timebox": timebox,
+            "prompt": text,
+        })
+
+    store_ref = _fmt_cli_path(store_dir)
+    if node_arg:
+        return {
+            "store": store_dir,
+            "mode": mode,
+            "zero_network": True,
+            "budget_min": budget_min,
+            "rediscover_waves": rediscover_waves,
+            "evidence_count": len(ev_rows),
+            "corpus_refs": prompts[0]["corpus_refs"],
+            "existing_reports": sorted(existing_reports_map.values()),
+            "node": prompts[0],
+            "prompt": prompts[0]["prompt"],
+            "next": f"Execute zero-network recompile above and gate with `moyu qgraph check-report --store {store_ref} --mode {mode} --strict-grounding`.",
+        }
+
+    return {
+        "store": store_dir,
+        "mode": mode,
+        "zero_network": True,
+        "budget_min": budget_min,
+        "rediscover_waves": rediscover_waves,
+        "evidence_count": len(ev_rows),
+        "corpus_refs": all_corpus_refs,
+        "existing_reports": sorted(existing_reports_map.values()),
+        "count": len(prompts),
+        "prompts": prompts,
+        "next": f"Recompile leaf reports into reports/<Q#>.md first, then center Q0 into report.md + reports/Q0.md, and verify with `moyu qgraph check-report --store {store_ref} --mode {mode} --strict-grounding`.",
+    }
+
+
 def cmd_record(a) -> dict:
     store_dir = resolve_store_dir(a.store)
     target_id = str(a.id or "").strip()
@@ -1476,6 +1735,15 @@ def cmd_record(a) -> dict:
             if tok and tok not in ev_ids:
                 ev_ids.append(tok)
 
+    source_refs_in: list[str] = []
+    for raw_ref in (getattr(a, "source_ref", None) or []):
+        for part in str(raw_ref).split(","):
+            tok = part.strip()
+            if tok and tok not in source_refs_in:
+                source_refs_in.append(tok)
+
+    explicit_report_ref = (getattr(a, "report_ref", None) or "").strip()
+
     discover_list = [d.strip() for d in (a.discover or []) if d and d.strip()]
     discover_edge = (a.discover_edge or "检索新发现").strip() or "检索新发现"
 
@@ -1487,6 +1755,31 @@ def cmd_record(a) -> dict:
                 f"question node {target_id!r} not found in {GRAPH_FILE}",
                 hint=f"active nodes: {sorted(active_ids)}",
             )
+
+        # Auto-resolve canonical source_refs from matched evidence.jsonl rows
+        auto_source_refs: list[str] = list(source_refs_in)
+        if ev_ids:
+            ev_path = os.path.join(store_dir, EVIDENCE_FILE)
+            ev_map = {
+                str(er.get("evidence_id") or "").upper(): er
+                for er in read_jsonl(ev_path)
+                if er.get("evidence_id")
+            }
+            for eid in ev_ids:
+                er = ev_map.get(eid)
+                if not er:
+                    continue
+                cid = str(er.get("canon_id") or "").strip() or core.canon_id_for_url(
+                    str(er.get("canonical_url") or er.get("url") or ""),
+                    key=str(er.get("key") or ""),
+                )
+                if cid and cid not in auto_source_refs:
+                    auto_source_refs.append(cid)
+
+        default_report_rel = os.path.join(REPORTS_DIR, f"{target_id}.md")
+        resolved_report_ref = explicit_report_ref or (
+            default_report_rel if os.path.isfile(os.path.join(store_dir, default_report_rel)) else ""
+        )
 
         now = now_iso()
         by_id = {r["id"]: r for r in rows if r.get("id")}
@@ -1502,6 +1795,10 @@ def cmd_record(a) -> dict:
                 "updated_at": now,
                 "removed": False,
             }
+            if auto_source_refs:
+                rec["source_refs"] = auto_source_refs
+            if resolved_report_ref:
+                rec["report_ref"] = resolved_report_ref
             rows.append(rec)
             by_id[target_id] = rec
         else:
@@ -1514,6 +1811,14 @@ def cmd_record(a) -> dict:
                     if eid not in existing_ev:
                         existing_ev.append(eid)
                 rec["evidence_ids"] = existing_ev
+            if auto_source_refs:
+                existing_sr = list(rec.get("source_refs") or [])
+                for sr in auto_source_refs:
+                    if sr not in existing_sr:
+                        existing_sr.append(sr)
+                rec["source_refs"] = existing_sr
+            if resolved_report_ref:
+                rec["report_ref"] = resolved_report_ref
             rec["updated_at"] = now
             rec["removed"] = False
 
@@ -1588,14 +1893,19 @@ def cmd_index(a) -> dict:
         gist = rec.get("answer_gist", "") if rec else ""
         ev_ids = list(rec.get("evidence_ids") or []) if rec else []
         role = roles.get(nid, "down")
-        summary_rows.append({
+        row_summary = {
             "id": nid,
             "role": role,
             "status": status,
             "question": q_text,
             "answer_gist": gist,
             "evidence_ids": ev_ids,
-        })
+        }
+        if rec and rec.get("source_refs"):
+            row_summary["source_refs"] = list(rec["source_refs"])
+        if rec and rec.get("report_ref"):
+            row_summary["report_ref"] = str(rec["report_ref"])
+        summary_rows.append(row_summary)
         if gist:
             ev_suffix = f" (evidence: {', '.join(ev_ids)})" if ev_ids else ""
             compact_lines.append(f"[{nid} | {status}] {gist}{ev_suffix}")
@@ -1735,6 +2045,8 @@ def cmd_pivot(a) -> dict:
 
     view_rel = os.path.join(VIEWS_DIR, f"{focal_id}.md")
     view_abs = os.path.join(store_dir, view_rel)
+    report_rel = os.path.join(REPORTS_DIR, f"{focal_id}.md")
+    report_abs = os.path.join(store_dir, report_rel)
 
     # Render compact O(1) seed markdown capped at max_chars
     seed_lines = [
@@ -1777,6 +2089,8 @@ def cmd_pivot(a) -> dict:
         "answered_questions": answered_questions,
         "view_path": view_rel,
         "view_abs_path": view_abs,
+        "report_path": report_rel,
+        "report_abs_path": report_abs,
         "chars": len(seed_markdown),
         "max_chars": max_chars,
         "seed_markdown": seed_markdown,
@@ -1856,23 +2170,22 @@ def _bilingual_concept_tokens(text: str) -> tuple[set[str], set[str]]:
     return specific, dampened
 
 
-def _load_grounded_url_sets(store_dir: str) -> tuple[set[str], set[str], int]:
-    """Return `(canonical_urls, url_keys, evidence_count)` from `<store>/evidence.jsonl`."""
+def _load_grounded_url_sets(store_dir: str, corpus_root_arg: str | None = None) -> tuple[set[str], set[str], int, int]:
+    """Return `(canonical_urls, url_keys, evidence_count, corpus_count)` from vault `evidence.jsonl` + global corpus."""
     ev_path = os.path.join(store_dir, EVIDENCE_FILE)
-    if not os.path.isfile(ev_path):
-        return set(), set(), 0
-    rows = read_jsonl(ev_path)
     canon_urls: set[str] = set()
     url_keys: set[str] = set()
+    rows = read_jsonl(ev_path) if os.path.isfile(ev_path) else []
     for rec in rows:
         for fld in ("canonical_url", "url"):
             val = str(rec.get(fld) or "").strip()
             if val:
                 canon_urls.add(core.canon_url(val).lower())
                 url_keys.add(core.url_id(val))
-        k = str(rec.get("key") or "").strip()
-        if k:
-            url_keys.add(k)
+        for fld in ("key", "canon_id"):
+            k = str(rec.get(fld) or "").strip()
+            if k:
+                url_keys.add(k)
         links = rec.get("links") if isinstance(rec.get("links"), dict) else {}
         for lval in links.values():
             vals = lval if isinstance(lval, list) else [lval]
@@ -1880,7 +2193,10 @@ def _load_grounded_url_sets(store_dir: str) -> tuple[set[str], set[str], int]:
                 if isinstance(lv, str) and lv.startswith("http"):
                     canon_urls.add(core.canon_url(lv).lower())
                     url_keys.add(core.url_id(lv))
-    return canon_urls, url_keys, len(rows)
+    c_urls, c_keys, c_count = core.load_corpus_grounded_urls(corpus_root_arg)
+    canon_urls.update(c_urls)
+    url_keys.update(c_keys)
+    return canon_urls, url_keys, len(rows), c_count
 
 
 def _group_prose_units(scanned: list[tuple[int, str, bool]]) -> list[tuple[int, str, bool]]:
@@ -1945,6 +2261,7 @@ def check_report(
     *,
     strict_grounding: bool = False,
     mode: str = "standard",
+    corpus_root_arg: str | None = None,
 ) -> dict:
     if not os.path.isfile(report_path):
         raise core.Fail(f"report file not found: {report_path}")
@@ -2043,9 +2360,9 @@ def check_report(
             continue
         reset_run()
 
-    # 1. URL Grounding Check against <store>/evidence.jsonl
-    grounded_urls, grounded_keys, ev_count = _load_grounded_url_sets(store_dir)
-    if ev_count > 0 or strict_grounding:
+    # 1. URL Grounding Check against <store>/evidence.jsonl + global ~/.moyu/corpus/catalog.jsonl
+    grounded_urls, grounded_keys, ev_count, corpus_count = _load_grounded_url_sets(store_dir, corpus_root_arg)
+    if ev_count > 0 or corpus_count > 0 or strict_grounding:
         seen_ungrounded: set[str] = set()
         for line_no, line, code in scanned:
             if code:
@@ -2056,12 +2373,13 @@ def check_report(
                     continue
                 cu = core.canon_url(clean_u).lower()
                 uk = core.url_id(clean_u)
-                if cu in grounded_urls or uk in grounded_keys:
+                cid = core.canon_id_for_url(clean_u)
+                if cu in grounded_urls or uk in grounded_keys or (cid and cid in grounded_keys):
                     continue
                 if cu not in seen_ungrounded:
                     seen_ungrounded.add(cu)
                     ungrounded_urls.append(clean_u)
-                    msg = f"line {line_no}: ungrounded URL not found in evidence.jsonl: {clean_u}"
+                    msg = f"line {line_no}: ungrounded URL not found in evidence.jsonl or global corpus: {clean_u}"
                     if strict_grounding:
                         errors.append(msg)
                     else:
@@ -2117,13 +2435,24 @@ def check_report(
                 "(explicitly separate 理论局限 / 工程问题 / 实验缺陷)"
             )
 
-    # Check coverage of verified nodes from nodes.jsonl (only for full reports, not focal views/)
+    # Check coverage of verified nodes from nodes.jsonl (only for full reports, not focal views/ or leaf reports/)
     nodes_path = os.path.join(store_dir, NODES_FILE)
     verified_nodes: list[dict] = []
     skipped_nodes: list[str] = []
-    is_view_file = os.path.basename(os.path.dirname(os.path.abspath(report_path))) == VIEWS_DIR
+    abs_report = os.path.abspath(report_path)
+    parent_dir_name = os.path.basename(os.path.dirname(abs_report))
+    report_stem = os.path.splitext(os.path.basename(abs_report))[0]
+    rows_for_role = read_jsonl(nodes_path) if os.path.isfile(nodes_path) else []
+    center_node_ids = {
+        str(r.get("id")) for r in rows_for_role
+        if not r.get("removed") and r.get("role") == "center" and r.get("id")
+    }
+    is_view_file = (
+        parent_dir_name in (VIEWS_DIR, NODES_DIR)
+        or (parent_dir_name == REPORTS_DIR and report_stem not in center_node_ids and report_stem != "Q0")
+    )
     if os.path.isfile(nodes_path):
-        rows = read_jsonl(nodes_path)
+        rows = rows_for_role
         verified_nodes = [
             r for r in rows
             if not r.get("removed") and r.get("status") == "verified"
@@ -2193,6 +2522,7 @@ def cmd_check_report(a) -> dict:
         report_path,
         strict_grounding=bool(getattr(a, "strict_grounding", False)),
         mode=getattr(a, "mode", "standard") or "standard",
+        corpus_root_arg=getattr(a, "corpus_root", None),
     )
 
 
@@ -2659,12 +2989,23 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--allow-sim", action="store_true", help="allow isolated [Synthetic Simulation] scripts")
     pr.add_argument("--json", action="store_true", help="explicit JSON output (stdout is JSON by default)")
 
-    rc = sub.add_parser("record", help="record concise gist, status, evidence_ids, and optional discovered fringe question")
+    rp = sub.add_parser("recompile", help="emit zero-network recompilation prompt anchored on vault + global corpus")
+    rp.add_argument("--store", required=True, help="vault directory")
+    rp.add_argument("--node", help="single target question node ID (e.g. Q0 or Q1)")
+    rp.add_argument("--all", action="store_true", help="emit recompile prompts for all active nodes in rediscover_waves order")
+    rp.add_argument("--mode", choices=("rediscover", "fast"), default="rediscover", help="recompile mode (default: rediscover)")
+    rp.add_argument("--budget-min", type=int, default=35, help="node timebox budget in minutes (default: 35)")
+    rp.add_argument("--corpus-root", help="global corpus root override (default: MOYU_CORPUS_ROOT or ~/.moyu/corpus)")
+    rp.add_argument("--json", action="store_true", help="explicit JSON output (stdout is JSON by default)")
+
+    rc = sub.add_parser("record", help="record concise gist, status, evidence_ids, optional source_refs/report_ref, and fringe question")
     rc.add_argument("--store", required=True, help="vault directory")
     rc.add_argument("--id", required=True, help="question node ID (e.g. Q1)")
     rc.add_argument("--gist", required=True, help="concise core conclusion (<=120 chars recommended)")
     rc.add_argument("--status", required=True, choices=VALID_STATUSES[1:], help="verified | contested | gap")
     rc.add_argument("--evidence", nargs="+", action="extend", default=[], help="evidence IDs from evidence.jsonl (e.g. E01 E02)")
+    rc.add_argument("--source-ref", nargs="+", action="extend", default=[], help="canonical corpus IDs (e.g. arxiv:2606.26479)")
+    rc.add_argument("--report-ref", help="relative node report path (e.g. reports/Q1.md)")
     rc.add_argument("--discover", action="append", default=[], help="append newly discovered fringe question node")
     rc.add_argument("--discover-edge", default="检索新发现", help="dashed edge label for --discover node")
 
@@ -2682,6 +3023,7 @@ def build_parser() -> argparse.ArgumentParser:
     cr.add_argument("--report", help="path to Markdown report (default: <store>/report.md)")
     cr.add_argument("--strict-grounding", action="store_true", help="promote ungrounded URLs from warnings to hard errors")
     cr.add_argument("--mode", choices=("standard", "rediscover"), default="standard", help="enable rediscovery 3-way triage advisory")
+    cr.add_argument("--corpus-root", help="global corpus root override (default: MOYU_CORPUS_ROOT or ~/.moyu/corpus)")
 
     vl = sub.add_parser("vaults", help="list all question-graph vaults under --vault-root (default: MOYU_VAULT_ROOT or ~/.moyu/vault)")
     vl.add_argument("--vault-root", help="root directory containing vault subdirectories (default: MOYU_VAULT_ROOT or ~/.moyu/vault)")
@@ -2704,6 +3046,7 @@ COMMANDS = {
     "merge-pivot": cmd_merge_pivot,
     "plan": cmd_plan,
     "prompt": cmd_prompt,
+    "recompile": cmd_recompile,
     "record": cmd_record,
     "index": cmd_index,
     "pivot": cmd_pivot,
@@ -2720,6 +3063,7 @@ def _qgraph_fix_hint(command: str | None) -> str:
         "merge-pivot": "moyu qgraph merge-pivot --store <vault_dir> --mermaid-file <sub.mmd>",
         "plan": "moyu qgraph plan --store <vault_dir>",
         "prompt": "moyu qgraph prompt --store <vault_dir> --mode rediscover",
+        "recompile": "moyu qgraph recompile --store <vault_dir> --mode rediscover",
         "record": 'moyu qgraph record --store <vault_dir> --id Q1 --gist "<=120c>" --status verified --evidence E01',
         "index": "moyu qgraph index --store <vault_dir>",
         "pivot": "moyu qgraph pivot --store <vault_dir> [--node Q2]",

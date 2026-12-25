@@ -23,15 +23,21 @@ Interactive Mermaid question-graph retrieval loop backed by a plain-file persist
   4. **溯前置因果（机制与历史依赖）：** 要看懂中心问题，必须先弄清哪一层底层机制或演化根因？**明确允许前因本身长成 2 层因果链**（`深层根因 --> 直接诱因 --> 中心问题`），打破“前因永远只并列放 2 个扁平节点”的毛病。
   5. **定裁决标尺（判胜负的观测标准）：** 拿什么可实测指标、真实负载或反例来区分下游方案优劣，而不是停留在口头定性？
 
-## Vault Layout (`.research/<slug>/`)
+## 4-Layer Isolated & Linked Architecture (`Skills` / `Corpus` / `Graphs` / `Reports`)
 
 ```text
-.research/<slug>/
-├── graph.mmd         # Canonical Mermaid flowchart TD (+ optional %% PIVOT: <nodeId>)
-├── nodes.jsonl       # Per-question hydration state (role, status, answer_gist, evidence_ids)
-├── evidence.jsonl    # Append-only verbatim store written/read by ops/quick.py
-├── report.md         # Human-facing Markdown compiled along topological flow
-└── views/<Q_id>.md   # Linked local Markdown reports spawned from edge-node Pivots
+Layer 1 (Skills)   playbooks/question-graph.md & ops/*.py       # Reusable workflows (zero state)
+Layer 2 (Corpus)   ~/.moyu/corpus/                              # Global SSOT (content-addressed)
+                   ├── catalog.jsonl                            # Fast <50ms index + vault_refs backlinks
+                   ├── items/<safe_id>.json                     # Merged metadata + excerpts/README
+                   └── fulltext/<safe_id>.md                    # Permanent full-text papers/articles
+Layer 3 (Graphs)   .research/<slug>/                            # Question DAG & local links
+                   ├── graph.mmd                                # Canonical Mermaid flowchart TD (+ %% PIVOT:)
+                   ├── nodes.jsonl                              # Hydration state (+ optional source_refs, report_ref)
+                   └── evidence.jsonl                           # Vault evidence linked via canon_id FK
+Layer 4 (Reports)  .research/<slug>/report.md                   # Final Center synthesis (mirrored to reports/Q0.md)
+                   .research/<slug>/reports/<Q_id>.md           # Unified per-node reports (compile_meta frontmatter)
+                   .research/<slug>/views/<Q_id>.md             # Legacy Pivot view reports (still supported)
 ```
 
 ## Execution Loop (Default Rediscovery Pipeline)
@@ -50,19 +56,20 @@ Interactive Mermaid question-graph retrieval loop backed by a plain-file persist
    moyu qgraph prompt --store .research/<slug> --node Q1 --mode rediscover --budget-min 35
    ```
    Each leaf investigator runs:
-   - `moyu recall "<question>"` first (covers BOTH `~/.moyu/vault` and indexed `read_cache/index.jsonl` in <100ms — never `ls`/`glob` raw `read_cache/*.json`; use `moyu cache search "<kw>"` for targeted paper lookup).
-   - `moyu search --objective "<question>" --queries "<q1>" "<q2>" --sources web,github,hn,arxiv --save-store .research/<slug> --question-id Q1 --reuse-first --fetch-fulltext` (shared writeback, cache-first short-circuit, rate-paced GitHub/arXiv, optional full-text `read_cache` bridge).
-   - Hard fan-out cap (max 0–1 helper), simulation off by default (`--allow-sim` opt-in with `[Synthetic Simulation]` isolation), 25%/55%/20% timebox freeze -> `<vault>/nodes/<Q_id>.md` + `moyu qgraph record`:
+   - `moyu recall "<question>"` first (covers `~/.moyu/vault`, global `~/.moyu/corpus/`, and indexed `read_cache/index.jsonl` in <100ms — never `ls`/`glob` raw `read_cache/*.json`; use `moyu corpus search "<kw>"` or `moyu cache search "<kw>"` for targeted paper lookup).
+   - `moyu search --objective "<question>" --queries "<q1>" "<q2>" --sources web,github,hn,arxiv --save-store .research/<slug> --question-id Q1 --reuse-first --fetch-fulltext` (shared writeback to `evidence.jsonl` + global `~/.moyu/corpus/` via `canon_id`, cache-first short-circuit, rate-paced GitHub/arXiv).
+   - Hard fan-out cap (max 0–1 helper), simulation off by default (`--allow-sim` opt-in with `[Synthetic Simulation]` isolation), 25%/55%/20% timebox freeze -> `<vault>/reports/<Q_id>.md` (with `compile_meta` frontmatter) + `moyu qgraph record`:
    ```bash
-   moyu qgraph record --store .research/<slug> --id Q1 --gist "<=120字核心结论>" --status verified --evidence E01 E02 --discover "<optional fringe question>"
+   moyu qgraph record --store .research/<slug> --id Q1 --gist "<=120字核心结论>" --status verified --evidence E01 E02 --report-ref reports/Q1.md --discover "<optional fringe question>"
    ```
    For Antigravity automated runs, invoke `plugins/pstack/skills/topic-research/scripts/qgraph_rediscover_workflow.py` via `run_workflow` (writes `<vault>/run_metrics.json`). If `--discover` appended fringe questions, call `render_mermaid` again with updated `graph.mmd`.
-4. **Dual-Surface Output, Quality Gate & Long-Term Retrieval:**
-   - *Human-facing report (`.research/<slug>/report.md`):* Center `Q0` loads `moyu qgraph index`, reads `<vault>/nodes/*.md`, and drills into `evidence.jsonl` via `moyu search read` — synthesizing along the causal topological flow (dynamic high-differentiation comparison table, explicit `理论局限 / 工程问题 / 实验缺陷` triage, URL-grounded metrics or `[Synthetic Simulation]`). Keep the top fenced ```` ```mermaid ```` graph, emit **zero internal `Q0/E01` IDs in body prose**, and **never fixed `What | Why | How | Result` table columns** (weave What, Why, How, and Result implicitly in cohesive prose; apply `/unslop`). Gate with:
+4. **Dual-Surface Output, Zero-Network Recompile, Quality Gate & Long-Term Retrieval:**
+   - *Human-facing report (`.research/<slug>/report.md` mirrored to `reports/Q0.md`):* Center `Q0` loads `moyu qgraph index`, reads `<vault>/reports/*.md` (falling back to legacy `nodes/*.md` / `views/*.md`), and drills into `evidence.jsonl` via `moyu search read` or global corpus via `moyu corpus show <canon_id>` — synthesizing along the causal topological flow (dynamic high-differentiation comparison table, explicit `理论局限 / 工程问题 / 实验缺陷` triage, URL-grounded metrics or `[Synthetic Simulation]`). Keep the top fenced ```` ```mermaid ```` graph, emit **zero internal `Q0/E01` IDs in body prose**, and **never fixed `What | Why | How | Result` table columns** (weave What, Why, How, and Result implicitly in cohesive prose; apply `/unslop`). Gate with:
      ```bash
      moyu qgraph check-report --store .research/<slug> --report .research/<slug>/report.md --mode rediscover
      ```
-     (Pass `--strict-grounding` to promote ungrounded URLs to hard errors.)
+     (Pass `--strict-grounding` to promote ungrounded URLs to hard errors; URLs in either `evidence.jsonl` or global `~/.moyu/corpus/catalog.jsonl` are accepted.)
+   - *Zero-network recompilation:* Upgrade prompt style or re-synthesize without re-scraping via `moyu qgraph recompile --store .research/<slug> [--node Q1 | --all] --mode rediscover`.
    - *Agent long-term recall (future sessions):* Load the compact question-relation index (~1k tokens) instead of rereading full reports, reason over edges, then pull verbatim quotes zero-network:
      ```bash
      moyu qgraph index --store .research/<slug> --max-chars 6000

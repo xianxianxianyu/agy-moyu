@@ -1333,6 +1333,134 @@ describe('moyu recall pure-Node local vault search', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('supports moyu corpus list|search|show|backlinks|migrate and surfaces corpus_hits in moyu recall with URL dedup', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'moyu-corpus-cli-test-'));
+    try {
+      const vaultRoot = path.join(tmp, 'vault');
+      const corpusRoot = path.join(tmp, 'corpus');
+      const xdgCache = path.join(tmp, 'xdg-cache');
+      const vDir = path.join(vaultRoot, 'memory-arch');
+      const pdfDir = path.join(xdgCache, 'topic-research', 'read_cache', 'pdf');
+      mkdirSync(vDir, { recursive: true });
+      mkdirSync(pdfDir, { recursive: true });
+
+      const graphSrc = 'flowchart TD\n  Q0(("长程记忆架构怎么选？"))\n  Q1["压缩与召回权衡"] --> Q0\n';
+      writeFileSync(path.join(vDir, 'graph.mmd'), graphSrc, 'utf8');
+      writeFileSync(
+        path.join(vDir, 'nodes.jsonl'),
+        [
+          JSON.stringify({ id: 'Q0', question: '长程记忆架构怎么选？', role: 'center', status: 'verified', answer_gist: '分层检索优于全量塞上下文', evidence_ids: ['E01'] }),
+          JSON.stringify({ id: 'Q1', question: '压缩与召回权衡', role: 'up', status: 'verified', answer_gist: '语义索引降低遗忘率', evidence_ids: ['E01'] }),
+        ].join('\n') + '\n',
+        'utf8'
+      );
+      const evContent =
+        JSON.stringify({
+          evidence_id: 'E01',
+          key: 'arxiv:2606.26479',
+          canonical_url: 'https://arxiv.org/abs/2606.26479',
+          url: 'https://arxiv.org/abs/2606.26479',
+          kind: 'paper',
+          title: 'Hierarchical Memory Retrieval Benchmark',
+          sources: ['arxiv'],
+          question_ids: ['Q1'],
+          raw_text: 'Hierarchical memory retrieval reduces token waste by 64% across long-horizon agent tasks.',
+        }) + '\n';
+      const evPath = path.join(vDir, 'evidence.jsonl');
+      writeFileSync(evPath, evContent, 'utf8');
+
+      // Also place matching paper in read_cache/pdf to test fulltext promotion + recall dedup
+      const sha = 'c'.repeat(64);
+      writeFileSync(
+        path.join(pdfDir, `${sha}.json`),
+        JSON.stringify({
+          query: ['hierarchical memory retrieval'],
+          provider: 'alphaxiv',
+          paper: '2606.26479v1',
+          items: [
+            {
+              kind: 'page',
+              id: 'arxiv:2606.26479v1#p1',
+              title: '2606.26479v1 p.1',
+              url: 'https://www.alphaxiv.org/abs/2606.26479v1',
+              snippet: 'Hierarchical Memory Retrieval Benchmark full text section detailing 64% savings.',
+            },
+          ],
+        }),
+        'utf8'
+      );
+
+      const env = { ...process.env, MOYU_VAULT_ROOT: vaultRoot, MOYU_CORPUS_ROOT: corpusRoot, XDG_CACHE_HOME: xdgCache };
+
+      // 1. Idempotent migrate (does NOT alter original evidence.jsonl)
+      const mig1 = spawnSync(process.execPath, [cliPath, 'corpus', 'migrate', '--vault-root', vaultRoot, '--corpus-root', corpusRoot], {
+        encoding: 'utf8',
+        env,
+      });
+      assert.equal(mig1.status, 0, mig1.stderr || mig1.stdout);
+      const m1 = JSON.parse(mig1.stdout);
+      assert.equal(m1.ok, true);
+      assert.equal(m1.vaults_scanned, 1);
+      assert.equal(m1.cache_files_scanned, 1);
+      assert.equal(m1.fulltext_promoted, 1);
+      assert.equal(m1.catalog_total, 1);
+      assert.equal(readFileSync(evPath, 'utf8'), evContent, 'migrate must not modify legacy vault files');
+
+      const mig2 = spawnSync(process.execPath, [cliPath, 'corpus', 'migrate', '--vault-root', vaultRoot, '--corpus-root', corpusRoot], {
+        encoding: 'utf8',
+        env,
+      });
+      assert.equal(mig2.status, 0, mig2.stderr || mig2.stdout);
+      const m2 = JSON.parse(mig2.stdout);
+      assert.equal(m2.catalog_total, 1);
+
+      // 2. list, search, show, backlinks
+      const lst = JSON.parse(spawnSync(process.execPath, [cliPath, 'corpus', 'list'], { encoding: 'utf8', env }).stdout);
+      assert.equal(lst.ok, true);
+      assert.equal(lst.total, 1);
+      assert.equal(lst.items[0].canon_id, 'arxiv:2606.26479');
+
+      const srch = JSON.parse(spawnSync(process.execPath, [cliPath, 'corpus', 'search', 'Hierarchical Memory'], { encoding: 'utf8', env }).stdout);
+      assert.equal(srch.ok, true);
+      assert.equal(srch.hits.length, 1);
+      assert.equal(srch.hits[0].canon_id, 'arxiv:2606.26479');
+
+      const shown = JSON.parse(spawnSync(process.execPath, [cliPath, 'corpus', 'show', 'arxiv:2606.26479'], { encoding: 'utf8', env }).stdout);
+      assert.equal(shown.ok, true);
+      assert.equal(shown.has_fulltext, true);
+      assert.match(shown.fulltext_preview, /64% savings/);
+
+      const bl = JSON.parse(spawnSync(process.execPath, [cliPath, 'corpus', 'backlinks', 'arxiv:2606.26479'], { encoding: 'utf8', env }).stdout);
+      assert.equal(bl.ok, true);
+      assert.equal(bl.total, 1);
+      assert.equal(bl.backlinks[0].vault_ref, 'memory-arch#Q1');
+      assert.equal(bl.backlinks[0].answer_gist, '语义索引降低遗忘率');
+
+      // 3. moyu recall surfaces corpus_hits, dedupes matching read_cache hit, respects --no-corpus & --max-chars 900
+      const rec = JSON.parse(spawnSync(process.execPath, [cliPath, 'recall', 'Hierarchical Memory 2606.26479'], { encoding: 'utf8', env }).stdout);
+      assert.equal(rec.ok, true);
+      assert.equal(rec.corpus_hits.length, 1);
+      assert.equal(rec.corpus_hits[0].canon_id, 'arxiv:2606.26479');
+      assert.equal(rec.read_cache_hits.length, 0, 'read_cache hit matching corpus canon_id must be deduped');
+
+      const recNoCorpus = JSON.parse(
+        spawnSync(process.execPath, [cliPath, 'recall', 'Hierarchical Memory 2606.26479', '--no-corpus'], { encoding: 'utf8', env }).stdout
+      );
+      assert.equal(recNoCorpus.corpus_hits, undefined);
+      assert.equal(recNoCorpus.read_cache_hits.length, 1);
+
+      const recCap = spawnSync(
+        process.execPath,
+        [cliPath, 'recall', 'Hierarchical Memory 2606.26479', '--max-chars', '900'],
+        { encoding: 'utf8', env }
+      );
+      assert.equal(recCap.status, 0);
+      assert.ok(recCap.stdout.trim().length <= 900, `recall exceeded --max-chars 900 (got ${recCap.stdout.trim().length})`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('moyu agent ergonomics (help --agent, Error-as-Hint fix, install CLI bins)', () => {
@@ -1367,6 +1495,7 @@ describe('moyu agent ergonomics (help --agent, Error-as-Hint fix, install CLI bi
   it('emits clean Error-as-Hint JSON { ok: false, error, fix } across subcommands on bad/missing args', () => {
     const cases = [
       ['recall'],
+      ['corpus'],
       ['search'],
       ['qgraph'],
       ['pele'],

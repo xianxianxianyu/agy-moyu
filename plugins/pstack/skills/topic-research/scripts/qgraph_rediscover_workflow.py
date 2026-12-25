@@ -210,16 +210,34 @@ for w_idx, wave in enumerate(rediscover_waves, 1):
         node_metrics.extend(batch_results)
 
 
+def _mirror_center_report(vault_dir: str, report_path: str, center_id: str) -> str | None:
+    if not os.path.isfile(report_path):
+        return None
+    reports_dir = os.path.join(vault_dir, "reports")
+    os.makedirs(reports_dir, exist_ok=True)
+    target = os.path.join(reports_dir, f"{center_id}.md")
+    with open(report_path, encoding="utf-8") as src:
+        content = src.read()
+    tmp = f"{target}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as dst:
+        dst.write(content)
+    os.replace(tmp, target)
+    return target
+
+
 # ---------------------------------------------------------------- Phase 4: Report Gate & Repair
 
 phase("4. 报告质量门禁 (check-report)")
 report_path = os.path.join(vault_dir, "report.md")
+center_ids = [nid for nid, t in targets_by_id.items() if t.get("role") == "center"]
+center_id = center_ids[0] if center_ids else "Q0"
 check_args = ["check-report", "--store", vault_dir, "--report", report_path, "--mode", mode]
 if strict_grounding:
     check_args.append("--strict-grounding")
 
 check_res = {}
 if os.path.isfile(report_path):
+    _mirror_center_report(vault_dir, report_path, center_id)
     check_res = _run_qgraph_json(qgraph_script, check_args)
     if check_res.get("errors"):
         log(f"check-report found {len(check_res['errors'])} error(s); running 1 targeted repair turn.")
@@ -231,6 +249,7 @@ if os.path.isfile(report_path):
         )
         try:
             await agent(repair_prompt, schema=REPAIR_SCHEMA, role="Report Gate Repair", type_name="self", model=center_model)
+            _mirror_center_report(vault_dir, report_path, center_id)
             check_res = _run_qgraph_json(qgraph_script, check_args)
         except Exception as exc:
             log(f"Repair turn failed: {exc}")
