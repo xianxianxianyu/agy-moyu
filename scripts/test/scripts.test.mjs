@@ -2075,11 +2075,13 @@ describe('moyu self-serving playbook CLI, recall next guidance, connect/disconne
         'utf8'
       );
 
+      const isolatedEnv = { ...process.env, MOYU_CORPUS_ROOT: '' };
+
       // Hit case -> next includes top hit drill_down AND fallback moyu search
       const hitRes = spawnSync(
         process.execPath,
         [cliPath, 'recall', 'KV Cache', '--vault-root', vaultRoot],
-        { encoding: 'utf8' }
+        { encoding: 'utf8', env: isolatedEnv }
       );
       assert.equal(hitRes.status, 0, hitRes.stderr || hitRes.stdout);
       const hitJson = JSON.parse(hitRes.stdout);
@@ -2092,7 +2094,7 @@ describe('moyu self-serving playbook CLI, recall next guidance, connect/disconne
       const missRes = spawnSync(
         process.execPath,
         [cliPath, 'recall', 'quantum-blockchain-unicorn-xyz', '--vault-root', vaultRoot],
-        { encoding: 'utf8' }
+        { encoding: 'utf8', env: isolatedEnv }
       );
       assert.equal(missRes.status, 0, missRes.stderr || missRes.stdout);
       const missJson = JSON.parse(missRes.stdout);
@@ -2105,7 +2107,7 @@ describe('moyu self-serving playbook CLI, recall next guidance, connect/disconne
       const emptyRes = spawnSync(
         process.execPath,
         [cliPath, 'recall', 'anything', '--vault-root', path.join(tmp, 'does-not-exist')],
-        { encoding: 'utf8' }
+        { encoding: 'utf8', env: isolatedEnv }
       );
       assert.equal(emptyRes.status, 0, emptyRes.stderr || emptyRes.stdout);
       const emptyJson = JSON.parse(emptyRes.stdout);
