@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, watch as fsWatch } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 
 import { createStudioRequestHandler } from "../../plugins/pstack/sidecars/studio/standalone.mjs";
 import {
@@ -67,6 +68,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(__dirname, "..", "..");
 const PUBLIC_DIR = path.join(__dirname, "public");
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const COMPRESSION_MIN_BYTES = 1024;
+const COMPRESSIBLE_CONTENT_TYPE_RE =
+  /^(?:application\/(?:json|javascript|manifest\+json)|text\/(?:html|css|javascript|plain|markdown|x-python|x-sh)|image\/svg\+xml)\b/i;
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -130,14 +134,153 @@ export function resolveHubBuildMeta(repoRoot = DEFAULT_REPO_ROOT) {
   };
 }
 
-function sendJson(res, statusCode, data, extraHeaders = {}) {
+function negotiateEncoding(acceptEncodingHeader, byteLength) {
+  if (byteLength <= COMPRESSION_MIN_BYTES || !acceptEncodingHeader) return null;
+  const header = String(acceptEncodingHeader).toLowerCase();
+  let brQ = null;
+  let gzipQ = null;
+  let starQ = null;
+
+  for (const part of header.split(",")) {
+    const segs = part.split(";").map((s) => s.trim()).filter(Boolean);
+    if (segs.length === 0) continue;
+    const token = segs[0];
+    let q = 1;
+    for (let i = 1; i < segs.length; i += 1) {
+      const m = segs[i].match(/^q=([0-9.]+)$/);
+      if (m) {
+        const parsed = Number(m[1]);
+        q = Number.isFinite(parsed) ? parsed : 0;
+        break;
+      }
+    }
+    if (token === "br") brQ = q;
+    else if (token === "gzip") gzipQ = q;
+    else if (token === "*") starQ = q;
+  }
+
+  const effectiveBr = brQ !== null ? brQ : starQ !== null ? starQ : 0;
+  const effectiveGzip = gzipQ !== null ? gzipQ : starQ !== null ? starQ : 0;
+  if (effectiveBr <= 0 && effectiveGzip <= 0) return null;
+  if (effectiveBr >= effectiveGzip) return "br";
+  return "gzip";
+}
+
+function compressBuffer(buf, encoding) {
+  if (encoding === "br") {
+    return brotliCompressSync(buf, {
+      params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
+    });
+  }
+  if (encoding === "gzip") {
+    return gzipSync(buf, { level: 6 });
+  }
+  return buf;
+}
+
+function computeWeakEtag(buf) {
+  const digest = createHash("sha1").update(buf).digest("base64url").slice(0, 20);
+  return `W/"${buf.length.toString(16)}-${digest}"`;
+}
+
+function stripWeakPrefix(tag) {
+  return String(tag || "").trim().replace(/^W\//i, "");
+}
+
+function matchesIfNoneMatch(headerVal, etag) {
+  if (!headerVal || !etag) return false;
+  const raw = String(headerVal).trim();
+  if (!raw) return false;
+  if (raw === "*") return true;
+  const target = stripWeakPrefix(etag);
+  return raw.split(",").some((candidate) => stripWeakPrefix(candidate) === target);
+}
+
+function mergeVary(headers, token) {
+  const existingKey = Object.keys(headers).find((k) => k.toLowerCase() === "vary");
+  if (!existingKey) {
+    headers.Vary = token;
+    return;
+  }
+  const values = String(headers[existingKey] || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!values.some((v) => v.toLowerCase() === token.toLowerCase())) {
+    values.push(token);
+  }
+  headers[existingKey] = values.join(", ");
+}
+
+function sendPayload(
+  req,
+  res,
+  { statusCode, contentType, body, cacheControl = "no-store", etag = false, extraHeaders = {} },
+) {
+  const rawBuf = Buffer.isBuffer(body) ? body : Buffer.from(body);
+  const compressible = COMPRESSIBLE_CONTENT_TYPE_RE.test(contentType || "");
+  const headers = { ...extraHeaders };
+  if (contentType) headers["Content-Type"] = contentType;
+  if (cacheControl) headers["Cache-Control"] = cacheControl;
+  if (compressible) {
+    mergeVary(headers, "Accept-Encoding");
+  }
+
+  const method = String(req?.method || "GET").toUpperCase();
+  if (etag && statusCode === 200 && (method === "GET" || method === "HEAD")) {
+    const tag = computeWeakEtag(rawBuf);
+    headers.ETag = tag;
+    if (matchesIfNoneMatch(req?.headers?.["if-none-match"], tag)) {
+      const notModHeaders = { ETag: tag };
+      if (cacheControl) notModHeaders["Cache-Control"] = cacheControl;
+      const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === "vary");
+      if (varyKey) notModHeaders.Vary = headers[varyKey];
+      res.writeHead(304, notModHeaders);
+      res.end();
+      return;
+    }
+  }
+
+  let outBuf = rawBuf;
+  const encoding = compressible
+    ? negotiateEncoding(req?.headers?.["accept-encoding"], rawBuf.length)
+    : null;
+  if (encoding) {
+    outBuf = compressBuffer(rawBuf, encoding);
+    headers["Content-Encoding"] = encoding;
+  }
+  headers["Content-Length"] = outBuf.length;
+  res.writeHead(statusCode, headers);
+  res.end(method === "HEAD" ? "" : outBuf);
+}
+
+function sendJson(res, statusCode, data, extraHeaders = {}, opts = {}) {
   const body = JSON.stringify(data);
-  res.writeHead(statusCode, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store",
-    ...extraHeaders,
+  const etag = Boolean(opts.etag);
+  sendPayload(opts.req || res.req, res, {
+    statusCode,
+    contentType: "application/json; charset=utf-8",
+    body,
+    cacheControl: opts.cacheControl ?? (etag ? "no-cache" : "no-store"),
+    etag,
+    extraHeaders,
   });
-  res.end(body);
+}
+
+function sendCacheableJson(req, res, statusCode, data, extraHeaders = {}) {
+  sendJson(res, statusCode, data, extraHeaders, {
+    req,
+    etag: true,
+    cacheControl: "no-cache",
+  });
+}
+
+function safeDecodeSegment(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
 }
 
 function buildUiPrefsCorsHeaders(req) {
@@ -229,7 +372,7 @@ async function readJsonBody(req) {
   });
 }
 
-async function serveStatic(res, reqPath) {
+async function serveStatic(req, res, reqPath) {
   if (reqPath === "/favicon.ico") {
     res.writeHead(204);
     res.end();
@@ -254,11 +397,13 @@ async function serveStatic(res, reqPath) {
     }
     const content = await readFile(filePath);
     const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, {
-      "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
-      "Cache-Control": "no-cache, must-revalidate",
+    sendPayload(req, res, {
+      statusCode: 200,
+      contentType: MIME_TYPES[ext] || "application/octet-stream",
+      body: content,
+      cacheControl: "no-cache, must-revalidate",
+      etag: true,
     });
-    res.end(content);
   } catch (err) {
     if (err && err.code === "ENOENT") {
       sendJson(res, 404, { error: "Not found" });
@@ -640,7 +785,7 @@ export async function createConsoleServer(options = {}) {
     // List vaults
     if (method === "GET" && pathname === "/api/vaults") {
       const list = await vaults.listVaults();
-      sendJson(res, 200, { vaults: list, vaultRoot, extraRoots });
+      sendCacheableJson(req, res, 200, { vaults: list, vaultRoot, extraRoots });
       return;
     }
 
@@ -709,7 +854,7 @@ export async function createConsoleServer(options = {}) {
     if (method === "GET" && pluginMatch) {
       const pluginId = decodeURIComponent(pluginMatch[1]);
       const detail = await getPluginDetail(pluginId, { repoRoot, peleDataDir, env: peleEnv });
-      sendJson(res, 200, detail);
+      sendCacheableJson(req, res, 200, detail);
       return;
     }
 
@@ -719,7 +864,7 @@ export async function createConsoleServer(options = {}) {
       const diagramId = decodeURIComponent(peleDiagramMatch[1]);
       const theme = parsedUrl.searchParams.get("theme") || "paper";
       const diagram = await getPeleDiagramDetail(diagramId, { peleDataDir, env: peleEnv, theme });
-      sendJson(res, 200, diagram);
+      sendCacheableJson(req, res, 200, diagram);
       return;
     }
 
@@ -1149,31 +1294,73 @@ export async function createConsoleServer(options = {}) {
       return;
     }
 
-    // Vault-scoped routes: /api/vaults/:slug[/:action]
-    const vaultMatch = pathname.match(/^\/api\/vaults\/([^/]+)(?:\/([^/]+))?$/);
+    // Vault-scoped routes: /api/vaults/:slug[/:action[/:subId]]
+    const vaultMatch = pathname.match(/^\/api\/vaults\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?$/);
     if (vaultMatch) {
-      const slug = decodeURIComponent(vaultMatch[1]);
-      const action = vaultMatch[2] || "";
+      const slug = safeDecodeSegment(vaultMatch[1]);
+      const action = vaultMatch[2] ? safeDecodeSegment(vaultMatch[2]) : "";
+      const subId = vaultMatch[3] ? safeDecodeSegment(vaultMatch[3]) : "";
+
+      if (slug === null || action === null || subId === null) {
+        sendJson(res, 400, { error: "Malformed URL path segment." });
+        return;
+      }
 
       if (!isValidSlug(slug)) {
         sendJson(res, 400, { error: "Invalid vault slug." });
         return;
       }
 
-      if (method === "GET" && !action) {
+      if (method === "GET" && !action && !subId) {
         const focus = parsedUrl.searchParams.get("focus") || null;
         const depth = Number(parsedUrl.searchParams.get("depth")) || 1;
         const theme = parsedUrl.searchParams.get("theme") || "paper";
-        const detail = await vaults.getVault(slug, { focus, depth, theme });
+        const liteParam = parsedUrl.searchParams.get("lite");
+        const fullParam = parsedUrl.searchParams.get("full");
+        const lite =
+          (liteParam === "1" || liteParam === "true") &&
+          fullParam !== "1" &&
+          fullParam !== "true";
+        const detail = await vaults.getVault(slug, { focus, depth, theme, lite });
         if (!detail) {
           sendJson(res, 404, { error: `Vault "${slug}" not found.` });
           return;
         }
-        sendJson(res, 200, detail);
+        sendCacheableJson(req, res, 200, detail);
         return;
       }
 
-      if (method === "POST" && action === "mutate") {
+      if (method === "GET" && action === "report" && !subId) {
+        const report = await vaults.getVaultReport(slug);
+        if (!report) {
+          sendJson(res, 404, { error: `Vault "${slug}" not found.` });
+          return;
+        }
+        sendCacheableJson(req, res, 200, report);
+        return;
+      }
+
+      if (method === "GET" && (action === "reports" || action === "views") && subId) {
+        const view = await vaults.getVaultView(slug, subId);
+        if (!view) {
+          sendJson(res, 404, { error: `Report "${subId}" not found in vault "${slug}".` });
+          return;
+        }
+        sendCacheableJson(req, res, 200, view);
+        return;
+      }
+
+      if (method === "GET" && action === "evidence" && subId) {
+        const item = await vaults.getVaultEvidence(slug, subId);
+        if (!item) {
+          sendJson(res, 404, { error: `Evidence "${subId}" not found in vault "${slug}".` });
+          return;
+        }
+        sendCacheableJson(req, res, 200, item);
+        return;
+      }
+
+      if (method === "POST" && action === "mutate" && !subId) {
         const body = await readJsonBody(req);
         const updated = await vaults.mutateVault(slug, body);
         broadcast({ type: "vault-changed", slug, timestamp: new Date().toISOString() });
@@ -1181,26 +1368,27 @@ export async function createConsoleServer(options = {}) {
         return;
       }
 
-      if (method === "POST" && action === "undo") {
+      if (method === "POST" && action === "undo" && !subId) {
         const body = await readJsonBody(req);
         const updated = await vaults.undoVault(slug, {
           focus: body.focus || null,
           depth: body.depth || 1,
           theme: body.theme || "paper",
+          lite: Boolean(body.lite),
         });
         broadcast({ type: "vault-changed", slug, timestamp: new Date().toISOString() });
         sendJson(res, 200, updated);
         return;
       }
 
-      if (method === "POST" && action === "pivot-seed") {
+      if (method === "POST" && action === "pivot-seed" && !subId) {
         const body = await readJsonBody(req);
         const seed = await vaults.getPivotSeed(slug, body.nodeId || null);
         sendJson(res, 200, seed);
         return;
       }
 
-      if (method === "POST" && action === "hydrate") {
+      if (method === "POST" && action === "hydrate" && !subId) {
         const body = await readJsonBody(req);
         const result = await vaults.hydrateVault(slug, {
           nodeId: body.nodeId || null,
@@ -1208,6 +1396,7 @@ export async function createConsoleServer(options = {}) {
           theme: body.theme || "paper",
           focus: body.focus || null,
           depth: body.depth || 1,
+          lite: Boolean(body.lite),
         });
         broadcast({ type: "vault-changed", slug, timestamp: new Date().toISOString() });
         sendJson(res, 200, result);
@@ -1243,7 +1432,7 @@ export async function createConsoleServer(options = {}) {
       } else if (pathname.startsWith("/api/")) {
         await handleApi(req, res, parsedUrl);
       } else {
-        await serveStatic(res, pathname);
+        await serveStatic(req, res, pathname);
       }
     } catch (err) {
       if (!res.headersSent) {

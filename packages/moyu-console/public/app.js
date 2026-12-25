@@ -136,6 +136,47 @@ const state = {
   paletteIndex: 0,
 };
 
+// Lazy-loading in-memory caches & AbortControllers
+const reportCache = new Map();
+const viewCache = new Map();
+const evidenceCache = new Map();
+let vaultLoadController = null;
+let reportLoadController = null;
+let viewLoadController = null;
+const evidenceLoadControllers = new Map();
+
+function abortVaultLazyRequests() {
+  if (reportLoadController) {
+    reportLoadController.abort();
+    reportLoadController = null;
+  }
+  if (viewLoadController) {
+    viewLoadController.abort();
+    viewLoadController = null;
+  }
+  for (const ctrl of evidenceLoadControllers.values()) {
+    ctrl.abort();
+  }
+  evidenceLoadControllers.clear();
+}
+
+function invalidateVaultLazyCaches(slug = null) {
+  if (!slug) {
+    reportCache.clear();
+    viewCache.clear();
+    evidenceCache.clear();
+    return;
+  }
+  reportCache.delete(slug);
+  const prefix = `${slug}:`;
+  for (const key of viewCache.keys()) {
+    if (key.startsWith(prefix)) viewCache.delete(key);
+  }
+  for (const key of evidenceCache.keys()) {
+    if (key.startsWith(prefix)) evidenceCache.delete(key);
+  }
+}
+
 // DOM references
 const el = {
   root: document.documentElement,
@@ -509,11 +550,17 @@ function switchInspectorTab(tabName) {
   el.panelReport.classList.toggle("active", validTab === "report");
   el.panelEvidence.classList.toggle("active", validTab === "evidence");
   el.panelPivots.classList.toggle("active", validTab === "pivots");
+  if (validTab === "report") {
+    void ensureActiveReportLoaded();
+  }
   if (validTab === "evidence") {
     requestAnimationFrame(() => syncEvidenceCardOverflows());
   }
-  if (validTab === "pivots" && state.activeVault?.pivotNode && !state.pivotSeed) {
-    void loadPivotSeed(state.activeVault.pivotNode);
+  if (validTab === "pivots") {
+    renderPivotsPanel();
+    if (state.activeVault?.pivotNode && !state.pivotSeed) {
+      void loadPivotSeed(state.activeVault.pivotNode);
+    }
   }
 }
 
@@ -1928,13 +1975,35 @@ function renderVaultList() {
 }
 
 async function loadVault(slug, options = {}) {
+  if (vaultLoadController) {
+    vaultLoadController.abort();
+  }
+  const controller = new AbortController();
+  vaultLoadController = controller;
+  if (state.activeSlug !== slug) {
+    abortVaultLazyRequests();
+  }
+
   const params = new URLSearchParams();
   params.set("theme", state.theme);
+  params.set("lite", "1");
   if (state.focusDepth > 0 && state.focusNodeId) {
     params.set("focus", state.focusNodeId);
     params.set("depth", String(state.focusDepth));
   }
-  const vault = await apiJson(`/api/vaults/${encodeURIComponent(slug)}?${params.toString()}`);
+
+  let vault;
+  try {
+    vault = await apiJson(`/api/vaults/${encodeURIComponent(slug)}?${params.toString()}`, {
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err?.name === "AbortError") return;
+    throw err;
+  }
+  if (controller !== vaultLoadController) return;
+  vaultLoadController = null;
+
   state.activeSlug = vault.slug;
   state.activeVault = vault;
   state.activeVaultTheme = state.theme;
@@ -2131,10 +2200,80 @@ function renderActiveVault({ fit = true } = {}) {
     el.pivotBanner.classList.add("hidden");
   }
 
-  el.reportMarkdown.innerHTML = renderMarkdown(vault.reportMd);
+  renderReportPanel();
 
   renderNodeAndEvidencePanel();
   renderPivotsPanel();
+}
+
+function renderReportPanel() {
+  const vault = state.activeVault;
+  if (!vault) {
+    el.reportMarkdown.innerHTML = '<div class="md-empty">请选择左侧检索库。</div>';
+    return;
+  }
+  if (typeof vault.reportMd === "string") {
+    el.reportMarkdown.innerHTML = renderMarkdown(vault.reportMd);
+    return;
+  }
+  if (!vault.hasReport) {
+    el.reportMarkdown.innerHTML = renderMarkdown("");
+    return;
+  }
+  const cached = reportCache.get(vault.slug);
+  if (cached && cached.updatedAt === vault.updatedAt) {
+    el.reportMarkdown.innerHTML = renderMarkdown(cached.reportMd);
+    return;
+  }
+  if (state.inspectorTab === "report") {
+    void ensureActiveReportLoaded();
+  } else {
+    el.reportMarkdown.innerHTML = '<div class="md-empty">打开「报告」标签时按需加载全景报告。</div>';
+  }
+}
+
+async function ensureActiveReportLoaded() {
+  const vault = state.activeVault;
+  if (!vault) return;
+  if (typeof vault.reportMd === "string") {
+    el.reportMarkdown.innerHTML = renderMarkdown(vault.reportMd);
+    return;
+  }
+  if (!vault.hasReport) {
+    el.reportMarkdown.innerHTML = renderMarkdown("");
+    return;
+  }
+  const slug = vault.slug;
+  const expectedUpdatedAt = vault.updatedAt;
+  const cached = reportCache.get(slug);
+  if (cached && cached.updatedAt === expectedUpdatedAt) {
+    el.reportMarkdown.innerHTML = renderMarkdown(cached.reportMd);
+    return;
+  }
+  if (reportLoadController) {
+    reportLoadController.abort();
+  }
+  const controller = new AbortController();
+  reportLoadController = controller;
+  el.reportMarkdown.innerHTML = '<div class="md-empty"><span class="spinner"></span> 正在加载全景报告…</div>';
+  try {
+    const data = await apiJson(`/api/vaults/${encodeURIComponent(slug)}/report`, {
+      signal: controller.signal,
+    });
+    if (controller !== reportLoadController) return;
+    reportLoadController = null;
+    const reportMd = data.reportMd || "";
+    reportCache.set(slug, { updatedAt: expectedUpdatedAt, reportMd });
+    if (state.activeSlug === slug) {
+      el.reportMarkdown.innerHTML = renderMarkdown(reportMd);
+    }
+  } catch (err) {
+    if (err?.name === "AbortError") return;
+    if (controller === reportLoadController) reportLoadController = null;
+    if (state.activeSlug === slug) {
+      el.reportMarkdown.innerHTML = `<div class="md-empty">加载全景报告失败：${escapeHtml(err.message)}</div>`;
+    }
+  }
 }
 
 /* ==========================================================================
@@ -2201,6 +2340,13 @@ function openNodePopover(nodeId, anchorEl) {
 
   state.selectedNodeId = nodeId;
   state.downstreamExpanded = false;
+  if (state.inspectorTab === "pivots") {
+    const matchingView = (vault.views || []).find((v) => v.nodeId === nodeId);
+    if (matchingView && matchingView.name !== state.activeViewName) {
+      state.activeViewName = matchingView.name;
+      renderPivotsPanel();
+    }
+  }
   decorateSvgNodes();
   renderNodeAndEvidencePanel();
 
@@ -2254,8 +2400,10 @@ async function mutateGraph(payload, toastMsg, options = {}) {
         focus: state.focusDepth > 0 ? state.focusNodeId : null,
         depth: state.focusDepth || 1,
         theme: state.theme,
+        lite: true,
       }),
     });
+    invalidateVaultLazyCaches(state.activeSlug);
     state.activeVault = updated;
     if (payload.op === "delete" && state.selectedNodeId === payload.nodeId) {
       state.selectedNodeId = updated.nodes[0]?.id || null;
@@ -2288,8 +2436,10 @@ async function undoGraph() {
         focus: state.focusDepth > 0 ? state.focusNodeId : null,
         depth: state.focusDepth || 1,
         theme: state.theme,
+        lite: true,
       }),
     });
+    invalidateVaultLazyCaches(state.activeSlug);
     state.activeVault = updated;
     closeNodePopover();
     renderActiveVault({ fit: false });
@@ -2336,9 +2486,11 @@ async function hydrateNode(nodeId) {
         theme: state.theme,
         focus: state.focusDepth > 0 ? state.focusNodeId : null,
         depth: state.focusDepth || 1,
+        lite: true,
       }),
     });
     if (res.vault) {
+      invalidateVaultLazyCaches(state.activeSlug);
       state.activeVault = res.vault;
       renderActiveVault({ fit: false });
       void loadVaultList();
@@ -2532,7 +2684,6 @@ function renderNodeAndEvidencePanel() {
     const rName = ev.currentTarget.dataset.reportName;
     if (rName) {
       state.activeViewName = rName;
-      renderPivotsPanel();
       switchInspectorTab("pivots");
     }
   });
@@ -2585,29 +2736,44 @@ function renderNodeAndEvidencePanel() {
       const hostname = extractHostname(safeUrl);
       const isReused = Boolean(ev.reused_from_vault || ev.reused_from);
 
+      const evId = String(ev.evidence_id || "").trim();
+      const cacheKey = evId ? `${vault.slug}:${evId}` : "";
+      const cachedEv = cacheKey ? evidenceCache.get(cacheKey) : null;
+      const validCachedEv = cachedEv && cachedEv.updatedAt === vault.updatedAt ? cachedEv : null;
+
       const snippetText = String(ev.snippet || "").trim();
-      const rawText = String(ev.raw_text || ev.readme || "").trim();
-      const hasDistinctLongerRaw = Boolean(
-        snippetText &&
-          rawText &&
-          rawText.length > snippetText.length + 40 &&
-          !rawText.startsWith(snippetText.slice(0, 48)),
-      );
+      const rawText = String(ev.raw_text || ev.readme || validCachedEv?.raw_text || validCachedEv?.readme || "").trim();
+      const needsLazyRaw = Boolean(vault.lite && evId && ev.has_raw_text && !rawText);
+
+      const hasDistinctLongerRaw = needsLazyRaw
+        ? Boolean(ev.has_longer_raw ?? ev.has_raw_text)
+        : Boolean(
+            snippetText &&
+              rawText &&
+              (rawText.length > snippetText.length + 20 ||
+                (rawText.length > snippetText.length && !rawText.startsWith(snippetText.slice(0, 48)))),
+          );
       const collapsedSource = hasDistinctLongerRaw
-        ? snippetText
+        ? snippetText || rawText
         : rawText.length >= snippetText.length
           ? rawText
           : snippetText;
-      const expandedSource = hasDistinctLongerRaw ? rawText : collapsedSource;
+      const expandedSource = rawText ? (hasDistinctLongerRaw ? rawText : collapsedSource) : "";
 
       const collapsedHtml = collapsedSource ? renderEvidenceMarkdown(collapsedSource) : "";
-      const expandedHtml = hasDistinctLongerRaw ? renderEvidenceMarkdown(expandedSource) : collapsedHtml;
-      if (hasDistinctLongerRaw) {
+      const expandedHtml = expandedSource
+        ? hasDistinctLongerRaw
+          ? renderEvidenceMarkdown(expandedSource)
+          : collapsedHtml
+        : "";
+      if (hasDistinctLongerRaw && expandedHtml) {
         evidencePayloadByIdx.set(idx, { collapsedHtml, expandedHtml });
+      } else if (needsLazyRaw) {
+        evidencePayloadByIdx.set(idx, { collapsedHtml, expandedHtml: null, needsLazyRaw: true, evId });
       }
 
       return `
-        <article class="evidence-card" data-ev-idx="${idx}" data-has-longer-raw="${hasDistinctLongerRaw ? "1" : "0"}">
+        <article class="evidence-card" data-ev-idx="${idx}" data-ev-id="${escapeHtml(evId)}" data-has-longer-raw="${hasDistinctLongerRaw ? "1" : "0"}">
           <header class="evidence-card-head">
             <div class="evidence-card-top">
               ${
@@ -2650,19 +2816,81 @@ function renderNodeAndEvidencePanel() {
     .join("");
 
   el.evidenceList.querySelectorAll("[data-expand-evidence]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       const card = btn.closest(".evidence-card");
       if (!card) return;
-      const expanded = card.classList.toggle("is-expanded");
       const idx = Number(card.dataset.evIdx);
-      const swap = evidencePayloadByIdx.get(idx);
-      if (swap) {
-        const body = card.querySelector("[data-ev-body]");
-        if (body) body.innerHTML = expanded ? swap.expandedHtml : swap.collapsedHtml;
-      }
-      btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+      const evId = String(card.dataset.evId || "").trim();
+      const body = card.querySelector("[data-ev-body]");
       const labelEl = btn.querySelector("[data-expand-label]");
-      if (labelEl) labelEl.textContent = expanded ? "收起" : "展开全文";
+      const entry = evidencePayloadByIdx.get(idx);
+
+      if (card.classList.contains("is-expanded")) {
+        card.classList.remove("is-expanded");
+        if (entry?.collapsedHtml && body) {
+          body.innerHTML = entry.collapsedHtml;
+        }
+        btn.setAttribute("aria-expanded", "false");
+        if (labelEl) labelEl.textContent = "展开全文";
+        return;
+      }
+
+      if (entry?.needsLazyRaw && !entry.expandedHtml && evId) {
+        const slug = vault.slug;
+        const expectedUpdatedAt = vault.updatedAt;
+        const prevCtrl = evidenceLoadControllers.get(evId);
+        if (prevCtrl) prevCtrl.abort();
+        const controller = new AbortController();
+        evidenceLoadControllers.set(evId, controller);
+
+        btn.disabled = true;
+        if (labelEl) labelEl.textContent = "加载原文…";
+        try {
+          const full = await apiJson(
+            `/api/vaults/${encodeURIComponent(slug)}/evidence/${encodeURIComponent(evId)}`,
+            { signal: controller.signal },
+          );
+          if (evidenceLoadControllers.get(evId) === controller) {
+            evidenceLoadControllers.delete(evId);
+          }
+          const fullText = String(full.raw_text || full.readme || full.snippet || "").trim();
+          evidenceCache.set(`${slug}:${evId}`, {
+            updatedAt: expectedUpdatedAt,
+            raw_text: full.raw_text || "",
+            readme: full.readme || "",
+            snippet: full.snippet || "",
+          });
+          if (!card.isConnected || state.activeSlug !== slug) return;
+          const expandedHtml = fullText ? renderEvidenceMarkdown(fullText) : entry.collapsedHtml;
+          evidencePayloadByIdx.set(idx, {
+            collapsedHtml: entry.collapsedHtml,
+            expandedHtml,
+            needsLazyRaw: false,
+            evId,
+          });
+          if (body && expandedHtml) body.innerHTML = expandedHtml;
+          card.classList.add("is-expanded");
+          btn.setAttribute("aria-expanded", "true");
+          if (labelEl) labelEl.textContent = "收起";
+        } catch (err) {
+          if (err?.name === "AbortError") return;
+          if (evidenceLoadControllers.get(evId) === controller) {
+            evidenceLoadControllers.delete(evId);
+          }
+          if (labelEl) labelEl.textContent = "展开全文";
+          showToast(`加载原文失败：${err.message}`);
+        } finally {
+          btn.disabled = false;
+        }
+        return;
+      }
+
+      card.classList.add("is-expanded");
+      if (entry?.expandedHtml && body) {
+        body.innerHTML = entry.expandedHtml;
+      }
+      btn.setAttribute("aria-expanded", "true");
+      if (labelEl) labelEl.textContent = "收起";
     });
   });
 
@@ -2762,12 +2990,87 @@ function renderPivotsPanel() {
   });
 
   const activeView = views.find((v) => v.name === state.activeViewName) || views[0];
-  el.pivotViewMarkdown.innerHTML = renderMarkdown(activeView.content);
+  if (typeof activeView.content === "string") {
+    el.pivotViewMarkdown.innerHTML = renderMarkdown(activeView.content);
+    return;
+  }
+  const cacheKey = `${vault.slug}:${activeView.nodeId}`;
+  const cachedView = viewCache.get(cacheKey);
+  if (cachedView && cachedView.updatedAt === vault.updatedAt) {
+    el.pivotViewMarkdown.innerHTML = renderMarkdown(cachedView.content);
+    return;
+  }
+  if (state.inspectorTab === "pivots") {
+    void ensureActiveViewLoaded(activeView);
+  } else {
+    el.pivotViewMarkdown.innerHTML = '<div class="md-empty">切换至「延伸专题」或点击节点报告后按需加载。</div>';
+  }
+}
+
+async function ensureActiveViewLoaded(viewObj = null) {
+  const vault = state.activeVault;
+  if (!vault) return;
+  const views = vault.views || [];
+  const activeView = viewObj || views.find((v) => v.name === state.activeViewName) || views[0];
+  if (!activeView) {
+    el.pivotViewMarkdown.innerHTML = '<div class="md-empty">当前检索库暂无延伸专题报告。</div>';
+    return;
+  }
+  if (typeof activeView.content === "string") {
+    el.pivotViewMarkdown.innerHTML = renderMarkdown(activeView.content);
+    return;
+  }
+  const slug = vault.slug;
+  const nodeId = activeView.nodeId;
+  const expectedUpdatedAt = vault.updatedAt;
+  const cacheKey = `${slug}:${nodeId}`;
+  const cached = viewCache.get(cacheKey);
+  if (cached && cached.updatedAt === expectedUpdatedAt) {
+    el.pivotViewMarkdown.innerHTML = renderMarkdown(cached.content);
+    return;
+  }
+  if (viewLoadController) {
+    viewLoadController.abort();
+  }
+  const controller = new AbortController();
+  viewLoadController = controller;
+  el.pivotViewMarkdown.innerHTML = '<div class="md-empty"><span class="spinner"></span> 正在加载节点报告…</div>';
+  try {
+    const data = await apiJson(
+      `/api/vaults/${encodeURIComponent(slug)}/reports/${encodeURIComponent(nodeId)}`,
+      { signal: controller.signal },
+    );
+    if (controller !== viewLoadController) return;
+    viewLoadController = null;
+    const content = data.content || "";
+    viewCache.set(cacheKey, {
+      updatedAt: expectedUpdatedAt,
+      content,
+      title: data.title || activeView.title,
+      relPath: data.relPath || activeView.relPath,
+    });
+    if (state.activeSlug === slug && state.activeViewName === activeView.name) {
+      el.pivotViewMarkdown.innerHTML = renderMarkdown(content);
+    }
+  } catch (err) {
+    if (err?.name === "AbortError") return;
+    if (controller === viewLoadController) viewLoadController = null;
+    if (state.activeSlug === slug && state.activeViewName === activeView.name) {
+      el.pivotViewMarkdown.innerHTML = `<div class="md-empty">加载节点报告失败：${escapeHtml(err.message)}</div>`;
+    }
+  }
 }
 
 function selectNodeById(nodeId, { openPopover = false } = {}) {
   state.selectedNodeId = nodeId;
   state.downstreamExpanded = false;
+  if (state.inspectorTab === "pivots" && state.activeVault) {
+    const matchingView = (state.activeVault.views || []).find((v) => v.nodeId === nodeId);
+    if (matchingView && matchingView.name !== state.activeViewName) {
+      state.activeViewName = matchingView.name;
+      renderPivotsPanel();
+    }
+  }
   decorateSvgNodes();
   renderNodeAndEvidencePanel();
   const svgEl = findNodeSvgEl(nodeId);
@@ -2979,6 +3282,7 @@ function connectSSE() {
     try {
       const msg = JSON.parse(ev.data);
       if (msg.type === "vault-changed") {
+        invalidateVaultLazyCaches(msg.slug || null);
         if (sseRefreshTimer) clearTimeout(sseRefreshTimer);
         sseRefreshTimer = setTimeout(async () => {
           await loadVaultList();

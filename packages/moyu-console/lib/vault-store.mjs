@@ -20,7 +20,9 @@ import { renderMermaidSvg, validateMermaid } from "./pele-renderer.mjs";
 const execFileAsync = promisify(execFile);
 
 const SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
+const VIEW_NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const MAX_UNDO_HISTORY = 20;
+const LITE_SNIPPET_MAX_CHARS = 360;
 
 export function expandHome(inputPath) {
   if (!inputPath) return "";
@@ -159,7 +161,56 @@ function stripYamlFrontmatter(content) {
   return String(content || "").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
 }
 
-async function listViewFiles(vaultPath) {
+function summarizeEvidenceForLite(ev) {
+  const rawText = typeof ev.raw_text === "string" ? ev.raw_text.trim() : "";
+  const readme = typeof ev.readme === "string" ? ev.readme.trim() : "";
+  const fullSource = rawText || readme;
+  const origSnippet = typeof ev.snippet === "string" ? ev.snippet.trim() : "";
+  const snippetSource = origSnippet || fullSource;
+  const snippet =
+    snippetSource.length <= LITE_SNIPPET_MAX_CHARS
+      ? snippetSource
+      : `${snippetSource.slice(0, LITE_SNIPPET_MAX_CHARS - 1).trimEnd()}…`;
+  const hasRawText = Boolean(rawText || readme);
+  const hasLongerRaw = Boolean(
+    hasRawText &&
+      (fullSource.length > snippet.length ||
+        (origSnippet && fullSource !== origSnippet)),
+  );
+  const rawTextBytes =
+    Buffer.byteLength(rawText, "utf8") + Buffer.byteLength(readme, "utf8");
+  const reusedFrom = extractReusedFrom(ev);
+  const sources = Array.isArray(ev.sources)
+    ? ev.sources
+    : ev.source
+      ? [ev.source]
+      : [];
+  const questionIds = Array.isArray(ev.question_ids) ? ev.question_ids : [];
+  const url = ev.url || "";
+  const out = {
+    evidence_id: ev.evidence_id || ev.id || "",
+    title: ev.title || "",
+    url,
+    sources,
+    question_ids: questionIds,
+    reused_from: reusedFrom,
+    reused_from_vault: reusedFrom,
+    snippet,
+    has_raw_text: hasRawText,
+    has_longer_raw: hasLongerRaw,
+    raw_text_bytes: rawTextBytes,
+  };
+  if (ev.canonical_url && ev.canonical_url !== url) {
+    out.canonical_url = ev.canonical_url;
+  }
+  if (ev.kind) out.kind = ev.kind;
+  if (ev.canon_id) out.canon_id = ev.canon_id;
+  if (ev.published) out.published = ev.published;
+  if (ev.metrics !== undefined) out.metrics = ev.metrics;
+  return out;
+}
+
+async function listViewFiles(vaultPath, { includeContent = true, includeTitle = true } = {}) {
   const dirs = ["reports", "nodes", "views"];
   const byNodeId = new Map();
   for (const sourceDir of dirs) {
@@ -176,18 +227,37 @@ async function listViewFiles(vaultPath) {
       const nodeId = entry.name.replace(/\.md$/i, "");
       if (byNodeId.has(nodeId)) continue;
       const fullPath = path.join(dirPath, entry.name);
+      const relPath = path.join(sourceDir, entry.name);
+      if (!includeContent && !includeTitle) {
+        const info = await stat(fullPath);
+        byNodeId.set(nodeId, {
+          name: entry.name,
+          nodeId,
+          updatedAt: info.mtime.toISOString(),
+          sourceDir,
+          source: sourceDir,
+          relPath,
+          bytes: info.size,
+        });
+        continue;
+      }
       const [rawContent, info] = await Promise.all([readFile(fullPath, "utf8"), stat(fullPath)]);
       const content = stripYamlFrontmatter(rawContent);
       const title = extractTitleFromReport(content) || (sourceDir === "views" ? `${nodeId} 专题视图` : `${nodeId} 节点报告`);
-      byNodeId.set(nodeId, {
+      const item = {
         name: entry.name,
         nodeId,
         title,
-        content,
         updatedAt: info.mtime.toISOString(),
         sourceDir,
-        relPath: path.join(sourceDir, entry.name),
-      });
+        source: sourceDir,
+        relPath,
+        bytes: Buffer.byteLength(content, "utf8"),
+      };
+      if (includeContent) {
+        item.content = content;
+      }
+      byNodeId.set(nodeId, item);
     }
   }
   const views = Array.from(byNodeId.values());
@@ -317,7 +387,7 @@ export class VaultManager {
       readJsonlIfExists(path.join(vaultPath, "evidence.jsonl")),
       readTextIfExists(path.join(vaultPath, "report.md")),
       readJsonIfExists(path.join(vaultPath, "meta.json")),
-      listViewFiles(vaultPath),
+      listViewFiles(vaultPath, { includeContent: false, includeTitle: false }),
     ]);
 
     const parsed = parseQuestionGraph(graphMmd || "");
@@ -367,19 +437,21 @@ export class VaultManager {
     const vaultPath = await this.resolveVaultPath(slug);
     if (!vaultPath) return null;
 
+    const lite = Boolean(options.lite);
     const [graphMmd, nodeRows, evidenceRows, reportMd, meta, views] = await Promise.all([
       readTextIfExists(path.join(vaultPath, "graph.mmd")),
       readJsonlIfExists(path.join(vaultPath, "nodes.jsonl")),
       readJsonlIfExists(path.join(vaultPath, "evidence.jsonl")),
       readTextIfExists(path.join(vaultPath, "report.md")),
       readJsonIfExists(path.join(vaultPath, "meta.json")),
-      listViewFiles(vaultPath),
+      listViewFiles(vaultPath, { includeContent: !lite, includeTitle: true }),
     ]);
 
     const rawMmd = graphMmd || "";
     const parsed = parseQuestionGraph(rawMmd);
     const nodes = mergeNodesWithRecords(parsed, nodeRows);
     const evidence = evidenceRows.map((ev) => {
+      if (lite) return summarizeEvidenceForLite(ev);
       const reusedFrom = extractReusedFrom(ev);
       return {
         ...ev,
@@ -418,8 +490,11 @@ export class VaultManager {
     const title = inferVaultTitle(slug, meta, reportMd, parsed);
     const centerQuestion = pickCardSubtitle(title, nodes, parsed);
     const updatedAt = await computeLatestMtime(vaultPath, views);
+    const reportText = reportMd || "";
+    const hasReport = Boolean(reportText.trim());
+    const reportBytes = Buffer.byteLength(reportText, "utf8");
 
-    return {
+    const payload = {
       slug,
       title,
       centerQuestion,
@@ -440,11 +515,109 @@ export class VaultManager {
       reusedCount,
       reused_count: reusedCount,
       evidence,
-      reportMd: reportMd || "",
+      hasReport,
+      reportBytes,
       views,
       meta: meta || {},
       canUndo: this.canUndo(slug),
       updatedAt,
+    };
+
+    if (lite) {
+      payload.lite = true;
+    } else {
+      payload.reportMd = reportText;
+    }
+
+    return payload;
+  }
+
+  async getVaultReport(slug) {
+    const vaultPath = await this.resolveVaultPath(slug);
+    if (!vaultPath) return null;
+    const reportMd = (await readTextIfExists(path.join(vaultPath, "report.md"))) || "";
+    return {
+      ok: true,
+      slug,
+      reportMd,
+      hasReport: Boolean(reportMd.trim()),
+      reportBytes: Buffer.byteLength(reportMd, "utf8"),
+    };
+  }
+
+  async getVaultView(slug, nodeIdOrName) {
+    const rawId = String(nodeIdOrName || "").trim().replace(/\.md$/i, "");
+    if (
+      !rawId ||
+      rawId.includes("..") ||
+      rawId.includes("/") ||
+      rawId.includes("\\") ||
+      !VIEW_NODE_ID_RE.test(rawId)
+    ) {
+      const err = new Error(`Invalid node report id "${nodeIdOrName}".`);
+      err.statusCode = 400;
+      throw err;
+    }
+    const vaultPath = await this.resolveVaultPath(slug);
+    if (!vaultPath) return null;
+
+    for (const sourceDir of ["reports", "nodes", "views"]) {
+      const fullPath = path.join(vaultPath, sourceDir, `${rawId}.md`);
+      try {
+        const [rawContent, info] = await Promise.all([readFile(fullPath, "utf8"), stat(fullPath)]);
+        const content = stripYamlFrontmatter(rawContent);
+        const title =
+          extractTitleFromReport(content) ||
+          (sourceDir === "views" ? `${rawId} 专题视图` : `${rawId} 节点报告`);
+        return {
+          ok: true,
+          slug,
+          nodeId: rawId,
+          name: `${rawId}.md`,
+          title,
+          sourceDir,
+          source: sourceDir,
+          relPath: path.join(sourceDir, `${rawId}.md`),
+          bytes: Buffer.byteLength(content, "utf8"),
+          updatedAt: info.mtime.toISOString(),
+          content,
+        };
+      } catch (err) {
+        if (err && err.code === "ENOENT") continue;
+        throw err;
+      }
+    }
+    return null;
+  }
+
+  async getVaultEvidence(slug, evidenceId) {
+    const targetId = String(evidenceId || "").trim();
+    if (!targetId || targetId.length > 128 || /[\u0000-\u001f\u007f]/.test(targetId)) {
+      const err = new Error(`Invalid evidence id "${evidenceId}".`);
+      err.statusCode = 400;
+      throw err;
+    }
+    const vaultPath = await this.resolveVaultPath(slug);
+    if (!vaultPath) return null;
+
+    const evidenceRows = await readJsonlIfExists(path.join(vaultPath, "evidence.jsonl"));
+    let match = evidenceRows.find((ev) => String(ev.evidence_id || ev.id || "") === targetId);
+    if (!match) {
+      const lower = targetId.toLowerCase();
+      match = evidenceRows.find((ev) => String(ev.evidence_id || ev.id || "").toLowerCase() === lower);
+    }
+    if (!match) return null;
+
+    const reusedFrom = extractReusedFrom(match);
+    return {
+      ok: true,
+      slug,
+      ...match,
+      evidence_id: match.evidence_id || match.id || "",
+      reused_from: reusedFrom,
+      reused_from_vault: reusedFrom,
+      raw_text: typeof match.raw_text === "string" ? match.raw_text : "",
+      readme: typeof match.readme === "string" ? match.readme : "",
     };
   }
 
@@ -535,7 +708,7 @@ export class VaultManager {
     }
 
     const currentMmd = (await readTextIfExists(path.join(vaultPath, "graph.mmd"))) || "";
-    const { op, nodeId, label, edgeLabel, dashed, mermaid, focus, depth, theme } = payload;
+    const { op, nodeId, label, edgeLabel, dashed, mermaid, focus, depth, theme, lite } = payload;
 
     let nextMmd = currentMmd;
     if (op === "raw") {
@@ -596,7 +769,7 @@ export class VaultManager {
     }
 
     const effectiveFocus = op === "delete" && focus === nodeId ? null : focus;
-    return this.getVault(slug, { focus: effectiveFocus, depth, theme });
+    return this.getVault(slug, { focus: effectiveFocus, depth, theme, lite: Boolean(lite) });
   }
 
   async undoVault(slug, options = {}) {
@@ -654,8 +827,8 @@ export class VaultManager {
     return this._quickSupportsReuse;
   }
 
-  async hydrateVault(slug, { nodeId = null, sources = "web,github,hn", theme = "paper", focus = null, depth = 1 } = {}) {
-    const vault = await this.getVault(slug, { theme });
+  async hydrateVault(slug, { nodeId = null, sources = "web,github,hn", theme = "paper", focus = null, depth = 1, lite = false } = {}) {
+    const vault = await this.getVault(slug, { theme, lite: true });
     if (!vault) {
       const err = new Error(`Vault "${slug}" not found.`);
       err.statusCode = 404;
@@ -668,7 +841,7 @@ export class VaultManager {
 
     if (targets.length === 0) {
       return {
-        vault,
+        vault: lite ? vault : await this.getVault(slug, { focus, depth, theme, lite: false }),
         hydrated: [],
         message: nodeId ? `Node "${nodeId}" not found.` : "No unhydrated nodes remaining.",
       };
@@ -775,7 +948,7 @@ export class VaultManager {
       });
     }
 
-    const updatedVault = await this.getVault(slug, { focus, depth, theme });
+    const updatedVault = await this.getVault(slug, { focus, depth, theme, lite: Boolean(lite) });
     return {
       vault: updatedVault,
       hydrated,

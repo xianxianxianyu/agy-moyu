@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 
 function runAsync(bin, args, opts = {}) {
   return new Promise((resolve) => {
@@ -2847,6 +2848,258 @@ describe("public/markdown.js renderEvidenceMarkdown & XSS safety", () => {
       const mcpRcParsed = JSON.parse(mcpRc.result.content[0].text);
       assert.equal(mcpRcParsed.ok, true);
       assert.equal(mcpRcParsed.zero_network, true);
+    } finally {
+      await srv.close();
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("supports ?lite=1 lazy loading, on-demand /report /reports/:nodeId /evidence/:evidenceId, br/gzip compression, and weak ETag 304", async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "moyu-lazy-compress-test-"));
+    const vRoot = path.join(tmp, "vault");
+    const vPath = path.join(vRoot, "lazy-demo");
+    await mkdir(path.join(vPath, "reports"), { recursive: true });
+    await mkdir(path.join(vPath, "views"), { recursive: true });
+
+    const longRaw = `Long primary source abstract: ${"PagedAttention reduces KV cache fragmentation across dynamic batch sizes. ".repeat(16)}`;
+    const readmeText = `# Repo README\n${"Usage details and benchmark scripts. ".repeat(20)}`;
+    const reportText = `# Lazy Demo Full Report\n\n${"Detailed synthesis paragraph. ".repeat(60)}`;
+    const q1ReportText = `# Q1 Node Report\n\n${"Node Q1 analysis from reports dir. ".repeat(40)}`;
+    const q2ViewText = `# Q2 Legacy View\n\nFrom views dir.`;
+
+    await writeFile(
+      path.join(vPath, "graph.mmd"),
+      'flowchart TD\n  Q0(("Lazy Root"))\n  Q1["First Question"] --> Q0\n  Q2["Second Question"] --> Q0\n',
+      "utf8",
+    );
+    await writeFile(
+      path.join(vPath, "nodes.jsonl"),
+      [
+        { id: "Q0", question: "Lazy Root", role: "center", status: "verified", answer_gist: "Root gist", evidence_ids: ["E01", "E02", "E03", "E04"] },
+        { id: "Q1", question: "First Question", role: "up", status: "verified", answer_gist: "Q1 gist", evidence_ids: ["E01"] },
+      ]
+        .map((r) => JSON.stringify(r))
+        .join("\n") + "\n",
+      "utf8",
+    );
+    await writeFile(
+      path.join(vPath, "evidence.jsonl"),
+      [
+        // E01: long raw_text and NO snippet (matches real vault shape)
+        { evidence_id: "E01", title: "Long Paper", url: "https://example.com/e01", sources: ["parallel", "exa"], question_ids: ["Q0", "Q1"], raw_text: longRaw, objectives: ["very verbose objective ".repeat(20)] },
+        // E02: readme only
+        { evidence_id: "E02", title: "Repo With Readme", url: "https://github.com/org/repo", sources: ["github"], question_ids: ["Q0"], readme: readmeText },
+        // E03: short raw_text
+        { evidence_id: "E03", title: "Short Note", url: "https://example.com/e03", sources: ["web"], question_ids: ["Q0"], raw_text: "Brief note." },
+        // E04: no raw_text or readme
+        { evidence_id: "E04", title: "Bare Link", url: "https://example.com/e04", sources: ["hn"], question_ids: ["Q0"], snippet: "Bare snippet only." },
+      ]
+        .map((r) => JSON.stringify(r))
+        .join("\n") + "\n",
+      "utf8",
+    );
+    await writeFile(path.join(vPath, "report.md"), reportText, "utf8");
+    await writeFile(path.join(vPath, "reports", "Q1.md"), `---\nnode: Q1\n---\n${q1ReportText}`, "utf8");
+    await writeFile(path.join(vPath, "views", "Q1.md"), "# Q1 Stale View\n", "utf8");
+    await writeFile(path.join(vPath, "views", "Q2.md"), q2ViewText, "utf8");
+
+    const rawHttpGet = (urlPath, port, headers = {}) =>
+      new Promise((resolve, reject) => {
+        const req = http.get(
+          { hostname: "127.0.0.1", port, path: urlPath, headers },
+          (res) => {
+            const chunks = [];
+            res.on("data", (c) => chunks.push(c));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode,
+                headers: res.headers,
+                body: Buffer.concat(chunks),
+              }),
+            );
+          },
+        );
+        req.on("error", reject);
+      });
+
+    const srv = await createConsoleServer({
+      repoRoot: REPO_ROOT,
+      vaultRoot: vRoot,
+      port: 0,
+      host: "127.0.0.1",
+      watch: false,
+    });
+
+    try {
+      // 1. ?lite=1 strips heavy fields and populates snippet fallback <= 360 chars
+      const liteRes = await rawHttpGet("/api/vaults/lazy-demo?lite=1", srv.port, {
+        "Accept-Encoding": "identity",
+      });
+      assert.equal(liteRes.status, 200);
+      assert.equal(liteRes.headers["cache-control"], "no-cache");
+      assert.match(String(liteRes.headers.etag || ""), /^W\/"/);
+      assert.match(String(liteRes.headers.vary || ""), /accept-encoding/i);
+      const lite = JSON.parse(liteRes.body.toString("utf8"));
+      assert.equal(lite.lite, true);
+      assert.equal(lite.reportMd, undefined);
+      assert.equal(lite.hasReport, true);
+      assert.equal(lite.reportBytes, Buffer.byteLength(reportText, "utf8"));
+      assert.equal(lite.views.length, 2);
+      for (const v of lite.views) {
+        assert.equal(v.content, undefined);
+        assert.ok(v.nodeId && v.name && v.title && v.relPath && v.source && v.bytes > 0);
+      }
+      const evMap = new Map(lite.evidence.map((e) => [e.evidence_id, e]));
+      assert.equal(evMap.get("E01").raw_text, undefined);
+      assert.equal(evMap.get("E01").readme, undefined);
+      assert.equal(evMap.get("E01").objectives, undefined);
+      assert.equal(evMap.get("E01").has_raw_text, true);
+      assert.equal(evMap.get("E01").has_longer_raw, true);
+      assert.ok(evMap.get("E01").snippet.length <= 360 && evMap.get("E01").snippet.endsWith("…"));
+      assert.equal(evMap.get("E02").readme, undefined);
+      assert.equal(evMap.get("E02").has_raw_text, true);
+      assert.equal(evMap.get("E02").has_longer_raw, true);
+      assert.equal(evMap.get("E03").has_raw_text, true);
+      assert.equal(evMap.get("E03").has_longer_raw, false);
+      assert.equal(evMap.get("E04").has_raw_text, false);
+      assert.equal(evMap.get("E04").has_longer_raw, false);
+
+      // 2. Default and ?full=1 stay backwards-compatible with full payload
+      for (const fullUrl of ["/api/vaults/lazy-demo", "/api/vaults/lazy-demo?full=1", "/api/vaults/lazy-demo?lite=1&full=1"]) {
+        const res = await fetch(`${srv.url}${fullUrl}`);
+        assert.equal(res.status, 200);
+        const data = await res.json();
+        assert.equal(data.reportMd, reportText);
+        assert.equal(data.evidence.find((e) => e.evidence_id === "E01").raw_text, longRaw);
+        assert.ok(data.views.find((v) => v.nodeId === "Q1").content.includes("Node Q1 analysis"));
+      }
+
+      // 3. Lazy on-demand endpoints: /report, /reports/:nodeId, /views/:nodeId, /evidence/:evidenceId
+      const repRes = await fetch(`${srv.url}/api/vaults/lazy-demo/report`);
+      assert.equal(repRes.status, 200);
+      const rep = await repRes.json();
+      assert.equal(rep.ok, true);
+      assert.equal(rep.slug, "lazy-demo");
+      assert.equal(rep.reportMd, reportText);
+      assert.equal(rep.hasReport, true);
+
+      const q1Res = await fetch(`${srv.url}/api/vaults/lazy-demo/reports/Q1`);
+      assert.equal(q1Res.status, 200);
+      const q1 = await q1Res.json();
+      assert.equal(q1.ok, true);
+      assert.equal(q1.nodeId, "Q1");
+      assert.equal(q1.sourceDir, "reports");
+      assert.equal(q1.relPath, "reports/Q1.md");
+      assert.match(q1.content, /Node Q1 analysis/);
+
+      const q1AliasRes = await fetch(`${srv.url}/api/vaults/lazy-demo/views/Q1.md`);
+      assert.equal(q1AliasRes.status, 200);
+      const q1Alias = await q1AliasRes.json();
+      assert.equal(q1Alias.sourceDir, "reports");
+      assert.equal(q1Alias.content, q1.content);
+
+      const q2Res = await fetch(`${srv.url}/api/vaults/lazy-demo/views/Q2`);
+      assert.equal(q2Res.status, 200);
+      assert.equal((await q2Res.json()).sourceDir, "views");
+
+      assert.equal((await fetch(`${srv.url}/api/vaults/lazy-demo/reports/..%2fsecret`)).status, 400);
+      assert.equal((await fetch(`${srv.url}/api/vaults/lazy-demo/reports/Q1..Q2`)).status, 400);
+      assert.equal((await fetch(`${srv.url}/api/vaults/lazy-demo/reports/Q999`)).status, 404);
+      assert.equal((await fetch(`${srv.url}/api/vaults/missing-vault/report`)).status, 404);
+
+      const evRes = await fetch(`${srv.url}/api/vaults/lazy-demo/evidence/e01`);
+      assert.equal(evRes.status, 200);
+      const evData = await evRes.json();
+      assert.equal(evData.ok, true);
+      assert.equal(evData.evidence_id, "E01");
+      assert.equal(evData.raw_text, longRaw);
+
+      const ev2Res = await fetch(`${srv.url}/api/vaults/lazy-demo/evidence/E02`);
+      assert.equal(ev2Res.status, 200);
+      assert.equal((await ev2Res.json()).readme, readmeText);
+
+      assert.equal((await fetch(`${srv.url}/api/vaults/lazy-demo/evidence/NOPE`)).status, 404);
+
+      // 4. HTTP gzip & brotli compression verified on raw wire bytes
+      const gzVault = await rawHttpGet("/api/vaults/lazy-demo", srv.port, {
+        "Accept-Encoding": "gzip",
+      });
+      assert.equal(gzVault.status, 200);
+      assert.equal(gzVault.headers["content-encoding"], "gzip");
+      assert.match(String(gzVault.headers.vary || ""), /accept-encoding/i);
+      const gzRaw = gunzipSync(gzVault.body);
+      assert.ok(gzVault.body.length < gzRaw.length, "gzip wire bytes must be smaller than raw");
+      assert.equal(JSON.parse(gzRaw.toString("utf8")).slug, "lazy-demo");
+
+      const brVault = await rawHttpGet("/api/vaults/lazy-demo?lite=1", srv.port, {
+        "Accept-Encoding": "br, gzip",
+      });
+      assert.equal(brVault.status, 200);
+      assert.equal(brVault.headers["content-encoding"], "br");
+      const brRaw = brotliDecompressSync(brVault.body);
+      assert.ok(brVault.body.length < brRaw.length, "br wire bytes must be smaller than raw");
+      assert.equal(JSON.parse(brRaw.toString("utf8")).lite, true);
+      assert.ok(brVault.body.length < gzVault.body.length, "lite+br must be dramatically smaller than full+gzip");
+
+      for (const staticPath of ["/app.js", "/styles.css"]) {
+        const sGz = await rawHttpGet(staticPath, srv.port, { "Accept-Encoding": "gzip" });
+        assert.equal(sGz.status, 200, staticPath);
+        assert.equal(sGz.headers["content-encoding"], "gzip", staticPath);
+        assert.equal(sGz.headers["cache-control"], "no-cache, must-revalidate", staticPath);
+        assert.match(String(sGz.headers.etag || ""), /^W\/"/, staticPath);
+        const sPlain = gunzipSync(sGz.body);
+        assert.ok(sGz.body.length < sPlain.length, staticPath);
+
+        const s304 = await rawHttpGet(staticPath, srv.port, {
+          "Accept-Encoding": "gzip",
+          "If-None-Match": sGz.headers.etag,
+        });
+        assert.equal(s304.status, 304, staticPath);
+        assert.equal(s304.body.length, 0, staticPath);
+      }
+
+      // Small JSON and binary PNG stay uncompressed
+      const smallRes = await rawHttpGet("/api/health", srv.port, { "Accept-Encoding": "br, gzip" });
+      assert.equal(smallRes.status, 200);
+      assert.equal(smallRes.headers["content-encoding"], undefined);
+
+      const pngRes = await rawHttpGet("/icon-192.png", srv.port, { "Accept-Encoding": "br, gzip" });
+      assert.equal(pngRes.status, 200);
+      assert.equal(pngRes.headers["content-encoding"], undefined);
+
+      // 5. Weak ETag -> 304 Not Modified and invalidation after mutation
+      const etag1 = liteRes.headers.etag;
+      const notMod = await rawHttpGet("/api/vaults/lazy-demo?lite=1", srv.port, {
+        "Accept-Encoding": "br, gzip",
+        "If-None-Match": etag1,
+      });
+      assert.equal(notMod.status, 304);
+      assert.equal(notMod.body.length, 0);
+      assert.equal(notMod.headers.etag, etag1);
+
+      const mutRes = await fetch(`${srv.url}/api/vaults/lazy-demo/mutate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "update", nodeId: "Q1", label: "First Question Updated", lite: true }),
+      });
+      assert.equal(mutRes.status, 200);
+      const mutData = await mutRes.json();
+      assert.equal(mutData.lite, true);
+
+      const afterMut = await rawHttpGet("/api/vaults/lazy-demo?lite=1", srv.port, {
+        "Accept-Encoding": "gzip",
+        "If-None-Match": etag1,
+      });
+      assert.equal(afterMut.status, 200);
+      assert.notEqual(afterMut.headers.etag, etag1);
+
+      // 6. Frontend app.js wires lite=1, lazy endpoints, and AbortController
+      const appJsText = await (await fetch(`${srv.url}/app.js`)).text();
+      assert.match(appJsText, /params\.set\("lite",\s*"1"\)/);
+      assert.match(appJsText, /\/report`/);
+      assert.match(appJsText, /\/reports\//);
+      assert.match(appJsText, /\/evidence\//);
+      assert.match(appJsText, /new AbortController\(\)/);
     } finally {
       await srv.close();
       await rm(tmp, { recursive: true, force: true });
